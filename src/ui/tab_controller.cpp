@@ -2,7 +2,10 @@
 #include "pdf_view.h"
 #include "tab_controller.h"
 #include <QApplication>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -10,6 +13,7 @@
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStackedLayout>
+#include <QStyleHints>
 #include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -64,6 +68,14 @@ TabController::TabController(DocumentHandle document,
     auto *retry = new QPushButton("Retry", failure_);
     retry->setMaximumWidth(160);
     failureLayout->addWidget(retry, 0, Qt::AlignHCenter);
+    auto *locate = new QPushButton("Locate…", failure_);
+    locate->setMaximumWidth(160);
+    failureLayout->addWidget(locate, 0, Qt::AlignHCenter);
+    connect(locate, &QPushButton::clicked, this, &TabController::locate);
+    auto *close = new QPushButton("Close Tab", failure_);
+    close->setMaximumWidth(160);
+    failureLayout->addWidget(close, 0, Qt::AlignHCenter);
+    connect(close, &QPushButton::clicked, this, &TabController::closeRequested);
     failureLayout->addStretch();
     layout_->addWidget(failure_);
     connect(retry, &QPushButton::clicked, this, &TabController::retry);
@@ -71,6 +83,17 @@ TabController::TabController(DocumentHandle document,
             [this](DocumentRecord *record) {
                 if (record == document_.get()) bindDocument();
             });
+    connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
+            [this] { applyAppearance(); });
+    connect(splitter_, &QSplitter::splitterMoved, this, [this] {
+        if (splitter_->sizes().value(0) > 0)
+            sidebarWidth_ = splitter_->sizes()[0];
+        emit changed();
+    });
+    connect(tree_, &QTreeView::expanded, this, [this] { emit changed(); });
+    connect(tree_, &QTreeView::collapsed, this, [this] { emit changed(); });
+    connect(tree_->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this] { emit changed(); });
     bindDocument();
 }
 
@@ -95,8 +118,8 @@ void TabController::bindDocument() {
                 filter_->setSourceModel(document_->outline.get());
                 filterOutline(search_->text());
                 view_->restoreState(state_);
-                view_->setInverted(state_.appearance ==
-                                   AppearanceMode::Inverted);
+                applyAppearance();
+                restoreSidebar();
             }
         }
     }
@@ -125,8 +148,10 @@ void TabController::restoreState(const ViewState &state) {
     state_ = state;
     if (isLoaded()) {
         view_->restoreState(state);
-        view_->setInverted(state.appearance == AppearanceMode::Inverted);
+        view_->setAppearanceMode(state.appearance);
+        applyAppearance();
     }
+    emit changed();
 }
 void TabController::retry() {
     if (!document_->revision)
@@ -183,8 +208,17 @@ void TabController::focusOutlineSearch() {
     else
         search_->setFocus();
     search_->selectAll();
+    emit changed();
 }
-void TabController::toggleSidebar() { sidebar_->setVisible(!sidebarVisible()); }
+void TabController::toggleSidebar() {
+    if (sidebarVisible() && splitter_->sizes().value(0) > 0)
+        sidebarWidth_ = splitter_->sizes()[0];
+    sidebar_->setVisible(!sidebarVisible());
+    if (sidebarVisible())
+        splitter_->setSizes(
+            {sidebarWidth_, std::max(200, width() - sidebarWidth_)});
+    emit changed();
+}
 bool TabController::sidebarVisible() const { return !sidebar_->isHidden(); }
 void TabController::activateOutline() {
     auto *model = document_->outline.get();
@@ -230,6 +264,7 @@ void TabController::filterOutline(const QString &text) {
                                       : "This PDF has no table of contents");
     outlineEmpty_->setVisible(!filter_->rowCount());
     tree_->setVisible(filter_->rowCount() > 0);
+    emit changed();
 }
 void TabController::updateOutline() {
     if (!isLoaded() || filtering_ || !document_->outline) return;
@@ -266,6 +301,7 @@ bool TabController::eventFilter(QObject *watched, QEvent *event) {
 void TabController::copyReadingStateFrom(const TabController &source,
                                          bool includeHistory) {
     if (includeHistory) history_ = source.history_;
+    sidebarWidth_ = source.sidebarWidth_;
     splitter_->setSizes(source.splitter_->sizes());
     sidebar_->setVisible(source.sidebarVisible());
     expansion_ = source.expansion_;
@@ -302,4 +338,125 @@ void TabController::copyReadingStateFrom(const TabController &source,
     QTimer::singleShot(0, this, [this, scroll] {
         tree_->verticalScrollBar()->setValue(scroll);
     });
+}
+
+void TabController::setAppearance(AppearanceMode mode) {
+    state_.appearance = mode;
+    if (view_) view_->setAppearanceMode(mode);
+    applyAppearance();
+    emit changed();
+}
+void TabController::applyAppearance() {
+    if (!isLoaded()) return;
+    const auto mode = captureState().appearance;
+    view_->setInverted(
+        mode == AppearanceMode::Inverted ||
+        (mode == AppearanceMode::FollowSystem &&
+         qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark));
+}
+void TabController::locate() {
+    const auto path = QFileDialog::getOpenFileName(
+        this, "Locate PDF", document_->path, "PDF files (*.pdf)");
+    if (!path.isEmpty()) registry_.relocate(document_, path);
+}
+namespace {
+QString outlinePath(QModelIndex index) {
+    QJsonArray path;
+    while (index.isValid()) {
+        path.prepend(QJsonObject{{"row", index.row()},
+                                 {"title", index.data().toString()}});
+        index = index.parent();
+    }
+    return QString::fromUtf8(
+        QJsonDocument(path).toJson(QJsonDocument::Compact));
+}
+QModelIndex findOutlinePath(QAbstractItemModel *model, const QString &text) {
+    QModelIndex parent;
+    if (!model) return {};
+    auto json = QJsonDocument::fromJson(text.toUtf8());
+    if (!json.isArray() || json.array().isEmpty()) return {};
+    for (auto component : json.array()) {
+        auto c = component.toObject();
+        int row = c["row"].toInt(-1);
+        auto next = model->index(row, 0, parent);
+        if (!next.isValid() ||
+            next.data().toString() != c["title"].toString()) {
+            next = {};
+            for (int i = 0; i < model->rowCount(parent); ++i) {
+                auto candidate = model->index(i, 0, parent);
+                if (candidate.data().toString() == c["title"].toString()) {
+                    next = candidate;
+                    break;
+                }
+            }
+        }
+        if (!next.isValid()) return {};
+        parent = next;
+    }
+    return parent;
+}
+} // namespace
+ReadingState TabController::captureReading() const {
+    ReadingState result{captureState(), savedSidebar_};
+    // Keep pending sidebar state intact until a missing document is recovered.
+    if (!document_->outline) return result;
+    QJsonArray expanded, baseline;
+    auto visit = [&](auto &&self, QModelIndex parent) -> void {
+        for (int i = 0; i < document_->outline->rowCount(parent); ++i) {
+            auto index = document_->outline->index(i, 0, parent);
+            auto path = outlinePath(index);
+            if (tree_->isExpanded(filter_->mapFromSource(index)))
+                expanded.append(path);
+            if (expansion_.contains(document_->outline->node(index)->id))
+                baseline.append(path);
+            self(self, index);
+        }
+    };
+    visit(visit, {});
+    result.sidebar = {
+        {"visible", sidebarVisible()},
+        {"width", splitter_->sizes().value(0) > 0 ? splitter_->sizes()[0]
+                                                  : sidebarWidth_},
+        {"filter", search_->text()},
+        {"expanded", expanded},
+        {"baseline", filtering_ ? baseline : expanded},
+        {"selection", outlinePath(filter_->mapToSource(tree_->currentIndex()))},
+        {"scroll", tree_->verticalScrollBar()->value()}};
+    return result;
+}
+void TabController::restoreReading(const ReadingState &state) {
+    restoreState(state.view);
+    savedSidebar_ = state.sidebar;
+    restoreSidebar();
+}
+void TabController::restoreSidebar() {
+    if (savedSidebar_.isEmpty()) return;
+    const auto s = savedSidebar_;
+    sidebar_->setVisible(s["visible"].toBool(true));
+    int width = sidebarWidth_ = std::clamp(s["width"].toInt(260), 160, 2000);
+    splitter_->setSizes({width, std::max(200, this->width() - width)});
+    if (!document_->outline) return;
+    expansion_.clear();
+    for (auto p : s["baseline"].toArray()) {
+        auto index = findOutlinePath(document_->outline.get(), p.toString());
+        if (auto *node = document_->outline->node(index))
+            expansion_.insert(node->id);
+    }
+    filtering_ = !s["filter"].toString().isEmpty();
+    search_->setText(s["filter"].toString());
+    if (!filtering_) filterOutline({});
+    tree_->collapseAll();
+    for (auto p : s["expanded"].toArray()) {
+        auto index = findOutlinePath(document_->outline.get(), p.toString());
+        if (index.isValid())
+            tree_->setExpanded(filter_->mapFromSource(index), true);
+    }
+    auto selected =
+        findOutlinePath(document_->outline.get(), s["selection"].toString());
+    if (selected.isValid())
+        tree_->setCurrentIndex(filter_->mapFromSource(selected));
+    QTimer::singleShot(0, this, [this, s] {
+        tree_->verticalScrollBar()->setValue(std::max(0, s["scroll"].toInt()));
+    });
+    savedSidebar_ = {};
 }

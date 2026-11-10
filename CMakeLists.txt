@@ -37,6 +37,7 @@ add_library(reader_shell STATIC
     src/app/application_controller.cpp src/app/application_controller.h
     src/documents/document_registry.cpp src/documents/document_registry.h
     src/navigation/outline_model.cpp src/navigation/outline_model.h
+    src/state/state_store.cpp src/state/state_store.h
     src/ui/tab_controller.cpp src/ui/tab_controller.h
     src/main_window.cpp src/main_window.h
     src/platform/macos/application_events.mm
@@ -64,6 +65,9 @@ install(TARGETS mypdfviewer BUNDLE DESTINATION .)
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(state_test tests/state_test.cpp)
+    target_link_libraries(state_test PRIVATE reader_shell Qt6::Test)
+    add_test(NAME state_storage COMMAND state_test)
     qt_add_executable(navigation_test tests/navigation_test.cpp)
     target_link_libraries(navigation_test PRIVATE reader_shell Qt6::Test)
     add_test(NAME navigation_logic COMMAND navigation_test)
@@ -73,5 +77,6 @@ if(BUILD_TESTING)
     add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation)
     add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle)
     add_test(NAME reading_navigation COMMAND adapter_test readingNavigation)
-    set_tests_properties(adapter_foundation application_shell reading_navigation PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery)
+    set_tests_properties(adapter_foundation application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()

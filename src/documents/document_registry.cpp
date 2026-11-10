@@ -60,6 +60,7 @@ DocumentHandle DocumentRegistry::resolve(const QString &path) {
 }
 
 bool DocumentRegistry::load(const DocumentHandle &document) {
+    document->loadAttempted = true;
     auto revision = preparePdfDocument(document->path, ++document->generation,
                                        document->error);
     if (revision) {
@@ -70,4 +71,46 @@ bool DocumentRegistry::load(const DocumentHandle &document) {
     }
     emit documentChanged(document.get());
     return bool(document->revision);
+}
+
+DocumentHandle DocumentRegistry::restore(const DocumentId &id,
+                                         const QString &path, quint64 device,
+                                         quint64 inode) {
+    for (const auto &weak : records_)
+        if (auto record = weak.lock();
+            record && (record->id == id || record->path == path))
+            return record;
+    auto record = std::make_shared<DocumentRecord>();
+    record->id = id;
+    record->path = path;
+    record->device = device;
+    record->inode = inode;
+    record->error = "PDF has not been loaded. Use Retry or Locate.";
+    records_.append(record);
+    return record;
+}
+bool DocumentRegistry::relocate(const DocumentHandle &document,
+                                const QString &path) {
+    QFileInfo info(path);
+    auto canonical = info.canonicalFilePath();
+    if (canonical.isEmpty()) return false;
+    // Validate before replacing the shared record, so a bad Locate retains
+    // state.
+    QString error;
+    auto revision =
+        preparePdfDocument(canonical, document->generation + 1, error);
+    if (!revision) {
+        document->error = error;
+        emit documentChanged(document.get());
+        return false;
+    }
+    document->loadAttempted = true;
+    document->path = canonical;
+    document->generation++;
+    document->revision = std::move(revision);
+    document->outline = std::make_shared<OutlineModel>(document->revision);
+    document->error.clear();
+    identity(canonical, document->device, document->inode);
+    emit documentChanged(document.get());
+    return true;
 }

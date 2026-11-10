@@ -3,12 +3,13 @@
 A macOS 15+ read-only PDF viewer under development.
 The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
 actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
-application shell, and reading/navigation from `SPEC-v1.md` §10.1–3 are implemented.
+application shell, reading/navigation, and appearance/persistence from
+`SPEC-v1.md` §10.1–4 are implemented.
 See the [adapter notes](docs/adapter-foundation.md),
 [application-shell notes](docs/application-shell.md), and
-[reading/navigation notes](docs/reading-navigation.md) for architecture and verification.
-The Linux adapter, system appearance/persistence, and automatic reload remain
-for later implementation steps.
+[reading/navigation notes](docs/reading-navigation.md), and
+[appearance/persistence notes](docs/appearance-persistence.md) for architecture and verification.
+The Linux adapter and automatic reload remain for later implementation steps.
 
 ## Development with Nix
 
@@ -62,7 +63,12 @@ environment's Qt installation, not standalone distributable bundles.
 - **Cmd+Option+Left / Right** navigate Back / Forward, preserving within-page positions.
 - **Cmd+Shift+L** shows/hides the per-tab contents sidebar.
 - Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), **Fit width**, or **Fit page**.
-- Toggle **Invert colors** (**Cmd+I**). Text, images, and diagrams are all inverted.
+- Choose **View → Page Colors → Follow System**, **Normal**, or **Inverted** per tab.
+  New documents follow the system theme. **Invert colors** (**Cmd+I**) toggles an explicit override.
+  Inversion includes text, images, and diagrams.
+- Windows, tabs, reading position, zoom, sidebar, and appearance restore at launch.
+  Reopening a closed document resumes its most recently active view.
+- Missing-file tabs retain their saved state and offer **Locate…**, **Retry**, and **Close Tab**.
 
 Normal mode uses PDFKit's default text rendering with no PDF bitmap intermediate.
 Inversion applies a Core Image filter to the native view's displayed contents;

@@ -10,10 +10,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
+#include <QScreen>
 #include <QSignalSpy>
+#include <QStyleHints>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -603,6 +606,250 @@ class AdapterTest : public QObject {
         QCOMPARE(app.windows().size(), 1);
     }
 
+    void appearancePersistence() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("session.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto bytes = fixture();
+        file.write(bytes);
+        file.close();
+        const auto data = temp.filePath("state");
+        auto restart = [&] {
+            application_.reset();
+            application_ = std::make_unique<ApplicationController>();
+            application_->startPersistence(data);
+        };
+        restart();
+        auto *window = application_->windows().first();
+        auto *tab = application_->openFile(path, window);
+        QTRY_VERIFY(tab->view()->isReady());
+        auto documentId = tab->document()->id;
+        const auto tabId = tab->id();
+        auto windowId = window->id();
+        auto *hints = qApp->styleHints();
+        auto originalScheme = hints->colorScheme();
+        // Exercise Qt's platform appearance notification and inspect the actual
+        // PDFKit Core Image filter, rather than only the stored mode.
+        hints->setColorScheme(Qt::ColorScheme::Light);
+        QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Light);
+        tab->setAppearance(AppearanceMode::FollowSystem);
+        QTRY_COMPARE(native(tab->view()).contentFilters.count, NSUInteger(0));
+        tab->navigate({{1, {0, .3}}, ZoomState{ZoomMode::Manual, 1.4}});
+        QTRY_COMPARE(tab->captureState().anchor.page, 1);
+        const auto before = tab->captureState();
+        hints->setColorScheme(Qt::ColorScheme::Dark);
+        QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Dark);
+        QTRY_COMPARE(native(tab->view()).contentFilters.count, NSUInteger(1));
+        QCOMPARE(tab->captureState().appearance, AppearanceMode::FollowSystem);
+        QCOMPARE(tab->captureState().anchor.page, before.anchor.page);
+        QVERIFY(
+            QLineF(tab->captureState().anchor.position, before.anchor.position)
+                .length() < .02);
+        QVERIFY(std::abs(tab->captureState().zoom.factor - before.zoom.factor) <
+                .01);
+        auto *duplicate = application_->duplicateTab(tab);
+        QTRY_VERIFY(duplicate->view()->isReady());
+        duplicate->setAppearance(AppearanceMode::Normal);
+        QTRY_COMPARE(native(duplicate->view()).contentFilters.count,
+                     NSUInteger(0));
+        hints->setColorScheme(Qt::ColorScheme::Light);
+        QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Light);
+        duplicate->setAppearance(AppearanceMode::Inverted);
+        QTRY_COMPARE(native(duplicate->view()).contentFilters.count,
+                     NSUInteger(1));
+        duplicate->navigate({{3, {0, .2}}, ZoomState{ZoomMode::FitPage, 1}});
+        QTRY_COMPARE(duplicate->captureState().anchor.page, 3);
+        duplicate->focusOutlineSearch();
+        auto *search = duplicate->findChild<QLineEdit *>();
+        search->setText("Second");
+        duplicate->toggleSidebar();
+        const auto duplicateId = duplicate->id();
+        auto *second = application_->createWindow();
+        QVERIFY(application_->transferTab(duplicate, second));
+        duplicate = second->activeTab();
+        QTRY_VERIFY(duplicate->view()->isReady());
+        second->resize(930, 710);
+        QVERIFY(application_->checkpoint());
+        restart();
+        QCOMPARE(application_->windows().size(), 2);
+        window = application_->windows()[0];
+        second = application_->windows()[1];
+        QCOMPARE(window->id(), windowId);
+        QCOMPARE(window->tabs().size(), 1);
+        tab = window->activeTab();
+        duplicate = second->activeTab();
+        QCOMPARE(tab->id(), tabId);
+        QCOMPARE(tab->document()->id, documentId);
+        QCOMPARE(duplicate->id(), duplicateId);
+        QCOMPARE(duplicate->document(), tab->document());
+        QTRY_VERIFY(duplicate->view()->isReady());
+        QCOMPARE(tab->captureState().appearance, AppearanceMode::FollowSystem);
+        QCOMPARE(duplicate->captureState().appearance,
+                 AppearanceMode::Inverted);
+        QTRY_COMPARE(duplicate->captureState().anchor.page, 3);
+        QCOMPARE(duplicate->captureState().zoom.mode, ZoomMode::FitPage);
+        QCOMPARE(duplicate->captureReading().sidebar["filter"].toString(),
+                 QString("Second"));
+        QVERIFY(!duplicate->sidebarVisible());
+        QCOMPARE(second->size(), QSize(930, 710));
+        QVERIFY(!duplicate->canBack()); // History is session-memory only.
+        // The most recently active view wins even if an older duplicate closes
+        // last.
+        second->selectTab(duplicate);
+        window->closeTab(tab);
+        second->closeTab(duplicate);
+        QVERIFY(application_->checkpoint());
+        auto *reopened = application_->openFile(path);
+        QTRY_VERIFY(reopened->view()->isReady());
+        QTRY_COMPARE(reopened->captureState().anchor.page, 3);
+        QCOMPARE(reopened->captureState().appearance, AppearanceMode::Inverted);
+        QCOMPARE(reopened->document()->id, documentId);
+        // Quit checkpoint happens before teardown; a later empty snapshot
+        // cannot replace it.
+        application_->prepareQuit();
+        for (auto *w : application_->windows())
+            w->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!application_->checkpoint());
+        QVERIFY(QFile::rename(path, temp.filePath("moved.pdf")));
+        restart();
+        QCOMPARE(application_->windows().size(), 1);
+        auto *missing = application_->windows().first()->activeTab();
+        QVERIFY(missing && !missing->isLoaded());
+        QCOMPARE(missing->captureState().anchor.page, 3);
+        auto *missingCopy =
+            new TabController(missing->document(), application_->registry());
+        missingCopy->restoreReading(missing->captureReading());
+        application_->windows().first()->insertTab(missingCopy);
+        QVERIFY(application_->registry().relocate(missing->document(),
+                                                  temp.filePath("moved.pdf")));
+        QVERIFY(missing->isLoaded());
+        QVERIFY(missingCopy->isLoaded());
+        QTRY_VERIFY(missing->view()->isReady());
+        QTRY_COMPARE(missing->captureState().anchor.page, 3);
+        QCOMPARE(missing->captureState().appearance, AppearanceMode::Inverted);
+        QCOMPARE(missing->captureReading().sidebar["filter"].toString(),
+                 QString("Second"));
+        QFile unchanged(temp.filePath("moved.pdf"));
+        QVERIFY(unchanged.open(QIODevice::ReadOnly));
+        QCOMPARE(unchanged.readAll(), bytes);
+        hints->setColorScheme(originalScheme);
+    }
+
+    void restorationRecovery() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("visible.pdf");
+        QFile pdf(path);
+        QVERIFY(pdf.open(QIODevice::WriteOnly));
+        pdf.write(fixture());
+        pdf.close();
+        const auto otherPath = temp.filePath("inactive.pdf");
+        QFile other(otherPath);
+        QVERIFY(other.open(QIODevice::WriteOnly));
+        other.write(fixture());
+        other.close();
+        const auto missingPath = temp.filePath("missing.pdf");
+        SessionState seed;
+        SavedDocument visible{QUuid::createUuid(), path, 0, 0, {}, 8};
+        SavedDocument inactive{QUuid::createUuid(), otherPath, 0, 0, {}, 4};
+        SavedDocument missing{QUuid::createUuid(), missingPath, 0, 0, {}, 2};
+        SavedTab a{QUuid::createUuid(), visible.id, {}, 5};
+        SavedTab b{
+            QUuid::createUuid(),
+            inactive.id,
+            {{{1, {0, .3}}, {ZoomMode::Manual, 1.8}, AppearanceMode::Normal},
+             {}},
+            4};
+        SavedTab c{
+            QUuid::createUuid(),
+            visible.id,
+            {{{2, {}}, {ZoomMode::FitWidth, 1}, AppearanceMode::Inverted}, {}},
+            8};
+        SavedTab d{
+            QUuid::createUuid(),
+            missing.id,
+            {{{1, {}}, {ZoomMode::Manual, 1.5}, AppearanceMode::Normal}, {}},
+            2};
+        seed.documents = {visible, inactive, missing};
+        seed.windows = {{QUuid::createUuid(),
+                         {100000, 100000, 900, 700},
+                         false,
+                         c.id,
+                         {a, b, c, d}}};
+        const auto data = temp.filePath("state");
+        StateStore store(data);
+        QString error;
+        QVERIFY(store.write(seed, error));
+        application_.reset();
+        application_ = std::make_unique<ApplicationController>();
+        application_->startPersistence(data);
+        auto *window = application_->windows().first();
+        auto tabs = window->tabs();
+        QCOMPARE(tabs.size(), 4);
+        QCOMPARE(tabs[0]->id(), a.id);
+        QCOMPARE(tabs[1]->id(), b.id);
+        QCOMPARE(tabs[2]->id(), c.id);
+        QCOMPARE(tabs[3]->id(), d.id);
+        QCOMPARE(window->activeTab(), tabs[2]);
+        QVERIFY(!tabs[1]->view());
+        QVERIFY(!tabs[1]->document()->loadAttempted);
+        QVERIFY(!tabs[3]->view());
+        QVERIFY(!tabs[3]->document()->loadAttempted);
+        QVERIFY(QGuiApplication::primaryScreen()->availableGeometry().contains(
+            window->geometry().center()));
+        QTRY_VERIFY(tabs[2]->view()->isReady());
+        QTRY_COMPARE(tabs[2]->captureState().anchor.page, 2);
+        // Finder/CLI opens use the same identity and choose the latest
+        // duplicate.
+        QCOMPARE(application_->openFile(path), tabs[2]);
+        window->selectTab(tabs[1]);
+        QTRY_VERIFY(tabs[1]->view()->isReady());
+        QTRY_COMPARE(tabs[1]->captureState().anchor.page, 1);
+        window->selectTab(tabs[3]);
+        QVERIFY(!tabs[3]->isLoaded());
+        QVERIFY(tabs[3]->document()->loadAttempted);
+        QCOMPARE(tabs[3]->captureState().anchor.page, 1);
+        QFile recover(missingPath);
+        QVERIFY(recover.open(QIODevice::WriteOnly));
+        recover.write(fixture());
+        recover.close();
+        tabs[3]->retry();
+        QTRY_VERIFY(tabs[3]->view()->isReady());
+        QTRY_COMPARE(tabs[3]->captureState().anchor.page, 1);
+        // A checkpoint must retain a requested jump even before PDFKit applies
+        // its queued update (for example when the user immediately quits).
+        tabs[3]->navigate({{2, {0, .2}}, ZoomState{ZoomMode::Manual, 1.2}});
+        QVERIFY(application_->checkpoint());
+        auto pending = store.read(error);
+        QCOMPARE(pending.windows[0].tabs[3].reading.view.anchor.page, 2);
+        QTRY_COMPARE(tabs[3]->captureState().anchor.page, 2);
+        // The debounce writes an orderly checkpoint without explicit flushing.
+        tabs[3]->setAppearance(AppearanceMode::Inverted);
+        QTRY_VERIFY([&] {
+            auto saved = store.read(error);
+            return !saved.windows.isEmpty() &&
+                   saved.windows[0].tabs[3].reading.view.appearance ==
+                       AppearanceMode::Inverted;
+        }());
+        // A new process can start safely from invalid or future state, and
+        // neither the debounce nor shutdown overwrites the original bytes.
+        application_.reset();
+        const QByteArray unreadable = "{\"schema\":999}";
+        QFile bad(store.path());
+        QVERIFY(bad.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        bad.write(unreadable);
+        bad.close();
+        application_ = std::make_unique<ApplicationController>();
+        application_->startPersistence(data);
+        QCOMPARE(application_->windows().size(), 1);
+        QVERIFY(application_->windows().first()->tabs().isEmpty());
+        QVERIFY(!application_->persistenceWarning().isEmpty());
+        application_->prepareQuit();
+        QVERIFY(bad.open(QIODevice::ReadOnly));
+        QCOMPARE(bad.readAll(), unreadable);
+    }
+
     void foundation() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -658,6 +905,7 @@ class AdapterTest : public QObject {
                          AppearanceMode::Inverted};
         a->restoreState(target);
         QTRY_COMPARE(a->captureState().anchor.page, 1);
+        QTRY_VERIFY(std::abs(na.scaleFactor - 1.5) < .01);
         QTRY_VERIFY(std::abs(a->captureState().anchor.position.y() - 0.35) <
                     0.02);
         QCOMPARE(a->captureState().appearance, AppearanceMode::Inverted);
@@ -672,6 +920,7 @@ class AdapterTest : public QObject {
                          {ZoomMode::Manual, 2.0},
                          AppearanceMode::Normal});
         QTRY_COMPARE(a->captureState().anchor.page, 2);
+        QTRY_VERIFY(std::abs(na.scaleFactor - 2.0) < .01);
         QTRY_VERIFY(std::abs(a->captureState().anchor.position.y() - 0.15) <
                     0.02);
         captured = a->captureState();
@@ -685,8 +934,12 @@ class AdapterTest : public QObject {
         const double oldScale = a->scaleFactor();
         first.resize(920, 500);
         QTRY_VERIFY(a->scaleFactor() > oldScale + 0.1);
+        const auto beforeFit = changes.count();
         a->setZoom({ZoomMode::FitPage, 1});
         QTRY_COMPARE(a->captureState().zoom.mode, ZoomMode::FitPage);
+        // captureState includes queued intent for immediate checkpoints. Wait
+        // for the native update before simulating a subsequent native gesture.
+        QTRY_VERIFY(changes.count() > beforeFit);
         // A native gesture's scale notification must enter Manual mode.
         na.scaleFactor = 1.25;
         QTRY_COMPARE(a->captureState().zoom.mode, ZoomMode::Manual);

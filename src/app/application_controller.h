@@ -1,7 +1,10 @@
 #pragma once
 
 #include "documents/document_registry.h"
+#include "state/state_store.h"
+#include <QHash>
 #include <QObject>
+#include <QTimer>
 #include <memory>
 
 class MainWindow;
@@ -25,6 +28,12 @@ class ApplicationController final : public QObject {
     MainWindow *windowFor(TabController *tab) const;
     void markActive(TabController *tab);
     void reopen();
+    void startPersistence(const QString &directory = {});
+    bool checkpoint();
+    void stateChanged();
+    void remember(TabController *tab);
+    void prepareQuit();
+    QString persistenceWarning() const { return persistenceWarning_; }
     DocumentRegistry &registry() { return registry_; }
 
   protected:
@@ -32,6 +41,14 @@ class ApplicationController final : public QObject {
 
   private:
     MainWindow *preferredWindow() const;
+    SessionState snapshot();
+    std::unique_ptr<StateStore> store_;
+    QHash<QUuid, SavedDocument> resumes_;
+    QHash<QUuid, quint64> resumeActivity_;
+    QTimer saveTimer_;
+    bool restoring_ = false;
+    bool quitting_ = false;
+    QString persistenceWarning_;
     void openDialog();
     DocumentRegistry registry_;
     QList<MainWindow *> windows_;

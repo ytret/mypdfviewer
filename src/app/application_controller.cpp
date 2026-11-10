@@ -6,6 +6,9 @@
 #include <QFileDialog>
 #include <QFileOpenEvent>
 #include <QMenuBar>
+#include <QScreen>
+#include <QStandardPaths>
+#include <QStatusBar>
 #include <QTimer>
 
 ApplicationController::ApplicationController(QObject *parent)
@@ -24,6 +27,11 @@ ApplicationController::ApplicationController(QObject *parent)
     quit->setShortcut(QKeySequence::Quit);
     quit->setMenuRole(QAction::QuitRole);
     connect(quit, &QAction::triggered, qApp, &QApplication::quit);
+    saveTimer_.setSingleShot(true);
+    saveTimer_.setInterval(600);
+    connect(&saveTimer_, &QTimer::timeout, this, [this] { checkpoint(); });
+    connect(qApp, &QApplication::aboutToQuit, this,
+            &ApplicationController::prepareQuit);
     events_ = observeApplicationReopen(this, [this] { reopen(); });
 }
 
@@ -64,6 +72,9 @@ MainWindow *ApplicationController::createWindow() {
     window->show();
     window->raise();
     window->activateWindow();
+    if (!persistenceWarning_.isEmpty())
+        window->showPersistenceWarning(persistenceWarning_);
+    stateChanged();
     return window;
 }
 
@@ -83,7 +94,13 @@ MainWindow *ApplicationController::preferredWindow() const {
 
 TabController *ApplicationController::openFile(const QString &path,
                                                MainWindow *preferred) {
+    // Rehydrate remembered identity before resolving aliases or a known rename.
+    QList<DocumentHandle> remembered;
+    for (const auto &saved : resumes_)
+        remembered.append(
+            registry_.restore(saved.id, saved.path, saved.device, saved.inode));
     auto document = registry_.resolve(path);
+    if (!document->loadAttempted) registry_.load(document);
     TabController *existing = nullptr;
     for (auto *window : windows())
         for (auto *tab : window->tabs())
@@ -98,8 +115,11 @@ TabController *ApplicationController::openFile(const QString &path,
         preferred && !preferred->isClosing() ? preferred : preferredWindow();
     if (!window) window = createWindow();
     auto *tab = new TabController(document, registry_);
+    if (auto saved = resumes_.constFind(document->id); saved != resumes_.cend())
+        tab->restoreReading(saved->resume);
     window->insertTab(tab);
     window->selectTab(tab);
+    if (!document->loadAttempted) tab->retry();
     return tab;
 }
 
@@ -137,7 +157,8 @@ bool ApplicationController::transferTab(TabController *source,
         delete replacement;
         return false;
     }
-    replacement->restoreState(source->captureState());
+    replacement->lastActive = source->lastActive;
+    replacement->restoreReading(source->captureReading());
     replacement->copyReadingStateFrom(*source, true);
     target->insertTab(replacement);
     origin->removeTab(source);
@@ -160,7 +181,15 @@ MainWindow *ApplicationController::windowFor(TabController *tab) const {
     return nullptr;
 }
 void ApplicationController::markActive(TabController *tab) {
-    if (tab) tab->lastActive = ++activity_;
+    if (!tab || restoring_ || quitting_) return;
+    for (auto *window : windows())
+        for (auto *previous : window->tabs())
+            if (previous != tab && previous->document() == tab->document())
+                remember(previous);
+    tab->lastActive = ++activity_;
+    remember(tab);
+    if (!tab->document()->loadAttempted) tab->retry();
+    stateChanged();
 }
 void ApplicationController::reopen() {
     auto *window = preferredWindow();
@@ -177,9 +206,138 @@ void ApplicationController::openDialog() {
         openFile(path);
 }
 bool ApplicationController::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == qApp && event->type() == QEvent::Quit) prepareQuit();
     if (watched == qApp && event->type() == QEvent::FileOpen) {
         openFile(static_cast<QFileOpenEvent *>(event)->file());
         return true;
     }
     return QObject::eventFilter(watched, event);
+}
+
+void ApplicationController::remember(TabController *tab) {
+    if (!store_ || restoring_ || quitting_ || !tab) return;
+    auto d = tab->document();
+    if (tab->lastActive < resumeActivity_.value(d->id)) {
+        // Location belongs to the shared record even when this view is older.
+        auto &saved = resumes_[d->id];
+        saved.path = d->path;
+        saved.device = d->device;
+        saved.inode = d->inode;
+        return;
+    }
+    resumeActivity_[d->id] = tab->lastActive;
+    resumes_[d->id] = {
+        d->id,          d->path, d->device, d->inode, tab->captureReading(),
+        tab->lastActive};
+}
+void ApplicationController::stateChanged() {
+    if (store_ && !restoring_ && !quitting_) saveTimer_.start();
+}
+SessionState ApplicationController::snapshot() {
+    SessionState result;
+    for (auto *window : windows()) {
+        SavedWindow w;
+        w.id = window->id();
+        w.geometry = window->isMaximized() ? window->normalGeometry()
+                                           : window->geometry();
+        w.maximized = window->isMaximized();
+        if (auto *tab = window->activeTab()) w.active = tab->id();
+        for (auto *tab : window->tabs()) {
+            remember(tab);
+            w.tabs.append({tab->id(), tab->document()->id,
+                           tab->captureReading(), tab->lastActive});
+        }
+        result.windows.append(w);
+    }
+    for (const auto &resume : resumes_)
+        result.documents.append(resume);
+    return result;
+}
+bool ApplicationController::checkpoint() {
+    if (!store_ || restoring_ || quitting_) return false;
+    QString error;
+    if (store_->write(snapshot(), error)) return true;
+    persistenceWarning_ = "Could not save reading state: " + error;
+    for (auto *window : windows())
+        window->showPersistenceWarning(persistenceWarning_);
+    return false;
+}
+void ApplicationController::prepareQuit() {
+    if (quitting_) return;
+    saveTimer_.stop();
+    checkpoint(); // Capture while every window and native view still exists.
+    quitting_ = true;
+}
+void ApplicationController::startPersistence(const QString &directory) {
+    if (store_) return;
+    restoring_ = true;
+    store_ = std::make_unique<StateStore>(
+        directory.isEmpty()
+            ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            : directory);
+    auto state = store_->read(persistenceWarning_);
+    QHash<QUuid, DocumentHandle> documents;
+    for (const auto &d : state.documents) {
+        resumes_[d.id] = d;
+        resumeActivity_[d.id] = d.activity;
+        activity_ = std::max(activity_, d.activity);
+        documents[d.id] = registry_.restore(d.id, d.path, d.device, d.inode);
+    }
+    // All windows/tabs exist before any document load. Each active document
+    // loads first; unrelated inactive records stay lazy until selected.
+    QList<QPair<MainWindow *, TabController *>> selections;
+    QList<MainWindow *> maximized;
+    for (const auto &w : state.windows) {
+        auto *window = createWindow();
+        window->setPersistentId(w.id);
+        QRect available = QGuiApplication::primaryScreen()->availableGeometry();
+        for (auto *screen : QGuiApplication::screens())
+            if (screen->availableGeometry().contains(w.geometry.center())) {
+                available = screen->availableGeometry();
+                break;
+            }
+        QSize size = w.geometry.size()
+                         .expandedTo(window->minimumSize())
+                         .boundedTo(available.size());
+        QRect geometry(w.geometry.topLeft(), size);
+        geometry.moveLeft(std::clamp(geometry.x(), available.left(),
+                                     available.right() - size.width() + 1));
+        geometry.moveTop(std::clamp(geometry.y(), available.top(),
+                                    available.bottom() - size.height() + 1));
+        window->setGeometry(geometry);
+        if (w.maximized) maximized.append(window);
+        TabController *active = nullptr;
+        for (const auto &t : w.tabs) {
+            auto *tab =
+                new TabController(documents[t.document], registry_, t.id);
+            tab->lastActive = t.activity;
+            activity_ = std::max(activity_, t.activity);
+            if (t.activity >= resumeActivity_.value(t.document))
+                resumeActivity_[t.document] = t.activity;
+            tab->restoreReading(t.reading);
+            window->insertTab(tab, window->tabs().size());
+            if (t.id == w.active) active = tab;
+        }
+        selections.append({window, active});
+    }
+    for (auto [window, tab] : selections) {
+        if (tab) {
+            window->selectTab(tab);
+            tab->retry();
+        }
+    }
+    for (auto *window : maximized)
+        window->showMaximized();
+    restoring_ = false;
+    for (auto [window, tab] : selections) {
+        Q_UNUSED(tab);
+        if (!persistenceWarning_.isEmpty())
+            window->showPersistenceWarning(persistenceWarning_);
+    }
+    if (windows().isEmpty()) {
+        auto *window = createWindow();
+        if (!persistenceWarning_.isEmpty())
+            window->showPersistenceWarning(persistenceWarning_);
+    }
+    stateChanged();
 }

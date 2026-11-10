@@ -16,6 +16,7 @@ struct DocumentRecord {
     PdfRevision revision;
     std::shared_ptr<OutlineModel> outline;
     QString error;
+    bool loadAttempted = false;
     RevisionId generation = 0;
 };
 using DocumentHandle = std::shared_ptr<DocumentRecord>;
@@ -26,6 +27,9 @@ class DocumentRegistry final : public QObject {
   public:
     using QObject::QObject;
     DocumentHandle resolve(const QString &path);
+    DocumentHandle restore(const DocumentId &id, const QString &path,
+                           quint64 device, quint64 inode);
+    bool relocate(const DocumentHandle &document, const QString &path);
     bool load(const DocumentHandle &document);
 
   signals:

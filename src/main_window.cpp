@@ -4,6 +4,7 @@
 #include "ui/tab_controller.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDoubleSpinBox>
@@ -25,6 +26,11 @@
 MainWindow::MainWindow(ApplicationController &application)
     : application_(application) {
     setWindowTitle("My PDF Viewer");
+    persistenceWarning_ = new QLabel(this);
+    persistenceWarning_->setWordWrap(true);
+    persistenceWarning_->setTextFormat(Qt::PlainText);
+    persistenceWarning_->hide();
+    statusBar()->addPermanentWidget(persistenceWarning_, 1);
     resize(1100, 900);
     setMinimumSize(700, 450);
     pages_ = new QStackedWidget(this);
@@ -51,6 +57,8 @@ MainWindow::MainWindow(ApplicationController &application)
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
         closeTab(qobject_cast<TabController *>(tabs_->widget(index)));
     });
+    connect(tabs_->tabBar(), &QTabBar::tabMoved, this,
+            [this] { application_.stateChanged(); });
     tabs_->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(tabs_->tabBar(), &QWidget::customContextMenuRequested, this,
             [this](const QPoint &point) {
@@ -183,12 +191,10 @@ MainWindow::MainWindow(ApplicationController &application)
     invert_ = toolbar->addAction("Invert colors");
     invert_->setCheckable(true);
     invert_->setShortcut(QKeySequence("Ctrl+I"));
-    connect(invert_, &QAction::toggled, this, [this](bool inverted) {
-        if (auto *tab = activeTab(); tab && tab->isLoaded()) {
-            tab->view()->setAppearanceMode(inverted ? AppearanceMode::Inverted
-                                                    : AppearanceMode::Normal);
-            tab->view()->setInverted(inverted);
-        }
+    connect(invert_, &QAction::triggered, this, [this](bool inverted) {
+        if (auto *tab = activeTab())
+            tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                        : AppearanceMode::Normal);
     });
 
     auto *editMenu = menuBar()->addMenu("Edit");
@@ -230,6 +236,19 @@ MainWindow::MainWindow(ApplicationController &application)
             refreshControls();
         }
     });
+    auto *colors = viewMenu->addMenu("Page Colors");
+    auto *group = new QActionGroup(this);
+    for (const auto &title : {"Follow System", "Normal", "Inverted"}) {
+        auto *action = colors->addAction(title);
+        action->setCheckable(true);
+        group->addAction(action);
+        int mode = appearance_.size();
+        appearance_.append(action);
+        connect(action, &QAction::triggered, this, [this, mode] {
+            if (auto *tab = activeTab())
+                tab->setAppearance(AppearanceMode(mode));
+        });
+    }
     viewMenu->addAction(invert_);
 
     searchOutline_ = editMenu->addAction("Find in Contents…");
@@ -311,7 +330,10 @@ void MainWindow::insertTab(TabController *tab, int index) {
     if (index < 0) index = tabs_->currentIndex() + 1;
     tabs_->insertTab(index, tab, tab->title());
     tabs_->setTabToolTip(tabs_->indexOf(tab), tab->document()->path);
+    connect(tab, &TabController::closeRequested, this,
+            [this, tab] { closeTab(tab); });
     connect(tab, &TabController::changed, this, [this, tab] {
+        application_.stateChanged();
         int index = tabs_->indexOf(tab);
         if (index >= 0) {
             tabs_->setTabText(index, tab->title());
@@ -322,6 +344,7 @@ void MainWindow::insertTab(TabController *tab, int index) {
             [this, tab](Destination destination) {
                 application_.duplicateTab(tab, destination);
             });
+    application_.stateChanged();
     pages_->setCurrentWidget(tabs_);
     refreshControls();
 }
@@ -343,8 +366,10 @@ void MainWindow::removeTab(TabController *tab) {
 }
 void MainWindow::closeTab(TabController *tab) {
     if (!tab || tabs_->indexOf(tab) < 0) return;
+    application_.remember(tab);
     removeTab(tab);
     delete tab;
+    application_.stateChanged();
     if (!tabs_->count()) close();
 }
 void MainWindow::bindActiveTab() {
@@ -388,8 +413,13 @@ void MainWindow::refreshControls() {
          {fitWidth_, fitPage_, actualSize_, invert_, copy_, zoomIn_, zoomOut_,
           duplicate_, searchOutline_, sidebar_, goToPage_})
         action->setEnabled(loaded);
-    invert_->setChecked(pdf && pdf->captureState().appearance ==
-                                   AppearanceMode::Inverted);
+    const auto mode =
+        tab ? tab->captureState().appearance : AppearanceMode::FollowSystem;
+    invert_->setChecked(mode == AppearanceMode::Inverted);
+    for (int i = 0; i < appearance_.size(); ++i) {
+        appearance_[i]->setEnabled(tab != nullptr);
+        appearance_[i]->setChecked(int(mode) == i);
+    }
     back_->setEnabled(loaded && tab->canBack());
     forward_->setEnabled(loaded && tab->canForward());
     sidebar_->setChecked(tab && tab->sidebarVisible());
@@ -455,11 +485,22 @@ void MainWindow::rebuildWindowMenu() {
     }
 }
 void MainWindow::closeEvent(QCloseEvent *event) {
+    for (auto *tab : tabs())
+        application_.remember(tab);
+    application_.stateChanged();
     closing_ = true;
     QMainWindow::closeEvent(event);
 }
 bool MainWindow::event(QEvent *event) {
+    if (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
+        event->type() == QEvent::WindowStateChange)
+        application_.stateChanged();
     if (event->type() == QEvent::WindowActivate)
         application_.markActive(activeTab());
     return QMainWindow::event(event);
+}
+
+void MainWindow::showPersistenceWarning(const QString &text) {
+    persistenceWarning_->setText(text);
+    persistenceWarning_->show();
 }

@@ -14,6 +14,7 @@ int main(int argc, char **argv) {
     parser.addVersionOption();
     parser.addPositionalArgument("files", "PDFs to open", "[files…]");
     parser.process(app);
+    controller.startPersistence();
     for (const auto &path : parser.positionalArguments())
         controller.openFile(path);
     if (controller.windows().isEmpty()) controller.createWindow();

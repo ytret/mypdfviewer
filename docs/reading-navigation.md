@@ -86,8 +86,8 @@ keyboard navigation, page labels, and Back/Forward checks. The standalone bundle
 is deployed with `scripts/package-macos.sh`; dependency and strict signature
 checks validate the packaged artifact. Packaging includes both the Cocoa platform
 and macOS style plugins, keeping native Qt control appearance in the standalone
-app. Session persistence, system appearance,
-and coordinated file reload remain subsequent implementation steps.
+app. Session persistence and system appearance are implemented in
+[step 4](appearance-persistence.md); coordinated file reload remains step 5.
 
 Verified on macOS 15.7.9 / Apple Silicon with Qt 6.12.0: all four CTest groups
 passed. The final standalone app is `build-native/reading-navigation/mypdfviewer.app`.

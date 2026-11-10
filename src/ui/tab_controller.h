@@ -2,6 +2,7 @@
 
 #include "documents/document_registry.h"
 #include "navigation/navigation_history.h"
+#include "state/state_store.h"
 #include <QSet>
 #include <QWidget>
 
@@ -28,6 +29,11 @@ class TabController final : public QWidget {
     ViewState captureState() const;
     void restoreState(const ViewState &state);
     void retry();
+    void locate();
+    void setAppearance(AppearanceMode mode);
+    void applyAppearance();
+    ReadingState captureReading() const;
+    void restoreReading(const ReadingState &state);
     void focusDocument();
     bool navigate(const Destination &destination,
                   Qt::KeyboardModifiers modifiers = {});
@@ -44,6 +50,7 @@ class TabController final : public QWidget {
 
   signals:
     void changed();
+    void closeRequested();
     void destinationTabRequested(Destination destination);
 
   protected:
@@ -63,6 +70,7 @@ class TabController final : public QWidget {
     NavigationHistory history_;
     QSet<quint64> expansion_;
     bool filtering_ = false;
+    int sidebarWidth_ = 260;
     TabId id_;
     DocumentHandle document_;
     DocumentRegistry &registry_;
@@ -72,4 +80,6 @@ class TabController final : public QWidget {
     QLabel *error_;
     ViewState state_;
     QString attachError_;
+    QJsonObject savedSidebar_;
+    void restoreSidebar();
 };

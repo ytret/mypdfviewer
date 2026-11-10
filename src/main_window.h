@@ -19,6 +19,8 @@ class MainWindow final : public QMainWindow {
     Q_OBJECT
   public:
     explicit MainWindow(ApplicationController &application);
+    void setPersistentId(WindowId id) { id_ = id; }
+    void showPersistenceWarning(const QString &text);
     bool openFile(const QString &path);
     const WindowId &id() const { return id_; }
     QList<TabController *> tabs() const;
@@ -61,6 +63,8 @@ class MainWindow final : public QMainWindow {
     QAction *goToPage_;
     QAction *actualSize_;
     QAction *invert_;
+    QList<QAction *> appearance_;
+    QLabel *persistenceWarning_;
     QAction *copy_;
     QAction *zoomIn_;
     QAction *zoomOut_;

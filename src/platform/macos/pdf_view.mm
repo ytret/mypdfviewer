@@ -242,7 +242,9 @@ class MacPdfView final : public PdfView {
     PdfRevision revision() const override { return revision_; }
     bool isReady() const override { return ready_; }
     ViewState captureState() const override {
-        if (pending_ && (!ready_ || !isVisible())) return *pending_;
+        // A queued navigation/restore is already the tab's intended state.
+        // Preserve it if a checkpoint or quit occurs before the native update.
+        if (pending_) return *pending_;
         ViewState result;
         result.zoom = zoom_;
         result.zoom.factor = view_.scaleFactor;
@@ -255,6 +257,15 @@ class MacPdfView final : public PdfView {
                                                            ? NSMinY(visible)
                                                            : NSMaxY(visible));
         NSPoint inView = [view_ convertPoint:topLeft fromView:documentView];
+        // Use the viewport's horizontal center to identify the top page.
+        // A wide preceding (rotated) page can otherwise be nearer to the left
+        // margin than the page actually occupying the viewport.
+        inView.x = NSMidX(view_.bounds);
+        // Fit Page can expose the preceding page's edge above PDFKit's page
+        // gutter, especially at the end of the document. Ignore that gutter
+        // when choosing the page, but retain the true viewport origin below.
+        const double inset = std::min(16.0, view_.bounds.size.height / 4);
+        inView.y += view_.isFlipped ? inset : -inset;
         PDFPage *page = [view_ pageForPoint:inView nearest:YES];
         if (!page) return result;
         result.anchor.page =
