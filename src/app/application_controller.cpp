@@ -119,6 +119,7 @@ ApplicationController::duplicateTab(TabController *source,
         return nullptr;
     }
     tab->restoreState(state);
+    tab->copyReadingStateFrom(*source, false);
     window->insertTab(tab, window->tabs().indexOf(source) + 1);
     window->selectTab(tab);
     return tab;
@@ -137,6 +138,7 @@ bool ApplicationController::transferTab(TabController *source,
         return false;
     }
     replacement->restoreState(source->captureState());
+    replacement->copyReadingStateFrom(*source, true);
     target->insertTab(replacement);
     origin->removeTab(source);
     delete source;

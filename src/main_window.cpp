@@ -109,27 +109,41 @@ MainWindow::MainWindow(ApplicationController &application)
     next_ = toolbar->addAction("Next");
     connect(previous_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab(); tab && tab->isLoaded())
-            tab->view()->goToPage(tab->view()->currentPage() - 1);
+            tab->navigate({{tab->view()->currentPage() - 2, {}}, std::nullopt});
     });
     connect(next_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab(); tab && tab->isLoaded())
-            tab->view()->goToPage(tab->view()->currentPage() + 1);
+            tab->navigate({{tab->view()->currentPage(), {}}, std::nullopt});
     });
     toolbar->addWidget(new QLabel(" Page ", toolbar));
-    page_ = new QSpinBox(toolbar);
-    page_->setKeyboardTracking(false);
-    page_->setMinimumWidth(85);
-    page_->setAccessibleName("Page number");
+    page_ = new QLineEdit(toolbar);
+    page_->setObjectName("pageEntry");
+    page_->setFixedWidth(105);
+    page_->setAccessibleName("Page label or physical number");
+    page_->setToolTip("Enter a page label, or #N for a physical page");
     toolbar->addWidget(page_);
     pageCount_ = new QLabel(toolbar);
     toolbar->addWidget(pageCount_);
-    connect(page_, &QSpinBox::valueChanged, this, [this](int page) {
-        if (auto *tab = activeTab(); tab && tab->isLoaded())
-            tab->view()->goToPage(page);
+    connect(page_, &QLineEdit::returnPressed, this, [this] {
+        if (auto *tab = activeTab(); tab && tab->isLoaded()) {
+            QString error;
+            if (tab->enterPage(page_->text(), error)) {
+                pageError_.clear();
+                page_->setModified(false);
+                tab->focusDocument();
+            } else {
+                pageError_ = error;
+                statusBar()->showMessage(pageError_);
+                page_->selectAll();
+            }
+        }
     });
-    connect(page_, &QSpinBox::editingFinished, this, [this] {
-        page_->findChild<QLineEdit *>()->setModified(false);
+    connect(page_, &QLineEdit::textEdited, this, [this] {
+        pageError_.clear();
         refreshControls();
+    });
+    connect(page_, &QLineEdit::editingFinished, this, [this] {
+        if (!page_->hasFocus()) refreshControls();
     });
     toolbar->addSeparator();
     zoom_ = new QDoubleSpinBox(toolbar);
@@ -160,6 +174,11 @@ MainWindow::MainWindow(ApplicationController &application)
         if (auto *tab = activeTab(); tab && tab->isLoaded())
             tab->view()->fitWidth();
     });
+    fitPage_ = toolbar->addAction("Fit page");
+    connect(fitPage_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab(); tab && tab->isLoaded())
+            tab->view()->setZoom({ZoomMode::FitPage, 1});
+    });
     toolbar->addSeparator();
     invert_ = toolbar->addAction("Invert colors");
     invert_->setCheckable(true);
@@ -177,9 +196,12 @@ MainWindow::MainWindow(ApplicationController &application)
     copy_->setShortcut(QKeySequence::Copy);
     connect(copy_, &QAction::triggered, this, [this] {
         if (page_->hasFocus())
-            page_->findChild<QLineEdit *>()->copy();
+            page_->copy();
         else if (zoom_->hasFocus())
             zoom_->findChild<QLineEdit *>()->copy();
+        else if (auto *line =
+                     qobject_cast<QLineEdit *>(QApplication::focusWidget()))
+            line->copy();
         else if (auto *tab = activeTab(); tab && tab->isLoaded())
             tab->view()->copySelection();
     });
@@ -198,7 +220,47 @@ MainWindow::MainWindow(ApplicationController &application)
     });
     viewMenu->addAction(actualSize_);
     viewMenu->addAction(fitWidth_);
+    viewMenu->addAction(fitPage_);
+    sidebar_ = viewMenu->addAction("Show Contents");
+    sidebar_->setCheckable(true);
+    sidebar_->setShortcut(QKeySequence("Ctrl+Shift+L"));
+    connect(sidebar_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) {
+            tab->toggleSidebar();
+            refreshControls();
+        }
+    });
     viewMenu->addAction(invert_);
+
+    searchOutline_ = editMenu->addAction("Find in Contents…");
+    searchOutline_->setShortcut(QKeySequence::Find);
+    connect(searchOutline_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) {
+            tab->focusOutlineSearch();
+            refreshControls();
+        }
+    });
+    auto *go = menuBar()->addMenu("Go");
+    back_ = go->addAction("Back");
+    back_->setShortcut(QKeySequence("Ctrl+Alt+Left"));
+    connect(back_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->back();
+    });
+    forward_ = go->addAction("Forward");
+    forward_->setShortcut(QKeySequence("Ctrl+Alt+Right"));
+    connect(forward_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->forward();
+    });
+    toolbar->insertAction(previous_, back_);
+    toolbar->insertAction(previous_, forward_);
+    go->addAction(previous_);
+    go->addAction(next_);
+    goToPage_ = go->addAction("Go to Page…");
+    goToPage_->setShortcut(QKeySequence("Ctrl+L"));
+    connect(goToPage_, &QAction::triggered, this, [this] {
+        page_->setFocus();
+        page_->selectAll();
+    });
 
     windowMenu_ = menuBar()->addMenu("Window");
     nextTab_ = new QAction("Select Next Tab", this);
@@ -287,6 +349,7 @@ void MainWindow::closeTab(TabController *tab) {
 }
 void MainWindow::bindActiveTab() {
     disconnect(activeConnection_);
+    pageError_.clear();
     page_->clearFocus();
     zoom_->clearFocus();
     if (auto *tab = activeTab()) {
@@ -311,20 +374,25 @@ void MainWindow::refreshControls() {
     const bool loaded = pdf != nullptr;
     const QSignalBlocker blockPage(page_), blockZoom(zoom_),
         blockInvert(invert_);
-    if (page_->maximum() != count) page_->setRange(loaded ? 1 : 0, count);
-    if (!page_->hasFocus()) page_->setValue(current);
+    if (!page_->hasFocus())
+        page_->setText(loaded ? pdf->revision()->pageLabels()[current - 1]
+                              : QString());
     page_->setEnabled(loaded);
-    pageCount_->setText(QString(" / %1 ").arg(count));
+    pageCount_->setText(QString(" (%1 / %2) ").arg(current).arg(count));
     zoom_->setEnabled(loaded);
     if (!zoom_->hasFocus())
         zoom_->setValue(pdf ? pdf->scaleFactor() * 100.0 : 100);
     previous_->setEnabled(current > 1);
     next_->setEnabled(loaded && current < count);
-    for (auto *action : {fitWidth_, actualSize_, invert_, copy_, zoomIn_,
-                         zoomOut_, duplicate_})
+    for (auto *action :
+         {fitWidth_, fitPage_, actualSize_, invert_, copy_, zoomIn_, zoomOut_,
+          duplicate_, searchOutline_, sidebar_, goToPage_})
         action->setEnabled(loaded);
     invert_->setChecked(pdf && pdf->captureState().appearance ==
                                    AppearanceMode::Inverted);
+    back_->setEnabled(loaded && tab->canBack());
+    forward_->setEnabled(loaded && tab->canForward());
+    sidebar_->setChecked(tab && tab->sidebarVisible());
     retry_->setEnabled(tab && !loaded);
     nextTab_->setEnabled(tabs_->count() > 1);
     previousTab_->setEnabled(tabs_->count() > 1);
@@ -334,8 +402,10 @@ void MainWindow::refreshControls() {
     setWindowTitle(tab ? tab->title() + " — My PDF Viewer" : "My PDF Viewer");
     setWindowFilePath(tab ? tab->document()->path : QString());
     statusBar()->showMessage(
-        tab ? (loaded ? tab->document()->path : tab->error())
-            : "Open a PDF to begin");
+        !pageError_.isEmpty()
+            ? pageError_
+            : (tab ? (loaded ? tab->document()->path : tab->error())
+                   : "Open a PDF to begin"));
 }
 void MainWindow::rebuildWindowMenu() {
     windowMenu_->clear();

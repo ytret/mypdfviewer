@@ -1,10 +1,16 @@
 #pragma once
 
 #include "documents/document_registry.h"
+#include "navigation/navigation_history.h"
+#include <QSet>
 #include <QWidget>
 
 class PdfView;
 class QLabel;
+class QSplitter;
+class QTreeView;
+class QLineEdit;
+class OutlineFilter;
 class QStackedLayout;
 using TabId = QUuid;
 
@@ -23,14 +29,40 @@ class TabController final : public QWidget {
     void restoreState(const ViewState &state);
     void retry();
     void focusDocument();
+    bool navigate(const Destination &destination,
+                  Qt::KeyboardModifiers modifiers = {});
+    bool enterPage(const QString &input, QString &error);
+    void back();
+    void forward();
+    bool canBack() const { return history_.canBack(); }
+    bool canForward() const { return history_.canForward(); }
+    void focusOutlineSearch();
+    void toggleSidebar();
+    bool sidebarVisible() const;
+    void copyReadingStateFrom(const TabController &source, bool includeHistory);
     quint64 lastActive = 0;
 
   signals:
     void changed();
     void destinationTabRequested(Destination destination);
 
+  protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
   private:
     void bindDocument();
+    void updateOutline();
+    void activateOutline();
+    void filterOutline(const QString &text);
+    QSplitter *splitter_;
+    QWidget *sidebar_;
+    QLineEdit *search_;
+    QTreeView *tree_;
+    QLabel *outlineEmpty_;
+    OutlineFilter *filter_;
+    NavigationHistory history_;
+    QSet<quint64> expansion_;
+    bool filtering_ = false;
     TabId id_;
     DocumentHandle document_;
     DocumentRegistry &registry_;

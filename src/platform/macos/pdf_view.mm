@@ -49,6 +49,8 @@
             destination = ((PDFActionGoTo *)annotation.action).destination;
         if (destination && self.linkIntent)
             self.linkIntent(destination, event.modifierFlags);
+        else if ([annotation.action isKindOfClass:[PDFActionURL class]])
+            [self performAction:annotation.action];
         return;
     }
     [super mouseDown:event];
@@ -67,6 +69,13 @@
     if ([action isKindOfClass:[PDFActionGoTo class]] && self.linkIntent)
         self.linkIntent(((PDFActionGoTo *)action).destination,
                         NSApp.currentEvent.modifierFlags);
+    else if ([action isKindOfClass:[PDFActionURL class]]) {
+        NSURL *url = ((PDFActionURL *)action).URL;
+        NSString *scheme = url.scheme.lowercaseString;
+        if ([scheme isEqualToString:@"https"] ||
+            [scheme isEqualToString:@"http"])
+            [[NSWorkspace sharedWorkspace] openURL:url];
+    }
     // Never execute remote-file, JavaScript, print, or editing actions.
 }
 // Application history will own Back/Forward; never use PDFKit's stack.
@@ -300,6 +309,13 @@ class MacPdfView final : public PdfView {
     void focusDocument() override {
         container_->setFocus(Qt::OtherFocusReason);
         [view_.window makeFirstResponder:view_];
+    }
+
+    void focusControl(QWidget *control) override {
+        control->setFocus(Qt::OtherFocusReason);
+        NSView *host = (__bridge NSView *)(reinterpret_cast<void *>(
+            control->window()->winId()));
+        [host.window makeFirstResponder:host];
     }
 
   protected:

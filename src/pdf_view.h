@@ -19,6 +19,8 @@ class PdfView : public QWidget {
     virtual void setAppearanceMode(AppearanceMode mode) = 0;
     virtual void setInverted(bool inverted) = 0;
     virtual void focusDocument() = 0;
+    // Hand native first-responder ownership back to a Qt reader control.
+    virtual void focusControl(QWidget *control) = 0;
     virtual void copySelection() = 0;
     virtual bool isReady() const = 0;
 

@@ -2,11 +2,12 @@
 
 A macOS 15+ read-only PDF viewer under development.
 The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
-actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation
-and application shell from `SPEC-v1.md` §10.1–2 are implemented. See the
-[adapter notes](docs/adapter-foundation.md) and
-[application-shell notes](docs/application-shell.md) for architecture and verification.
-The Linux adapter, TOC search, history, persistence, and automatic reload remain
+actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
+application shell, and reading/navigation from `SPEC-v1.md` §10.1–3 are implemented.
+See the [adapter notes](docs/adapter-foundation.md),
+[application-shell notes](docs/application-shell.md), and
+[reading/navigation notes](docs/reading-navigation.md) for architecture and verification.
+The Linux adapter, system appearance/persistence, and automatic reload remain
 for later implementation steps.
 
 ## Development with Nix
@@ -55,8 +56,12 @@ environment's Qt installation, not standalone distributable bundles.
 - Drag tabs to reorder; use the **Window** menu to move tabs to another/new window.
 - **Cmd+N** creates a window; **Cmd+W** closes a tab; **Cmd+Shift+W** closes a window.
   Closing the last window keeps the app running; **Cmd+Q** quits.
-- Enter a page number, or use **Previous** / **Next**.
-- Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), or **Fit width**.
+- **Cmd+F** focuses the live TOC filter. Arrow keys select; Enter navigates; Escape clears.
+- **Cmd+L** focuses page entry: use a label (`iv`, `D1-123`) or `#38` for physical page 38.
+  The toolbar shows the current label and physical position. **Previous** / **Next** step pages.
+- **Cmd+Option+Left / Right** navigate Back / Forward, preserving within-page positions.
+- **Cmd+Shift+L** shows/hides the per-tab contents sidebar.
+- Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), **Fit width**, or **Fit page**.
 - Toggle **Invert colors** (**Cmd+I**). Text, images, and diagrams are all inverted.
 
 Normal mode uses PDFKit's default text rendering with no PDF bitmap intermediate.

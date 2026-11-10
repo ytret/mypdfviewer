@@ -24,7 +24,8 @@ Tabs share immutable revisions and metadata but create independent native
 PDFDocuments. Duplicate Tab copies the source position, zoom, and appearance mode,
 inserts next to the source, and activates the copy. Cmd-click uses the same path
 with an internal-link destination and its explicit zoom intent. The source does
-not navigate. Application history belongs to step 3.
+not navigate. Application history and the searchable sidebar are implemented in
+[step 3](reading-navigation.md).
 
 The registry holds weak references: closing the last tab releases the record and
 PDF bytes. Document resume records and session persistence belong to step 4.
@@ -50,7 +51,7 @@ step 5.
 | Retry a failed open | Retry button or File > Retry Opening PDF |
 | Quit application | Cmd+Q |
 
-Transfers preserve the logical tab ID and captured view state, create a new native
+Transfers preserve the logical tab ID, history, sidebar, and captured view state, create a new native
 view in the target, then remove the source. A failed native attachment leaves the
 source intact. Fit modes recompute for the destination viewport. The target tab
 activates next to its current tab, and an emptied source window closes. Native

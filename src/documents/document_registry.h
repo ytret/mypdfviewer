@@ -5,6 +5,7 @@
 #include <QUuid>
 #include <memory>
 
+class OutlineModel;
 using DocumentId = QUuid;
 
 struct DocumentRecord {
@@ -13,6 +14,7 @@ struct DocumentRecord {
     quint64 device = 0;
     quint64 inode = 0;
     PdfRevision revision;
+    std::shared_ptr<OutlineModel> outline;
     QString error;
     RevisionId generation = 0;
 };

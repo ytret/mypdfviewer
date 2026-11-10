@@ -6,7 +6,7 @@
 
 class ApplicationController;
 class TabController;
-class QSpinBox;
+class QLineEdit;
 class QDoubleSpinBox;
 class QLabel;
 class QAction;
@@ -46,12 +46,19 @@ class MainWindow final : public QMainWindow {
     QTabWidget *tabs_;
     QWidget *empty_;
     QMetaObject::Connection activeConnection_;
-    QSpinBox *page_;
+    QLineEdit *page_;
+    QString pageError_;
     QDoubleSpinBox *zoom_;
     QLabel *pageCount_;
     QAction *previous_;
     QAction *next_;
     QAction *fitWidth_;
+    QAction *fitPage_;
+    QAction *back_;
+    QAction *forward_;
+    QAction *searchOutline_;
+    QAction *sidebar_;
+    QAction *goToPage_;
     QAction *actualSize_;
     QAction *invert_;
     QAction *copy_;

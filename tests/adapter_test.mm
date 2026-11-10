@@ -3,26 +3,29 @@
 #include "pdf_view.h"
 #include "ui/tab_controller.h"
 
+#include "navigation/outline_model.h"
 #include <QAction>
 #include <QCryptographicHash>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QSignalSpy>
-#include <QSpinBox>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTreeView>
 #include <QVBoxLayout>
 
 #import <AppKit/AppKit.h>
 #import <PDFKit/PDFKit.h>
 
 namespace {
-QByteArray fixture() {
+QByteArray fixture(bool withOutline = true) {
     QList<QByteArray> objects{
         "<< /Type /Catalog /Pages 2 0 R /Outlines 12 0 R /PageLabels << /Nums "
         "[0 << /S /r >> 2 << /S /D /St 20 >>] >> >>",
@@ -46,7 +49,10 @@ QByteArray fixture() {
         "550] /V (readonly) >>",
         "<< /Type /Outlines /First 13 0 R /Last 13 0 R /Count 1 >>",
         "<< /Title (Last section) /Parent 12 0 R /Dest [6 0 R /XYZ 70 650 1.5] "
+        "/First 14 0 R /Last 14 0 R /Count 1 >>",
+        "<< /Title (Second section) /Parent 13 0 R /Dest [4 0 R /XYZ 0 800 0] "
         ">>"};
+    if (!withOutline) objects[0].replace(" /Outlines 12 0 R", "");
     objects[3].replace("/Contents 8 0 R", "/Contents 8 0 R /Annots [11 0 R]");
     objects[2].replace("9 0 R 11", "9 0 R 10 0 R 11");
     QByteArray content =
@@ -187,12 +193,173 @@ class AdapterTest : public QObject {
         QTRY_COMPARE(view->scaleFactor(), 1.5);
         key(@"0", 29);
         QTRY_COMPARE(view->scaleFactor(), 1.0);
-        auto *page = window.findChild<QSpinBox *>();
+        auto *page = window.findChild<QLineEdit *>("pageEntry");
         page->setFocus();
         QTRY_VERIFY(page->hasFocus());
         clickLink(pdf, 0);
         QTRY_VERIFY(!page->hasFocus());
-        QTRY_COMPARE(page->value(), 4);
+        QTRY_COMPARE(page->text(), QString("21"));
+    }
+    void readingNavigation() {
+        QTemporaryDir temp;
+        auto path = temp.filePath("reading.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture());
+        file.close();
+        const auto hash =
+            QCryptographicHash::hash(fixture(), QCryptographicHash::Sha256);
+        auto &app = *application_;
+        auto *window = app.createWindow();
+        auto *tab = app.openFile(path, window);
+        auto *view = tab->view();
+        QTRY_VERIFY(view->isReady());
+        QTRY_VERIFY(window->isActiveWindow());
+        auto *search = tab->findChild<QLineEdit *>();
+        auto *tree = tab->findChild<QTreeView *>();
+        auto *entry = window->findChild<QLineEdit *>("pageEntry");
+        auto action = [window](const QString &title) -> QAction * {
+            for (auto *a : window->findChildren<QAction *>())
+                if (a->text() == title) return a;
+            return nullptr;
+        };
+        view->setScaleFactor(1.6);
+        QTRY_COMPARE(view->scaleFactor(), 1.6);
+        tab->restoreState(
+            {{0, {0, .25}}, {ZoomMode::Manual, 1.6}, AppearanceMode::Normal});
+        QTRY_VERIFY(std::abs(tab->captureState().anchor.position.y() - .25) <
+                    .02);
+        const auto departure = tab->captureState();
+        // Native ordinary links go through application history.
+        clickLink(native(view), 0);
+        QTRY_COMPARE(view->currentPage(), 4);
+        QVERIFY(tab->canBack());
+        sendKey(
+            native(view),
+            [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey],
+            [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey],
+            123, NSEventModifierFlagCommand | NSEventModifierFlagOption);
+        QTRY_COMPARE(view->currentPage(), 1);
+        QTRY_VERIFY(std::abs(tab->captureState().anchor.position.y() -
+                             departure.anchor.position.y()) < .02);
+        sendKey(
+            native(view),
+            [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey],
+            [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey],
+            124, NSEventModifierFlagCommand | NSEventModifierFlagOption);
+        QTRY_COMPARE(view->currentPage(), 4);
+        view->setAppearanceMode(AppearanceMode::Inverted);
+        view->setInverted(true);
+        tab->back();
+        QTRY_COMPARE(view->currentPage(), 1);
+        QCOMPARE(tab->captureState().appearance, AppearanceMode::Inverted);
+        // Filtering selects without navigating. Keyboard Enter activates.
+        sendKey(native(view), @"f", @"f", 3, NSEventModifierFlagCommand);
+        QTRY_VERIFY(search->hasFocus());
+        QTest::keyClicks(search, "last");
+        QCOMPARE(tree->model()->rowCount(), 1);
+        QCOMPARE(view->currentPage(), 1);
+        QTest::keyClick(search, Qt::Key_Down);
+        QVERIFY(tree->hasFocus());
+        QTest::keyClick(tree, Qt::Key_Return);
+        QTRY_COMPARE(view->currentPage(), 4);
+        QVERIFY(!tab->canForward());
+        QTest::keyClick(tree, Qt::Key_Escape);
+        QVERIFY(search->text().isEmpty());
+        search->setText("no matching entry");
+        QCOMPARE(tree->model()->rowCount(), 0);
+        QVERIFY(tab->findChildren<QLabel *>().size() > 0);
+        search->clear();
+        search->setText("section");
+        tab->focusOutlineSearch();
+        auto down =
+            [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey];
+        auto postKey = [&](NSString *text, unsigned short code) {
+            auto event =
+                [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSZeroPoint
+                                  modifierFlags:0
+                                      timestamp:0
+                                   windowNumber:native(view).window.windowNumber
+                                        context:nil
+                                     characters:text
+                    charactersIgnoringModifiers:text
+                                      isARepeat:NO
+                                        keyCode:code];
+            [NSApp postEvent:event atStart:NO];
+            QCoreApplication::processEvents();
+        };
+        postKey(down, 125);
+        postKey(down, 125);
+        postKey(@"\r", 36);
+        QTRY_COMPARE(view->currentPage(), 2);
+        search->clear();
+        // Page field accepts labels and explicit physical pages; invalid input
+        // stays put.
+        entry->setFocus();
+        entry->setText("ii");
+        QTest::keyClick(entry, Qt::Key_Return);
+        QTRY_COMPARE(view->currentPage(), 2);
+        entry->setFocus();
+        entry->setText("#3");
+        QTest::keyClick(entry, Qt::Key_Return);
+        QTRY_COMPARE(view->currentPage(), 3);
+        entry->setFocus();
+        entry->setText("missing");
+        QTest::keyClick(entry, Qt::Key_Return);
+        QCOMPARE(view->currentPage(), 3);
+        QCOMPARE(entry->text(), QString("missing"));
+        view->focusDocument();
+        // Fit modes survive a resize; native zoom turns the mode into Manual.
+        action("Fit page")->trigger();
+        QTRY_COMPARE(view->captureState().zoom.mode, ZoomMode::FitPage);
+        auto scale = view->scaleFactor();
+        window->resize(900, 650);
+        QTRY_VERIFY(std::abs(view->scaleFactor() - scale) > .01);
+        QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitPage);
+        action("Fit width")->trigger();
+        QTRY_COMPARE(view->captureState().zoom.mode, ZoomMode::FitWidth);
+        scale = view->scaleFactor();
+        window->resize(1200, 850);
+        QTRY_VERIFY(std::abs(view->scaleFactor() - scale) > .01);
+        QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitWidth);
+        native(view).scaleFactor = 1.33;
+        QTRY_COMPARE(view->captureState().zoom.mode, ZoomMode::Manual);
+        // Duplicates start with independent history; transfers retain it and
+        // the filter.
+        search->setText("section");
+        tree->collapseAll();
+        auto *duplicate = app.duplicateTab(tab);
+        QVERIFY(!duplicate->canBack());
+        QVERIFY(tab->canBack());
+        auto id = tab->id();
+        auto *other = app.createWindow();
+        QVERIFY(app.transferTab(tab, other));
+        tab = other->activeTab();
+        QCOMPARE(tab->id(), id);
+        QVERIFY(tab->canBack());
+        QCOMPARE(tab->findChild<QLineEdit *>()->text(), QString("section"));
+        auto *transferredTree = tab->findChild<QTreeView *>();
+        QVERIFY(!transferredTree->isExpanded(
+            transferredTree->model()->index(0, 0)));
+        auto noOutlinePath = temp.filePath("no-outline.pdf");
+        QFile noOutlineFile(noOutlinePath);
+        QVERIFY(noOutlineFile.open(QIODevice::WriteOnly));
+        noOutlineFile.write(fixture(false));
+        noOutlineFile.close();
+        auto *emptyOutline = app.openFile(noOutlinePath, other);
+        QTRY_VERIFY(emptyOutline->view()->isReady());
+        QVERIFY(emptyOutline->document()->revision->outline().isEmpty());
+        bool showsEmpty = false;
+        for (auto *label : emptyOutline->findChildren<QLabel *>())
+            if (label->text() == "This PDF has no table of contents" &&
+                label->isVisible())
+                showsEmpty = true;
+        QVERIFY(showsEmpty);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QCryptographicHash::hash(file.readAll(),
+                                          QCryptographicHash::Sha256),
+                 hash);
     }
     void applicationShell() {
         QTemporaryDir temp;
@@ -245,22 +412,22 @@ class AdapterTest : public QObject {
         QCOMPARE(source->view()->scaleFactor(), 1.7);
 
         // Inactive native notifications must not overwrite active controls.
-        auto *page = window->findChild<QSpinBox *>();
+        auto *page = window->findChild<QLineEdit *>("pageEntry");
         auto *zoom = window->findChild<QDoubleSpinBox *>();
-        QTRY_COMPARE(page->value(), 4);
+        QTRY_COMPARE(page->text(), QString("21"));
         source->view()->setScaleFactor(2.0);
         QCoreApplication::processEvents();
-        QCOMPARE(page->value(), 4);
+        QCOMPARE(page->text(), QString("21"));
         QCOMPARE(zoom->value(), 125.0);
         window->selectTab(source);
-        QTRY_COMPARE(page->value(), 2);
+        QTRY_COMPARE(page->text(), QString("ii"));
         QTRY_COMPARE(zoom->value(), 200.0);
         QTRY_VERIFY(window->isActiveWindow());
         page->setFocus();
         QTRY_VERIFY(page->hasFocus());
         window->selectTab(duplicate);
         QTRY_VERIFY(!page->hasFocus());
-        QCOMPARE(page->value(), 4);
+        QCOMPARE(page->text(), QString("21"));
         QCOMPARE(zoom->value(), 125.0);
 
         // Every open route shares identity and most-recent-view selection.

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QPointF>
+#include <QRegularExpression>
 #include <QString>
 #include <QVector>
 #include <memory>
@@ -51,9 +53,34 @@ class PdfDocument final {
     PdfDocument(RevisionId revision, QByteArray bytes, QVector<QString> labels,
                 QVector<OutlineNode> outline)
         : revision_(revision), bytes_(std::move(bytes)),
-          labels_(std::move(labels)), outline_(std::move(outline)) {}
+          labels_(std::move(labels)), outline_(std::move(outline)) {
+        for (int i = 0; i < labels_.size(); ++i)
+            labelPages_[labels_[i]].append(i);
+    }
+    std::optional<PageIndex> resolvePage(QString input, QString &error) const {
+        error.clear();
+        input = input.trimmed();
+        if (!input.startsWith('#')) {
+            auto found = labelPages_.constFind(input);
+            if (found != labelPages_.cend()) {
+                if (found->size() == 1) return found->first();
+                error = "Ambiguous page label. Use #N for a physical page.";
+                return {};
+            }
+        } else
+            input.remove(0, 1);
+        bool ok = false;
+        int physical = input.toInt(&ok);
+        if (ok && QRegularExpression("^[0-9]+$").match(input).hasMatch() &&
+            physical >= 1 && physical <= pageCount())
+            return physical - 1;
+        error = "Unknown page label or page out of range. Use #N for a "
+                "physical page.";
+        return {};
+    }
 
   private:
+    QHash<QString, QVector<PageIndex>> labelPages_;
     RevisionId revision_;
     QByteArray bytes_;
     QVector<QString> labels_;

@@ -1,4 +1,5 @@
 #include "document_registry.h"
+#include "navigation/outline_model.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -63,6 +64,7 @@ bool DocumentRegistry::load(const DocumentHandle &document) {
                                        document->error);
     if (revision) {
         document->revision = std::move(revision);
+        document->outline = std::make_shared<OutlineModel>(document->revision);
         document->error.clear();
         identity(document->path, document->device, document->inode);
     }
