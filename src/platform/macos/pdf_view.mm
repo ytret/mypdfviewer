@@ -1,17 +1,27 @@
 #include "pdf_view.h"
 
-#include <QFileInfo>
+#include <QApplication>
+#include <QFile>
+#include <QShowEvent>
+#include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWindow>
 #include <algorithm>
+#include <cmath>
+#include <sys/stat.h>
+#include <utility>
 
 #import <AppKit/AppKit.h>
 #import <CoreImage/CoreImage.h>
 #import <PDFKit/PDFKit.h>
 
-// No markup menu. Selection, copying, native links, and scrolling remain
-// native.
 @interface ReadOnlyPDFView : PDFView
+@property(nonatomic, copy) void (^linkIntent)
+    (PDFDestination *, NSEventModifierFlags);
+@property(nonatomic, copy) void (^geometryChanged)(void);
+@property(nonatomic, copy) void (^focusIntent)(void);
+@property(nonatomic) BOOL consumedLink;
 @end
 
 @implementation ReadOnlyPDFView
@@ -19,28 +29,69 @@
     (void)event;
     return nil;
 }
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (self.geometryChanged) self.geometryChanged();
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (self.focusIntent) self.focusIntent();
+    self.consumedLink = NO;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    PDFPage *page = [self pageForPoint:point nearest:NO];
+    PDFAnnotation *annotation =
+        [page annotationAtPoint:[self convertPoint:point toPage:page]];
+    if ([annotation.type isEqualToString:@"Link"]) {
+        // Consume before PDFKit sees the gesture, including destination-only
+        // links. Cmd-click must never first move the source view.
+        self.consumedLink = YES;
+        PDFDestination *destination = annotation.destination;
+        if ([annotation.action isKindOfClass:[PDFActionGoTo class]])
+            destination = ((PDFActionGoTo *)annotation.action).destination;
+        if (destination && self.linkIntent)
+            self.linkIntent(destination, event.modifierFlags);
+        return;
+    }
+    [super mouseDown:event];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!self.consumedLink) [super mouseDragged:event];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (self.consumedLink) {
+        self.consumedLink = NO;
+        return;
+    }
+    [super mouseUp:event];
+}
+- (void)performAction:(PDFAction *)action {
+    if ([action isKindOfClass:[PDFActionGoTo class]] && self.linkIntent)
+        self.linkIntent(((PDFActionGoTo *)action).destination,
+                        NSApp.currentEvent.modifierFlags);
+    // Never execute remote-file, JavaScript, print, or editing actions.
+}
+// Application history will own Back/Forward; never use PDFKit's stack.
+- (void)goBack:(id)sender {
+    (void)sender;
+}
+- (void)goForward:(id)sender {
+    (void)sender;
+}
 @end
 
-// Make form widgets read-only as PDFKit loads pages, without eagerly parsing
-// every page of a large manual. Only the in-memory document is affected.
 @interface ReadOnlyPDFPage : PDFPage
 @end
-
 @implementation ReadOnlyPDFPage
 - (NSArray<PDFAnnotation *> *)annotations {
     NSArray<PDFAnnotation *> *annotations = [super annotations];
-    for (PDFAnnotation *annotation in annotations) {
-        if ([annotation.type isEqualToString:PDFAnnotationSubtypeWidget] &&
-            !annotation.isReadOnly)
+    for (PDFAnnotation *annotation in annotations)
+        if ([annotation.type isEqualToString:@"Widget"])
             annotation.readOnly = YES;
-    }
     return annotations;
 }
 @end
 
 @interface DocumentDelegate : NSObject <PDFDocumentDelegate>
 @end
-
 @implementation DocumentDelegate
 - (Class)classForPage {
     return [ReadOnlyPDFPage class];
@@ -48,10 +99,75 @@
 @end
 
 namespace {
+void assertGuiThread() { Q_ASSERT(QThread::currentThread() == qApp->thread()); }
+
+// Transform PDF coordinates to a rotated, top-left crop-box fraction.
+QPointF normalizedPoint(PDFPage *page, NSPoint point) {
+    NSRect box = [page boundsForBox:kPDFDisplayBoxCropBox];
+    double x = (point.x - NSMinX(box)) / box.size.width;
+    double y = (point.y - NSMinY(box)) / box.size.height;
+    switch ((page.rotation % 360 + 360) % 360) {
+    case 90:
+        return {y, x};
+    case 180:
+        return {1 - x, y};
+    case 270:
+        return {1 - y, 1 - x};
+    default:
+        return {x, 1 - y};
+    }
+}
+std::optional<Destination> convertDestination(PDFDocument *document,
+                                              PDFDestination *native) {
+    if (!native || !native.page) return std::nullopt;
+    NSUInteger index = [document indexForPage:native.page];
+    if (index == NSNotFound || index >= document.pageCount) return std::nullopt;
+    NSPoint point = native.point;
+    NSRect box = [native.page boundsForBox:kPDFDisplayBoxCropBox];
+    // PDFKit uses kPDFDestinationUnspecifiedValue for omitted coordinates.
+    if (!std::isfinite(point.x) || point.x == kPDFDestinationUnspecifiedValue)
+        point.x = NSMinX(box);
+    if (!std::isfinite(point.y) || point.y == kPDFDestinationUnspecifiedValue)
+        point.y = NSMaxY(box);
+    Destination result{
+        {static_cast<int>(index), normalizedPoint(native.page, point)},
+        std::nullopt};
+    if (std::isfinite(native.zoom) && native.zoom > 0 &&
+        native.zoom != kPDFDestinationUnspecifiedValue)
+        result.zoom = ZoomState{ZoomMode::Manual, native.zoom};
+    return result;
+}
+PDFDocument *makeDocument(const QByteArray &bytes, DocumentDelegate *delegate) {
+    NSData *data = [NSData dataWithBytes:bytes.constData() length:bytes.size()];
+    PDFDocument *document = [[PDFDocument alloc] initWithData:data];
+    document.delegate = delegate;
+    // PDFKit can create page zero during initWithData, before its delegate
+    // exists. Harden that already-cached page explicitly; later pages use
+    // ReadOnlyPDFPage lazily through the delegate.
+    for (PDFAnnotation *annotation in [document pageAtIndex:0].annotations)
+        if ([annotation.type isEqualToString:@"Widget"])
+            annotation.readOnly = YES;
+    return document;
+}
+NSClipView *clipView(PDFView *view) {
+    return (NSClipView *)[view.documentView enclosingScrollView].contentView;
+}
+Qt::KeyboardModifiers modifiers(NSEventModifierFlags flags) {
+    Qt::KeyboardModifiers result;
+    // Qt maps macOS Command to ControlModifier, Control to MetaModifier.
+    if (flags & NSEventModifierFlagCommand) result |= Qt::ControlModifier;
+    if (flags & NSEventModifierFlagControl) result |= Qt::MetaModifier;
+    if (flags & NSEventModifierFlagShift) result |= Qt::ShiftModifier;
+    if (flags & NSEventModifierFlagOption) result |= Qt::AltModifier;
+    return result;
+}
+
 class MacPdfView final : public PdfView {
   public:
     MacPdfView() {
+        assertGuiThread();
         delegate_ = [DocumentDelegate new];
+        observers_ = [NSMutableArray new];
         view_ =
             [[ReadOnlyPDFView alloc] initWithFrame:NSMakeRect(0, 0, 1000, 800)];
         view_.displayMode = kPDFDisplaySinglePageContinuous;
@@ -59,68 +175,113 @@ class MacPdfView final : public PdfView {
         view_.displayBox = kPDFDisplayBoxCropBox;
         view_.minScaleFactor = 0.1;
         view_.maxScaleFactor = 10.0;
-        view_.autoScales = YES;
-
-        // Host the real NSView: Qt never rasterizes or rescales the PDF output.
+        view_.autoScales = NO;
+        view_.linkIntent =
+            ^(PDFDestination *destination, NSEventModifierFlags flags) {
+              if (auto target = convertDestination(view_.document, destination))
+                  emit navigationRequested(*target, modifiers(flags));
+            };
+        view_.geometryChanged = ^{ scheduleUpdate(true); };
         auto *window =
             QWindow::fromWinId(reinterpret_cast<WId>((__bridge void *)view_));
         container_ = QWidget::createWindowContainer(window, this);
         container_->setFocusPolicy(Qt::StrongFocus);
+        setFocusProxy(container_);
+        view_.focusIntent = ^{ focusDocument(); };
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(container_);
+        observe(PDFViewPageChangedNotification, view_, false);
+        observe(PDFViewScaleChangedNotification, view_, false);
+        observe(PDFViewDocumentChangedNotification, view_, true);
+        observe(PDFViewVisiblePagesChangedNotification, view_, false);
     }
-
     ~MacPdfView() override {
-        // Qt's foreign window must die before ARC releases its native NSView.
+        assertGuiThread();
+        view_.linkIntent = nil;
+        view_.geometryChanged = nil;
+        view_.focusIntent = nil;
+        for (id token in observers_)
+            [[NSNotificationCenter defaultCenter] removeObserver:token];
+        // Context-bound queued Qt callbacks are cancelled by QObject teardown.
         delete container_;
         view_.document = nil;
     }
-
-    bool openFile(const QString &path, QString &error) override {
-        if (!QFileInfo(path).isFile() || !QFileInfo(path).isReadable()) {
-            error = "The file does not exist or cannot be read.";
+    bool attachRevision(PdfRevision revision, QString &error) override {
+        assertGuiThread();
+        if (!revision || revision->pageCount() <= 0) {
+            error = "No valid document revision supplied.";
             return false;
         }
-        NSURL *url = [NSURL fileURLWithPath:path.toNSString()];
-        PDFDocument *document = [[PDFDocument alloc] initWithURL:url];
-        if (!document) {
-            error = "PDFKit could not load this file as a PDF.";
+        // Independent PDFKit objects avoid selection/form/cache interaction
+        // between views. Immutable backing bytes and metadata remain shared.
+        PDFDocument *candidate = makeDocument(revision->bytes(), delegate_);
+        if (!candidate || candidate.isLocked ||
+            candidate.pageCount !=
+                static_cast<NSUInteger>(revision->pageCount())) {
+            error = "PDFKit could not attach this revision.";
             return false;
         }
-        if (document.isLocked) {
-            error = "This PDF is password-protected. Password entry is not "
-                    "part of this experiment.";
-            return false;
-        }
-        document.delegate = delegate_;
-        if (document.pageCount == 0) {
-            error = "This PDF contains no pages.";
-            return false;
-        }
-        view_.document = document;
-        fitWidth();
+        ready_ = false;
+        revision_ = std::move(revision);
+        pending_ = ViewState{};
+        view_.document = candidate;
+        observeClip();
+        scheduleUpdate(true);
         return true;
     }
-
-    int pageCount() const override {
-        return static_cast<int>(view_.document.pageCount);
+    PdfRevision revision() const override { return revision_; }
+    bool isReady() const override { return ready_; }
+    ViewState captureState() const override {
+        ViewState result;
+        result.zoom = zoom_;
+        result.zoom.factor = view_.scaleFactor;
+        result.appearance = appearance_;
+        NSClipView *clip = clipView(view_);
+        if (!revision_ || !clip) return result;
+        NSView *documentView = view_.documentView;
+        NSRect visible = clip.documentVisibleRect;
+        NSPoint topLeft = NSMakePoint(NSMinX(visible), documentView.isFlipped
+                                                           ? NSMinY(visible)
+                                                           : NSMaxY(visible));
+        NSPoint inView = [view_ convertPoint:topLeft fromView:documentView];
+        PDFPage *page = [view_ pageForPoint:inView nearest:YES];
+        if (!page) return result;
+        result.anchor.page =
+            static_cast<int>([view_.document indexForPage:page]);
+        NSRect rect = pageRect(page);
+        result.anchor.position = {
+            (topLeft.x - NSMinX(rect)) / rect.size.width,
+            documentView.isFlipped
+                ? (topLeft.y - NSMinY(rect)) / rect.size.height
+                : (NSMaxY(rect) - topLeft.y) / rect.size.height};
+        return result;
     }
-    int currentPage() const override {
-        PDFPage *page = view_.currentPage;
-        return page ? static_cast<int>([view_.document indexForPage:page]) + 1
-                    : 0;
+    void restoreState(const ViewState &state) override {
+        pending_ = state;
+        scheduleUpdate(true);
     }
-    void goToPage(int page) override {
-        if (page >= 1 && page <= pageCount())
-            [view_ goToPage:[view_.document pageAtIndex:page - 1]];
+    bool navigate(const Destination &destination) override {
+        if (!revision_ || destination.anchor.page < 0 ||
+            destination.anchor.page >= pageCount() ||
+            !std::isfinite(destination.anchor.position.x()) ||
+            !std::isfinite(destination.anchor.position.y()))
+            return false;
+        ViewState state = pending_.value_or(captureState());
+        state.anchor = destination.anchor;
+        if (destination.zoom) state.zoom = *destination.zoom;
+        restoreState(state);
+        return true;
     }
-    double scaleFactor() const override { return view_.scaleFactor; }
-    void setScaleFactor(double factor) override {
-        view_.autoScales = NO;
-        view_.scaleFactor = std::clamp(factor, 0.1, 10.0);
+    void setZoom(ZoomState zoom) override {
+        ViewState state = pending_.value_or(captureState());
+        state.zoom = zoom;
+        restoreState(state);
     }
-    void fitWidth() override { view_.autoScales = YES; }
+    void setAppearanceMode(AppearanceMode mode) override {
+        appearance_ = mode;
+        if (pending_) pending_->appearance = mode;
+    }
     void setInverted(bool inverted) override {
         if (inverted == inverted_) return;
         inverted_ = inverted;
@@ -134,15 +295,211 @@ class MacPdfView final : public PdfView {
             view_.wantsLayer = wasLayerBacked_;
         }
     }
+    void copySelection() override { [view_ copy:nil]; }
+    void focusDocument() override {
+        container_->setFocus(Qt::OtherFocusReason);
+        [view_.window makeFirstResponder:view_];
+    }
+
+  protected:
+    void showEvent(QShowEvent *event) override {
+        PdfView::showEvent(event);
+        scheduleUpdate(true);
+    }
 
   private:
+    NSRect pageRect(PDFPage *page) const {
+        NSRect rect =
+            [view_ convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                      fromPage:page];
+        return [view_.documentView convertRect:rect fromView:view_];
+    }
+    void observe(NSString *name, id object, bool geometry) {
+        id token = [[NSNotificationCenter defaultCenter]
+            addObserverForName:name
+                        object:object
+                         queue:nil
+                    usingBlock:^(NSNotification *) {
+                      scheduleUpdate(geometry);
+                    }];
+        [observers_ addObject:token];
+    }
+    void observeClip() {
+        NSClipView *clip = clipView(view_);
+        if (clip == observedClip_) return;
+        if (clipObserver_) {
+            [[NSNotificationCenter defaultCenter] removeObserver:clipObserver_];
+            [observers_ removeObject:clipObserver_];
+            clipObserver_ = nil;
+        }
+        observedClip_ = clip;
+        if (!clip) return;
+        clip.postsBoundsChangedNotifications = YES;
+        clipObserver_ = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSViewBoundsDidChangeNotification
+                        object:clip
+                         queue:nil
+                    usingBlock:^(NSNotification *) { scheduleUpdate(false); }];
+        [observers_ addObject:clipObserver_];
+    }
+    void scheduleUpdate(bool geometry) {
+        if (applying_) return;
+        geometryDirty_ |= geometry;
+        if (scheduled_) return;
+        scheduled_ = true;
+        QTimer::singleShot(0, this, [this] {
+            scheduled_ = false;
+            if (!revision_) return;
+            observeClip();
+            NSClipView *clip = clipView(view_);
+            if (!isVisible() || !view_.window || !clip ||
+                clip.bounds.size.width < 2 || clip.bounds.size.height < 2)
+                return;
+            const bool first = !ready_;
+            ready_ = true;
+            const bool geometry = std::exchange(geometryDirty_, false);
+            if (pending_ || geometry) {
+                ViewState state = pending_.value_or(captureState());
+                pending_.reset();
+                apply(state);
+            } else if (!applying_ &&
+                       std::abs(view_.scaleFactor - zoom_.factor) > 0.00001) {
+                zoom_ = {ZoomMode::Manual, view_.scaleFactor};
+            }
+            if (first) emit readyForRestore();
+            emit stateChanged();
+        });
+    }
+    void apply(ViewState state) {
+        applying_ = true;
+        state.anchor.page = std::clamp(state.anchor.page, 0, pageCount() - 1);
+        if (!std::isfinite(state.anchor.position.x()) ||
+            !std::isfinite(state.anchor.position.y()))
+            state.anchor.position = {};
+        appearance_ = state.appearance;
+        zoom_ = state.zoom;
+        PDFPage *page = [view_.document pageAtIndex:state.anchor.page];
+        [view_ goToPage:page];
+        NSClipView *clip = clipView(view_);
+        double factor = zoom_.factor;
+        if (zoom_.mode == ZoomMode::FitWidth)
+            factor = view_.scaleFactorForSizeToFit;
+        if (zoom_.mode == ZoomMode::FitPage) {
+            NSRect rect = pageRect(page);
+            factor = view_.scaleFactor *
+                     std::min(clip.bounds.size.width / rect.size.width,
+                              clip.bounds.size.height / rect.size.height);
+        }
+        if (!std::isfinite(factor) || factor <= 0) factor = 1;
+        view_.scaleFactor = std::clamp(factor, 0.1, 10.0);
+        zoom_.factor = view_.scaleFactor;
+        [view_ layoutDocumentView];
+        NSRect rect = pageRect(page);
+        NSView *doc = view_.documentView;
+        NSPoint point = NSMakePoint(
+            NSMinX(rect) + state.anchor.position.x() * rect.size.width,
+            doc.isFlipped
+                ? NSMinY(rect) + state.anchor.position.y() * rect.size.height
+                : NSMaxY(rect) - state.anchor.position.y() * rect.size.height -
+                      clip.bounds.size.height);
+        [clip
+            scrollToPoint:[clip
+                              constrainBoundsRect:NSMakeRect(
+                                                      point.x, point.y,
+                                                      clip.bounds.size.width,
+                                                      clip.bounds.size.height)]
+                              .origin];
+        [[doc enclosingScrollView] reflectScrolledClipView:clip];
+        applying_ = false;
+    }
     ReadOnlyPDFView *__strong view_;
     DocumentDelegate *__strong delegate_;
+    NSMutableArray *__strong observers_;
+    NSClipView *__weak observedClip_;
+    id __strong clipObserver_;
     QWidget *container_ = nullptr;
-    bool inverted_ = false;
-    bool wasLayerBacked_ = false;
+    PdfRevision revision_;
+    std::optional<ViewState> pending_;
+    ZoomState zoom_;
+    AppearanceMode appearance_ = AppearanceMode::FollowSystem;
+    bool ready_ = false, scheduled_ = false, geometryDirty_ = false,
+         applying_ = false;
+    bool inverted_ = false, wasLayerBacked_ = false;
 };
 } // namespace
+
+PdfRevision preparePdfDocument(const QString &path, RevisionId revision,
+                               QString &error) {
+    assertGuiThread();
+    QFile file(path);
+    error.clear();
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = file.errorString();
+        return {};
+    }
+    struct stat before{}, after{}, location{};
+    if (::fstat(file.handle(), &before) != 0) {
+        error = "Cannot inspect the PDF.";
+        return {};
+    }
+    QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        error = file.errorString();
+        return {};
+    }
+    if (::fstat(file.handle(), &after) != 0 ||
+        ::stat(QFile::encodeName(path).constData(), &location) != 0 ||
+        before.st_dev != location.st_dev || before.st_ino != location.st_ino ||
+        before.st_size != after.st_size || after.st_size != location.st_size ||
+        before.st_mtimespec.tv_sec != after.st_mtimespec.tv_sec ||
+        before.st_mtimespec.tv_nsec != after.st_mtimespec.tv_nsec ||
+        before.st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||
+        before.st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec ||
+        bytes.size() != after.st_size) {
+        error = "The PDF changed while being read. Try again.";
+        return {};
+    }
+    DocumentDelegate *delegate = [DocumentDelegate new];
+    PDFDocument *document = makeDocument(bytes, delegate);
+    if (!document) {
+        error = "PDFKit could not load this file as a PDF.";
+        return {};
+    }
+    if (document.isLocked) {
+        error = "Password-protected PDFs are unsupported.";
+        return {};
+    }
+    if (!document.pageCount) {
+        error = "This PDF contains no pages.";
+        return {};
+    }
+    QVector<QString> labels;
+    for (NSUInteger index = 0; index < document.pageCount; ++index)
+        labels.append(
+            QString::fromNSString(([document pageAtIndex:index].label
+                                       ? [document pageAtIndex:index].label
+                                       : @"")));
+    quint64 id = 0;
+    auto extract = [&](auto &&self, PDFOutline *parent,
+                       int depth) -> QVector<OutlineNode> {
+        QVector<OutlineNode> nodes;
+        if (depth > 128) return nodes;
+        for (NSUInteger i = 0; i < parent.numberOfChildren; ++i) {
+            PDFOutline *child = [parent childAtIndex:i];
+            PDFDestination *destination = child.destination;
+            if ([child.action isKindOfClass:[PDFActionGoTo class]])
+                destination = ((PDFActionGoTo *)child.action).destination;
+            nodes.append(
+                {++id, QString::fromNSString((child.label ? child.label : @"")),
+                 convertDestination(document, destination),
+                 self(self, child, depth + 1)});
+        }
+        return nodes;
+    };
+    auto outline = extract(extract, document.outlineRoot, 0);
+    return std::make_shared<const PdfDocument>(
+        revision, std::move(bytes), std::move(labels), std::move(outline));
+}
 
 std::unique_ptr<PdfView> createPdfView() {
     return std::make_unique<MacPdfView>();

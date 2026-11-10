@@ -21,12 +21,20 @@ enable_language(OBJCXX)
 set(CMAKE_OBJCXX_STANDARD 20)
 set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 
-qt_add_executable(mypdfviewer MACOSX_BUNDLE
-    src/main.cpp
-    src/main_window.cpp
-    src/main_window.h
+set(CMAKE_AUTOMOC ON)
+add_library(pdf_adapter STATIC
     src/pdf_view.h
+    src/documents/pdf_document.h
     src/platform/macos/pdf_view.mm
+)
+target_include_directories(pdf_adapter PUBLIC src)
+target_compile_options(pdf_adapter PRIVATE -Wall -Wextra -Wpedantic
+    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+target_link_libraries(pdf_adapter PUBLIC Qt6::Widgets
+    "-framework AppKit" "-framework PDFKit" "-framework QuartzCore" "-framework CoreImage")
+
+qt_add_executable(mypdfviewer MACOSX_BUNDLE
+    src/main.cpp src/main_window.cpp src/main_window.h
 )
 
 target_include_directories(mypdfviewer PRIVATE src)
@@ -34,9 +42,7 @@ target_compile_options(mypdfviewer PRIVATE
     -Wall -Wextra -Wpedantic
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
 )
-target_link_libraries(mypdfviewer PRIVATE Qt6::Widgets
-    "-framework AppKit" "-framework PDFKit" "-framework QuartzCore" "-framework CoreImage"
-)
+target_link_libraries(mypdfviewer PRIVATE pdf_adapter)
 set_target_properties(mypdfviewer PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME "My PDF Viewer"
     MACOSX_BUNDLE_GUI_IDENTIFIER "dev.ytret.mypdfviewer"
@@ -44,3 +50,13 @@ set_target_properties(mypdfviewer PROPERTIES
 )
 
 install(TARGETS mypdfviewer BUNDLE DESTINATION .)
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(adapter_test tests/adapter_test.mm src/main_window.cpp)
+    target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
+    target_link_libraries(adapter_test PRIVATE pdf_adapter Qt6::Test)
+    add_test(NAME adapter_foundation COMMAND adapter_test)
+    set_tests_properties(adapter_foundation PROPERTIES TIMEOUT 60)
+endif()

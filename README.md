@@ -1,9 +1,11 @@
 # My PDF Viewer
 
-A macOS 15+ rendering experiment for a future macOS/Linux, read-only PDF viewer.
+A macOS 15+ read-only PDF viewer under development.
 The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
 actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The Linux PDF adapter,
-tabs, and TOC search are deliberately outside this experiment.
+tabs, and TOC search are not implemented yet. The adapter foundation from
+`SPEC-v1.md` §10.1 is implemented; see [adapter notes](docs/adapter-foundation.md)
+for its contract, native integration checks, and standalone smoke packaging.
 
 ## Development with Nix
 
@@ -42,7 +44,9 @@ environment's Qt installation, not standalone distributable bundles.
 ## Controls
 
 - Open a PDF with **Open…**, **Cmd+O**, a command-line path, or Finder's Open With.
-- Scroll and select/copy text with PDFKit's native interaction.
+- Scroll and select/copy text with PDFKit's native interaction (**Cmd+C**).
+- Cmd-click an internal link to test an independent destination view in a new
+  window; the tabbed shell will route this to a tab in the next implementation step.
 - Enter a page number, or use **Previous** / **Next**.
 - Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), or **Fit width**.
 - Toggle **Invert colors** (**Cmd+I**). Text, images, and diagrams are all inverted.

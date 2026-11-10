@@ -12,7 +12,6 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
-#include <QTimer>
 #include <QToolBar>
 
 MainWindow::MainWindow() : pdf_(createPdfView().release()) {
@@ -78,8 +77,11 @@ MainWindow::MainWindow() : pdf_(createPdfView().release()) {
     invert_ = toolbar->addAction("Invert colors");
     invert_->setCheckable(true);
     invert_->setShortcut(QKeySequence("Ctrl+I"));
-    connect(invert_, &QAction::toggled, this,
-            [this](bool inverted) { pdf_->setInverted(inverted); });
+    connect(invert_, &QAction::toggled, this, [this](bool inverted) {
+        pdf_->setAppearanceMode(inverted ? AppearanceMode::Inverted
+                                         : AppearanceMode::Normal);
+        pdf_->setInverted(inverted);
+    });
 
     auto *fileMenu = menuBar()->addMenu("File");
     fileMenu->addAction(open);
@@ -87,6 +89,17 @@ MainWindow::MainWindow() : pdf_(createPdfView().release()) {
     quit->setShortcut(QKeySequence::Quit);
     quit->setMenuRole(QAction::QuitRole);
     connect(quit, &QAction::triggered, this, &QWidget::close);
+    auto *editMenu = menuBar()->addMenu("Edit");
+    auto *copy = editMenu->addAction("Copy");
+    copy->setShortcut(QKeySequence::Copy);
+    connect(copy, &QAction::triggered, this, [this] {
+        if (page_->hasFocus())
+            page_->findChild<QLineEdit *>()->copy();
+        else if (zoom_->hasFocus())
+            zoom_->findChild<QLineEdit *>()->copy();
+        else
+            pdf_->copySelection();
+    });
     auto *viewMenu = menuBar()->addMenu("View");
     auto *zoomIn = viewMenu->addAction("Zoom in");
     zoomIn->setShortcuts({QKeySequence::ZoomIn, QKeySequence("Ctrl+=")});
@@ -101,23 +114,47 @@ MainWindow::MainWindow() : pdf_(createPdfView().release()) {
     viewMenu->addAction(invert_);
 
     statusBar()->showMessage("Open a PDF to begin");
-    // PDFKit also changes these through scrolling, links, and trackpad
-    // gestures.
-    auto *timer = new QTimer(this);
-    connect(timer, &QTimer::timeout, this, &MainWindow::refreshControls);
-    timer->start(200);
+    connect(pdf_, &PdfView::stateChanged, this, &MainWindow::refreshControls);
+    connect(
+        pdf_, &PdfView::navigationRequested, this,
+        [this](Destination destination, Qt::KeyboardModifiers modifiers) {
+            if (modifiers.testFlag(Qt::ControlModifier)) {
+                auto *window = new MainWindow;
+                window->setAttribute(Qt::WA_DeleteOnClose);
+                QString error;
+                if (!window->pdf_->attachRevision(pdf_->revision(), error)) {
+                    delete window;
+                    statusBar()->showMessage(error);
+                    return;
+                }
+                auto state = pdf_->captureState();
+                state.anchor = destination.anchor;
+                if (destination.zoom) state.zoom = *destination.zoom;
+                window->pdf_->restoreState(state);
+                window->invert_->setChecked(invert_->isChecked());
+                window->setWindowTitle(windowTitle());
+                window->show();
+                window->pdf_->focusDocument();
+            } else {
+                pdf_->navigate(destination);
+            }
+        });
     refreshControls();
 }
 
 bool MainWindow::openFile(const QString &path) {
     QString error;
-    if (!pdf_->openFile(QFileInfo(path).absoluteFilePath(), error)) {
+    static RevisionId generation = 0;
+    auto revision = preparePdfDocument(QFileInfo(path).absoluteFilePath(),
+                                       ++generation, error);
+    if (!revision || !pdf_->attachRevision(std::move(revision), error)) {
         QMessageBox::warning(this, "Cannot open PDF", error);
         return false;
     }
     setWindowTitle(QFileInfo(path).fileName() + " — My PDF Viewer");
     setWindowFilePath(QFileInfo(path).absoluteFilePath());
     statusBar()->showMessage(QFileInfo(path).absoluteFilePath());
+    pdf_->focusDocument();
     refreshControls();
     return true;
 }
@@ -128,13 +165,11 @@ void MainWindow::refreshControls() {
     const bool loaded = count > 0;
     const QSignalBlocker blockPage(page_), blockZoom(zoom_);
     if (page_->maximum() != count) page_->setRange(loaded ? 1 : 0, count);
-    if (!page_->hasFocus() || !page_->findChild<QLineEdit *>()->isModified())
-        page_->setValue(current);
+    if (!page_->hasFocus()) page_->setValue(current);
     page_->setEnabled(loaded);
     pageCount_->setText(QString(" / %1 ").arg(count));
     zoom_->setEnabled(loaded);
-    if (!zoom_->hasFocus() || !zoom_->findChild<QLineEdit *>()->isModified())
-        zoom_->setValue(pdf_->scaleFactor() * 100.0);
+    if (!zoom_->hasFocus()) zoom_->setValue(pdf_->scaleFactor() * 100.0);
     previous_->setEnabled(current > 1);
     next_->setEnabled(loaded && current < count);
     fitWidth_->setEnabled(loaded);

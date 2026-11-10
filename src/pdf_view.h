@@ -1,22 +1,43 @@
 #pragma once
 
+#include "documents/pdf_document.h"
 #include <QWidget>
 #include <memory>
 
-// Platform boundary: the application owns navigation and controls; an adapter
-// owns PDF parsing, interaction, and native display. No PDFKit types escape
-// here.
 class PdfView : public QWidget {
+    Q_OBJECT
   public:
     using QWidget::QWidget;
-    virtual bool openFile(const QString &path, QString &error) = 0;
-    virtual int pageCount() const = 0;
-    virtual int currentPage() const = 0; // One-based; zero without a document.
-    virtual void goToPage(int page) = 0;
-    virtual double scaleFactor() const = 0;
-    virtual void setScaleFactor(double factor) = 0;
-    virtual void fitWidth() = 0;
+    // A failed attach preserves the current revision and view.
+    virtual bool attachRevision(PdfRevision revision, QString &error) = 0;
+    virtual PdfRevision revision() const = 0;
+    virtual ViewState captureState() const = 0;
+    // Deferred until native geometry is valid; latest restoration wins.
+    virtual void restoreState(const ViewState &state) = 0;
+    virtual bool navigate(const Destination &destination) = 0;
+    virtual void setZoom(ZoomState zoom) = 0;
+    virtual void setAppearanceMode(AppearanceMode mode) = 0;
     virtual void setInverted(bool inverted) = 0;
+    virtual void focusDocument() = 0;
+    virtual void copySelection() = 0;
+    virtual bool isReady() const = 0;
+
+    int pageCount() const { return revision() ? revision()->pageCount() : 0; }
+    int currentPage() const {
+        return pageCount() ? captureState().anchor.page + 1 : 0;
+    }
+    void goToPage(int physicalPage) {
+        navigate({{physicalPage - 1, {}}, std::nullopt});
+    }
+    double scaleFactor() const { return captureState().zoom.factor; }
+    void setScaleFactor(double factor) { setZoom({ZoomMode::Manual, factor}); }
+    void fitWidth() { setZoom({ZoomMode::FitWidth, 1.0}); }
+
+  signals:
+    void stateChanged(); // Coalesced native scroll/scale changes, no polling.
+    void readyForRestore();
+    void navigationRequested(Destination destination,
+                             Qt::KeyboardModifiers modifiers);
 };
 
 std::unique_ptr<PdfView> createPdfView();
