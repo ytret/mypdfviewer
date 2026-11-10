@@ -27,7 +27,7 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-v1.1-rc")
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.1-rc1")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.1-rc2")
     parser.add_argument("--notice-sources", type=Path, required=True)
     parser.add_argument(
         "--manual", type=Path, required=True, help="Readable copy of the supplied ARM manual"
@@ -35,8 +35,11 @@ def main():
     parser.add_argument(
         "--qt-prefix", type=Path, help="CMAKE_PREFIX_PATH for the selected Qt toolchain"
     )
-    parser.add_argument("--version", default="v1.1-rc1")
+    parser.add_argument("--version", default="v1.1-rc2")
+    parser.add_argument("--build-number", type=int, default=3)
     args = parser.parse_args()
+    if args.build_number < 1:
+        parser.error("Build number must be positive")
     if sys.platform != "darwin":
         parser.error("Release packaging requires macOS")
     manual = args.manual.resolve(strict=True)
@@ -69,6 +72,7 @@ def main():
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_TESTING=ON",
         f"-DMYPDFVIEWER_VERSION={args.version}",
+        f"-DMYPDFVIEWER_BUILD_NUMBER={args.build_number}",
     ]
     if args.qt_prefix:
         configure.append(f"-DCMAKE_PREFIX_PATH={args.qt_prefix.resolve()}")
@@ -80,7 +84,12 @@ def main():
     )
     run(
         "large-document",
-        [build / "adapter_test", "largeDocumentAcceptance", "largeDocumentLifecycle"],
+        [
+            build / "adapter_test",
+            "largeDocumentAcceptance",
+            "largeDocumentLifecycle",
+            "scrollingPixels",
+        ],
     )
     if sha256(manual) != original_hash:
         raise SystemExit("Source manual hash changed")

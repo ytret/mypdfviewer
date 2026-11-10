@@ -1,26 +1,39 @@
 # macOS v1.1 release candidate
 
-The candidate is **v1.1-rc1**, a bugfix release for macOS 15 or later. The bundle
-version is 1.1, build 2. Final visual acceptance is pending; no release tag is
-created by the packaging workflow.
-
+The candidate is **v1.1-rc2**, a bugfix release for macOS 15 or later. The bundle
+version is 1.1, build 3. Final visual acceptance is pending; no release tag is
+created by the packaging workflow. This supersedes rc1 following the developer's
+report of etched inverted text and a recording of remaining Normal-mode scroll
+blur on November 10, 2026. Deliver only the output of a successful release
+workflow; check its manifest and logs.
 ## Changes to test
 
 1. Failed PDF updates show a compact banner above the retained document.
-2. Scroll notifications no longer rebuild the inversion filters or reapply the
-   native appearance. The adapter hosts PDFKit directly in its Qt widget's native
-   view. Compare transient scrolling quality with Preview in both color modes;
-   this still requires user verification.
+2. Newly revealed pages use a display-density temporary image rendered by
+   PDFKit while its native sharp tiles arrive. Both Normal and Inverted modes
+   are covered, including the previously uninverted first image. Temporary-image
+   density is refreshed after zoom changes, and rotated/cropped pages retain
+   the same drawing orientation as native tiles. UI state still
+   updates while scrolling. Compare slow/fast scrolling with Preview on both
+   reported displays, including complex pages and quick changes of direction.
 3. Fit-width resizing captures the reading anchor before native geometry changes
    and preserves its unrounded PDF coordinates across repeated resizes.
 4. PDFKit no longer has a separate foreign Qt window that can receive focus
    without the reader's menubar. Test activation, window switching, and reopening.
 5. Tabs, toolbar, status text, and other controls use the regular macOS system
    font size, replacing Qt's smaller class-specific defaults.
-6. Inversion uses an sRGB tone-curve wrapper around the native display filter,
-   avoiding the excessive glyph weight of linear-light inversion. The filter
-   layer follows display backing scale and changes without implicit animations.
+6. Inversion runs inside PDFKit's native page/tile drawing context, replacing
+   rc1's document-level Core Image filters that made text look etched. Temporary
+   page images use the same drawing. Small serif glyphs retain native weight
+   and edge contrast in the automated comparisons. Appearance changes keep the
+   same native document/pages, reading position, selection, and copying.
 
+The temporary-image workaround uses public layer APIs but depends on PDFKit's
+observed image representation; OS updates require retesting. Temporary images
+are limited to 32 MiB each and 4096 pixels per dimension; rotating a bitmap can
+require another 32 MiB working buffer transiently. At extreme zoom they
+can have reduced detail until the native tiles arrive. Check responsiveness on
+complex pages because preparing a temporary image is synchronous.
 No session schema change is needed. Existing v1 state remains compatible. The
 PDF renderer remains native PDFKit and source documents remain read-only.
 
@@ -37,14 +50,20 @@ With matching dependency notices already prepared:
 MACDEPLOYQT=/opt/homebrew/bin/macdeployqt python3 scripts/release-macos.py \
   --qt-prefix /opt/homebrew/opt/qtbase \
   --notice-sources build-notice-sources \
-  --manual 'build-native/Arm A-profile - Architecture Reference Manual - M.a.a - DDI0487.pdf'
+  --manual 'build-native/Arm A-profile - Architecture Reference Manual - M.a.a - DDI0487.pdf' \
+  --output-dir build-release/v1.1-rc2-final
 ```
 
-The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc1/`. Existing output
-directories are never overwritten. For a new run, supply another
+The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc2/`. Existing output
+directories are never overwritten. The first rc2 run failed its pixel check;
+its logs remain in the default output directory. A second run in
+`build-release/v1.1-rc2-verified/` passed rendering but failed keyboard activation.
+The test helper now retries the initial native activation request with the same
+activation assertions. The command above uses a new directory for the revised
+candidate. For a new run, supply another
 `--output-dir`; retain failed-run logs. The workflow builds Release, runs all
 seven CTest groups (including the new regression cases), runs large-manual
-acceptance/lifecycle tests, packages dependencies/notices, signs and verifies
+acceptance/lifecycle and temporal scrolling tests, packages dependencies/notices, signs and verifies
 the bundle, and launches a relocated copy with isolated state and a clean
 environment. It records source and document hashes, produces an archive and
 checksums, and does not commit or tag.
@@ -57,7 +76,7 @@ The ScreenCaptureKit dependency is used only by the regression test executable,
 which captures its own test windows; it is not linked into the shipped app.
 
 Outputs include `My PDF Viewer.app`,
-`MyPDFViewer-v1.1-rc1-macOS-arm64.zip` (architecture follows host),
+`MyPDFViewer-v1.1-rc2-macOS-arm64.zip` (architecture follows host),
 `manifest.json`, `SHA256SUMS`, `TESTING.md`, and `logs/`.
 
 ## Final user checks

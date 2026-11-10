@@ -1,6 +1,9 @@
 # v1.1 bugfix release plan
 
-Status: implemented for the v1.1-rc1 candidate; final acceptance remains pending.
+Status: rc2 rendering follow-up is implemented after developer feedback on rc1.
+The stronger pixel checks pass for native tiles and temporary images at all
+four page rotations and 100/135/180% zoom. Bugs 2 and 6 still require developer
+visual acceptance. Deliver rc2 only after its complete release workflow passes.
 See [verification notes](verification.md) for findings, regression evidence, and
 remaining checks, and the [release guide](release-candidate.md) for delivery.
 The sections below retain the agreed investigation and acceptance plan.

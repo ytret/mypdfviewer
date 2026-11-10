@@ -8,6 +8,7 @@
 #include <QCryptographicHash>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
@@ -30,14 +31,55 @@
 #include <QVBoxLayout>
 #include <QtMath>
 #include <atomic>
+#include <limits>
+#include <mutex>
+#include <vector>
 
 #import <AppKit/AppKit.h>
 #import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+struct CapturedFrames {
+    std::mutex mutex;
+    std::vector<QImage> frames;
+    std::vector<double> times;
+};
+@interface FrameCollector : NSObject <SCStreamOutput> {
+  @public
+    std::shared_ptr<CapturedFrames> captured;
+}
+@end
+@implementation FrameCollector
+- (void)stream:(SCStream *)stream
+    didOutputSampleBuffer:(CMSampleBufferRef)buffer
+                   ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(buffer))
+        return;
+    CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(buffer);
+    if (!pixels) return;
+    CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    QImage image((uchar *)CVPixelBufferGetBaseAddress(pixels),
+                 CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels),
+                 CVPixelBufferGetBytesPerRow(pixels), QImage::Format_ARGB32);
+    {
+        std::lock_guard lock(captured->mutex);
+        if (captured->frames.size() < 180) {
+            captured->frames.push_back(image.copy());
+            captured->times.push_back(CMTimeGetSeconds(
+                CMSampleBufferGetPresentationTimeStamp(buffer)));
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+}
+@end
+
 namespace {
-QByteArray fixture(bool withOutline = true, int pages = 4) {
+QByteArray fixture(bool withOutline = true, int pages = 4,
+                   const QByteArray &extra = {},
+                   const QByteArray &font = "Helvetica",
+                   const QList<int> &rotations = {}) {
     QList<QByteArray> objects{
         "<< /Type /Catalog /Pages 2 0 R /Outlines 12 0 R /PageLabels << /Nums "
         "[0 << /S /r >> 2 << /S /D /St 20 >>] >> >>",
@@ -64,6 +106,13 @@ QByteArray fixture(bool withOutline = true, int pages = 4) {
         "/First 14 0 R /Last 14 0 R /Count 1 >>",
         "<< /Title (Second section) /Parent 13 0 R /Dest [4 0 R /XYZ 0 800 0] "
         ">>"};
+    objects[6].replace("Helvetica", font);
+    for (int index = 0; index < std::min(4, int(rotations.size())); ++index) {
+        objects[2 + index].replace(" /Rotate 90", "");
+        objects[2 + index].replace(
+            " /Resources",
+            " /Rotate " + QByteArray::number(rotations[index]) + " /Resources");
+    }
     if (pages == 2) {
         objects[1] = "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>";
         objects[12].replace("6 0 R", "4 0 R");
@@ -72,7 +121,7 @@ QByteArray fixture(bool withOutline = true, int pages = 4) {
     objects[3].replace("/Contents 8 0 R", "/Contents 8 0 R /Annots [11 0 R]");
     objects[2].replace("9 0 R 11", "9 0 R 10 0 R 11");
     QByteArray content =
-        "BT /F1 24 Tf 50 700 Td (Adapter fixture text) Tj ET\n";
+        "BT /F1 24 Tf 50 700 Td (Adapter fixture text) Tj ET\n" + extra;
     objects[7] = "<< /Length " + QByteArray::number(content.size()) +
                  " >>\nstream\n" + content + "endstream";
     QByteArray pdf = "%PDF-1.7\n";
@@ -158,12 +207,49 @@ QImage snapshot(PDFView *view) {
         qRound((view.window.frame.size.height - NSMaxY(rect)) * scale),
         qRound(rect.size.width * scale), qRound(rect.size.height * scale));
 }
+bool pageIsInverted(PDFView *view) {
+    unsigned char pixel[4] = {255, 255, 255, 255};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(
+        pixel, 1, 1, 8, 4, space, kCGImageAlphaPremultipliedLast);
+    // A white margin in the fixture, in native PDF page coordinates.
+    CGContextTranslateCTM(context, -30, -750);
+    [view drawPage:[view.document pageAtIndex:0] toContext:context];
+    CGContextRelease(context);
+    CGColorSpaceRelease(space);
+    return pixel[0] < 128;
+}
 void activateNativeWindow(QWidget *window) {
     QCoreApplication::processEvents();
     auto *host = (__bridge NSView *)(reinterpret_cast<void *>(window->winId()));
     [NSApp activateIgnoringOtherApps:YES];
     [host.window makeKeyAndOrderFront:nil];
     window->activateWindow();
+    // Native activation is asynchronous. QtTest's manual event pumping can
+    // leave it pending; let the real AppKit loop deliver its notifications.
+    QEventLoop activation;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &activation, [&] {
+        if (NSApp.isActive && host.window.isKeyWindow &&
+            window->isActiveWindow())
+            activation.quit();
+        else {
+            // An unbundled test process can still be registering its regular
+            // activation policy when the first request is sent. Retry from
+            // the native loop; keep the real native/Qt activation assertions.
+            [NSApp activateIgnoringOtherApps:YES];
+            [host.window makeKeyAndOrderFront:nil];
+            window->activateWindow();
+        }
+    });
+    poll.start(100);
+    QTimer::singleShot(2000, &activation, &QEventLoop::quit);
+    activation.exec();
+    if (!NSApp.isActive || !host.window.isKeyWindow ||
+        !window->isActiveWindow())
+        qWarning() << "Activation incomplete: policy/app/key/Qt"
+                   << NSApp.activationPolicy << NSApp.isActive
+                   << host.window.isKeyWindow << window->isActiveWindow();
 }
 void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
              unsigned short code, NSEventModifierFlags flags) {
@@ -364,89 +450,661 @@ class AdapterTest : public QObject {
         QTRY_VERIFY([NSApp.mainMenu itemWithTitle:@"View"] != nil);
         QVERIFY(![NSApp.mainMenu itemWithTitle:@"View"].hidden);
     }
-    void renderingPixels() {
+    void scrollingPixels() {
+        auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty())
+            QSKIP("Set MYPDFVIEWER_TEST_PDF for temporal rendering checks");
+        auto *tab = application_->openFile(path);
+        auto *window = application_->windowFor(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(window);
+        auto *pdf = native(tab->view());
+        const int startPage = std::min(7296, tab->view()->pageCount() - 12);
+        QVERIFY(startPage >= 0);
+        bool degraded = false;
+        for (int run = 0; run < 12; ++run) {
+            const auto mode =
+                run < 6 ? AppearanceMode::Normal : AppearanceMode::Inverted;
+            tab->setAppearance(mode);
+            const int page = startPage + run;
+            QVERIFY(tab->navigate(
+                {{page, {0, .4}}, ZoomState{ZoomMode::Manual, 1.35}}));
+            auto done = std::make_shared<std::atomic_bool>(false);
+            auto active = std::make_shared<std::atomic_bool>(true);
+            SCStream *__block stream = nil;
+            NSError *__block captureError = nil;
+            FrameCollector *collector = [FrameCollector new];
+            collector->captured = std::make_shared<CapturedFrames>();
+            auto captured = collector->captured;
+            const auto id = pdf.window.windowNumber;
+            const NSRect frame = pdf.window.frame;
+            const double scale = pdf.window.backingScaleFactor;
+            NSRect rect = [pdf convertRect:pdf.bounds toView:nil];
+            NSClipView *clip =
+                [pdf.documentView enclosingScrollView].contentView;
+            QSignalSpy stateChanges(tab->view(), &PdfView::stateChanged);
+            auto *scrollChanges = &stateChanges;
+            QEventLoop rendering;
+            QPointer<QEventLoop> loop(&rendering);
+            __block double scrolledAt = 0;
+            NSTimer *__block scrollTimer = nil;
+            NSTimer *__block stopTimer = nil;
+            // Keep AppKit running continuously through warmup, capture setup,
+            // scrolling, and completion. Manual QtTest pumping is not the
+            // event-delivery path used by the shipped application.
+            NSTimer *warmup =
+                [NSTimer scheduledTimerWithTimeInterval:.5
+                                                repeats:NO
+                                                  block:^(NSTimer *) {
+                                                    [SCShareableContent getCurrentProcessShareableContentWithCompletionHandler:
+                                                                            ^(SCShareableContent
+                                                                                  *content,
+                                                                              NSError
+                                                                                  *error) {
+                                                                              if (!active
+                                                                                       ->load())
+                                                                                  return;
+                                                                              if (error) {
+                                                                                  captureError =
+                                                                                      error;
+                                                                                  dispatch_async(
+                                                                                      dispatch_get_main_queue(),
+                                                                                      ^{
+                                                                                        if (loop)
+                                                                                            loop->quit();
+                                                                                      });
+                                                                                  return;
+                                                                              }
+                                                                              for (
+                                                                                  SCWindow
+                                                                                      *window in content
+                                                                                          .windows) {
+                                                                                  if (window
+                                                                                          .windowID !=
+                                                                                      id)
+                                                                                      continue;
+                                                                                  SCContentFilter
+                                                                                      *filter = [[SCContentFilter
+                                                                                          alloc]
+                                                                                          initWithDesktopIndependentWindow:
+                                                                                              window];
+                                                                                  SCStreamConfiguration
+                                                                                      *config = [SCStreamConfiguration
+                                                                                          new];
+                                                                                  config
+                                                                                      .sourceRect = NSMakeRect(
+                                                                                      rect.origin
+                                                                                          .x,
+                                                                                      frame.size
+                                                                                              .height -
+                                                                                          NSMaxY(
+                                                                                              rect),
+                                                                                      rect.size
+                                                                                          .width,
+                                                                                      rect.size
+                                                                                          .height);
+                                                                                  config
+                                                                                      .width = qRound(
+                                                                                      rect.size
+                                                                                          .width *
+                                                                                      scale);
+                                                                                  config
+                                                                                      .height = qRound(
+                                                                                      rect.size
+                                                                                          .height *
+                                                                                      scale);
+                                                                                  config
+                                                                                      .minimumFrameInterval =
+                                                                                      CMTimeMake(
+                                                                                          1,
+                                                                                          60);
+                                                                                  config
+                                                                                      .pixelFormat =
+                                                                                      kCVPixelFormatType_32BGRA;
+                                                                                  config
+                                                                                      .showsCursor =
+                                                                                      NO;
+                                                                                  config
+                                                                                      .ignoreShadowsSingleWindow =
+                                                                                      YES;
+                                                                                  stream = [[SCStream
+                                                                                      alloc]
+                                                                                      initWithFilter:
+                                                                                          filter
+                                                                                       configuration:
+                                                                                           config
+                                                                                            delegate:
+                                                                                                nil];
+                                                                                  [stream
+                                                                                         addStreamOutput:
+                                                                                             collector
+                                                                                                    type:
+                                                                                                        SCStreamOutputTypeScreen
+                                                                                      sampleHandlerQueue:
+                                                                                          dispatch_queue_create(
+                                                                                              "render.probe",
+                                                                                              DISPATCH_QUEUE_SERIAL)
+                                                                                                   error:
+                                                                                                       &
+                                                                                                       captureError];
+                                                                                  [stream
+                                                                                      startCaptureWithCompletionHandler:^(
+                                                                                          NSError
+                                                                                              *error) {
+                                                                                        captureError =
+                                                                                            error;
+                                                                                        dispatch_async(dispatch_get_main_queue(), ^{
+                                                                                          if (!active
+                                                                                                   ->load()) {
+                                                                                              [stream
+                                                                                                  stopCaptureWithCompletionHandler:
+                                                                                                      nil];
+                                                                                              return;
+                                                                                          }
+                                                                                          if (error) {
+                                                                                              loop->quit();
+                                                                                              return;
+                                                                                          }
+                                                                                          scrollTimer = [NSTimer scheduledTimerWithTimeInterval:
+                                                                                                                     .2
+                                                                                                                                        repeats:
+                                                                                                                                            NO
+                                                                                                                                          block:^(
+                                                                                                                                              NSTimer
+                                                                                                                                                  *) {
+                                                                                                                                            if (!active
+                                                                                                                                                     ->load())
+                                                                                                                                                return;
+                                                                                                                                            scrollChanges
+                                                                                                                                                ->clear();
+                                                                                                                                            scrolledAt = CMTimeGetSeconds(
+                                                                                                                                                CMClockGetTime(
+                                                                                                                                                    CMClockGetHostTimeClock()));
+                                                                                                                                            NSPoint origin =
+                                                                                                                                                clip.bounds
+                                                                                                                                                    .origin;
+                                                                                                                                            origin
+                                                                                                                                                .y -=
+                                                                                                                                                850;
+                                                                                                                                            [clip
+                                                                                                                                                scrollToPoint:
+                                                                                                                                                    origin];
+                                                                                                                                          }];
+                                                                                          stopTimer = [NSTimer
+                                                                                              scheduledTimerWithTimeInterval:
+                                                                                                  1
+                                                                                                                     repeats:
+                                                                                                                         NO
+                                                                                                                       block:^(
+                                                                                                                           NSTimer
+                                                                                                                               *) {
+                                                                                                                         [stream stopCaptureWithCompletionHandler:^(
+                                                                                                                                     NSError
+                                                                                                                                         *error) {
+                                                                                                                           captureError =
+                                                                                                                               error;
+                                                                                                                           dispatch_async(
+                                                                                                                               dispatch_get_main_queue(),
+                                                                                                                               ^{
+                                                                                                                                 done->store(
+                                                                                                                                     true);
+                                                                                                                                 if (loop)
+                                                                                                                                     loop->quit();
+                                                                                                                               });
+                                                                                                                         }];
+                                                                                                                       }];
+                                                                                        });
+                                                                                      }];
+                                                                                  return;
+                                                                              }
+                                                                              dispatch_async(
+                                                                                  dispatch_get_main_queue(),
+                                                                                  ^{
+                                                                                    if (loop)
+                                                                                        loop->quit();
+                                                                                  });
+                                                                            }];
+                                                  }];
+            QTimer::singleShot(10000, &rendering, &QEventLoop::quit);
+            rendering.exec();
+            active->store(false);
+            [warmup invalidate];
+            [scrollTimer invalidate];
+            [stopTimer invalidate];
+            if (!done->load()) [stream stopCaptureWithCompletionHandler:nil];
+            QVERIFY2(done->load(), "Native capture did not complete");
+            QVERIFY2(!captureError, qPrintable(QString::fromNSString(
+                                        captureError.localizedDescription)));
+            QVERIFY(stream);
+            QVERIFY2(!stateChanges.isEmpty(),
+                     "Scrolling must still update the reader UI");
+            std::lock_guard lock(captured->mutex);
+            const auto &frames = captured->frames;
+            QVERIFY(frames.size() >= 2);
+            const QImage before =
+                frames.front().convertToFormat(QImage::Format_RGB32);
+            const QImage after =
+                frames.back().convertToFormat(QImage::Format_RGB32);
+            auto distance = [](const QImage &a, const QImage &b) {
+                double sum = 0;
+                for (int y = 0; y < a.height(); ++y)
+                    for (int x = 0; x < a.width(); ++x)
+                        sum += std::abs(qGray(a.pixel(x, y)) -
+                                        qGray(b.pixel(x, y)));
+                return sum / (a.width() * a.height());
+            };
+            QVERIFY2(distance(before, after) > 1,
+                     "Capture must include the scroll transition");
+            double intermediateError = 0;
+            for (size_t index = 0; index < frames.size(); ++index) {
+                const auto &frame = frames[index];
+                const auto image = frame.convertToFormat(QImage::Format_RGB32);
+                QCOMPARE(image.size(), after.size());
+                const double fromBefore = distance(image, before);
+                const double fromAfter = distance(image, after);
+                const double error = std::min(fromBefore, fromAfter);
+                intermediateError = std::max(intermediateError, error);
+                if (error >= 1)
+                    qInfo() << "Degraded frame/time/before/after" << index
+                            << captured->times[index] - scrolledAt << fromBefore
+                            << fromAfter;
+            }
+            qInfo() << "Scroll run/mode/frames/intermediate error" << run
+                    << (mode == AppearanceMode::Normal ? "Normal" : "Inverted")
+                    << frames.size() << intermediateError;
+            const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+            if (!output.isEmpty()) {
+                QDir().mkpath(output);
+                for (size_t i = 0; i < frames.size(); ++i)
+                    frames[i].save(QString("%1/scroll-%2-%3.png")
+                                       .arg(output)
+                                       .arg(run)
+                                       .arg(i, 3, 10, QChar('0')));
+            }
+            // A newly revealed page must match the settled native rendering.
+            // The old queued-scroll path showed an intermediate error of ~3.4.
+            degraded |= intermediateError >= 1;
+        }
+        QVERIFY2(!degraded, "Scrolling exposes a transient degraded frame");
+    }
+    void pageImageBudget() {
         QTemporaryDir temp;
-        const auto path = temp.filePath("pixels.pdf");
+        const auto path = temp.filePath("budget.pdf");
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(fixture());
         file.close();
         auto *tab = application_->openFile(path);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(application_->windowFor(tab));
+        auto *pdf = native(tab->view());
+        // Repeated mode/zoom changes exercise replacement invalidation, layer
+        // reuse and the high-zoom allocation bound on ordinary/rotated pages.
+        for (int index : {0, 2, 0}) {
+            for (auto mode :
+                 {AppearanceMode::Normal, AppearanceMode::Inverted}) {
+                tab->setAppearance(mode);
+                QVERIFY(tab->navigate(
+                    {{index, {.5, .3}}, ZoomState{ZoomMode::Manual, 10}}));
+                QEventLoop loop;
+                QTimer::singleShot(200, &loop, &QEventLoop::quit);
+                loop.exec();
+                QVERIFY(std::abs(pdf.scaleFactor - 10) < .001);
+                int images = 0;
+                auto inspect = [&](auto &&self, CALayer *layer) -> bool {
+                    id contents = layer.contents;
+                    if (contents && ![contents isKindOfClass:NSImage.class] &&
+                        CFGetTypeID((__bridge CFTypeRef)contents) ==
+                            CGImageGetTypeID()) {
+                        auto image = (__bridge CGImageRef)contents;
+                        const auto w = CGImageGetWidth(image),
+                                   h = CGImageGetHeight(image);
+                        if (w > 4096 || h > 4096 || w * h > 8 * 1024 * 1024)
+                            return false;
+                        ++images;
+                    }
+                    for (CALayer *child in layer.sublayers)
+                        if (!self(self, child)) return false;
+                    return true;
+                };
+                QVERIFY2(inspect(inspect, pdf.documentView.layer),
+                         "Temporary image exceeds 32 MiB");
+                QVERIFY2(
+                    images > 0,
+                    "High-zoom capture must exercise temporary page images");
+            }
+        }
+    }
+    void renderingPixels() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("pixels.pdf");
+        const QByteArray bytes =
+            fixture(true, 4,
+                    "BT /F1 9 Tf 50 675 Td (Small serif text: thin strokes and "
+                    "antialiasing) Tj ET\n"
+                    "BT /F1 12 Tf 50 655 Td (Regular serif text: readable "
+                    "edges) Tj ET\n"
+                    "0.25 g 50 570 45 30 re f 0.5 g 100 570 45 30 re f "
+                    "0.75 g 150 570 45 30 re f 0 g\n"
+                    "1 0 0 rg 220 570 30 30 re f 0 1 0 rg 260 570 30 30 re f "
+                    "0 0 1 rg 300 570 30 30 re f 0 0 0 rg\n"
+                    "q 30 0 0 30 350 570 cm BI /W 2 /H 2 /CS /RGB /BPC 8 "
+                    "/F /AHx ID FF000000FF000000FFFFFFFF> EI Q\n",
+                    "Times-Roman", {0, 180, 90, 270});
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), bytes.size());
+        file.close();
+        auto *tab = application_->openFile(path);
         auto *window = application_->windowFor(tab);
         QTRY_VERIFY(tab->view()->isReady());
         activateNativeWindow(window);
-        tab->setAppearance(AppearanceMode::Normal);
-        QTest::qWait(150);
         auto *pdf = native(tab->view());
-        const auto normal = snapshot(pdf);
-        QVERIFY(!normal.isNull());
-        PDFPage *page = [pdf.document pageAtIndex:0];
-        NSRect text =
-            [pdf convertRect:[[page selectionForRange:NSMakeRange(0, 20)]
-                                 boundsForPage:page]
-                    fromPage:page];
-        if (!pdf.isFlipped)
-            text.origin.y = pdf.bounds.size.height - NSMaxY(text);
-        const double scale = normal.width() / pdf.bounds.size.width;
-        const QRect region(qFloor((text.origin.x - 3) * scale),
-                           qFloor((text.origin.y - 3) * scale),
-                           qCeil((text.size.width + 6) * scale),
-                           qCeil((text.size.height + 6) * scale));
-        auto compareInversion = [&](const QImage &actual) {
-            if (actual.size() != normal.size()) return false;
-            double expectedInk = 0, actualInk = 0;
-            double expectedEdge = 0, actualEdge = 0;
-            for (int y = region.top(); y <= region.bottom(); ++y)
-                for (int x = region.left(); x <= region.right(); ++x) {
-                    const int value = qGray(normal.pixel(x, y));
-                    const int inverted = qGray(actual.pixel(x, y));
-                    expectedInk += 255 - value;
-                    actualInk += inverted;
-                    if (x < region.right()) {
-                        expectedEdge +=
-                            std::abs(value - qGray(normal.pixel(x + 1, y)));
-                        actualEdge +=
-                            std::abs(inverted - qGray(actual.pixel(x + 1, y)));
-                    }
-                }
-            qInfo() << "Glyph ink/edge ratios" << actualInk / expectedInk
-                    << actualEdge / expectedEdge;
-            return expectedInk > 0 && expectedEdge > 0 &&
-                   actualInk / expectedInk > .8 &&
-                   actualInk / expectedInk < 1.1 &&
-                   actualEdge / expectedEdge > .85 &&
-                   actualEdge / expectedEdge < 1.15;
+        PDFDocument *document = pdf.document;
+        bool withinTolerance = true;
+        auto settle = [] {
+            // Deliver native idle notifications as in the running application.
+            QEventLoop loop;
+            QTimer::singleShot(150, &loop, &QEventLoop::quit);
+            loop.exec();
         };
-        for (int toggle = 0; toggle < 3; ++toggle) {
-            tab->setAppearance(AppearanceMode::Inverted);
-            QTest::qWait(100);
-            const auto inverted = snapshot(pdf);
-            QVERIFY(!inverted.isNull());
-            // Fractional native tile positions can change individual edge
-            // pixels. Compare glyph area (weight) and edge contrast (sharpness)
-            // instead. The legacy filter adds ~39% ink on this fixture; permit
-            // at most 10%.
-            QVERIFY2(
-                compareInversion(inverted),
-                "Inversion changes glyph weight or blurs edges excessively");
-            // Scrolling must retain the same filter objects instead of
-            // rebuilding them.
-            NSArray *filters = pdf.documentView.contentFilters;
-            NSClipView *clip =
-                [pdf.documentView enclosingScrollView].contentView;
-            NSPoint point = clip.bounds.origin;
-            point.y += 20;
-            [clip scrollToPoint:point];
-            QTest::qWait(30);
-            QVERIFY(pdf.documentView.contentFilters == filters);
-            tab->setAppearance(AppearanceMode::Normal);
-            QTest::qWait(30);
-            QCOMPARE(pdf.documentView.contentFilters.count, NSUInteger(0));
-            // Restore the same native origin for the next pixel comparison.
-            point.y -= 20;
-            [clip scrollToPoint:point];
-            QTest::qWait(100);
+        for (double zoom : {1.0, 1.35, 1.8}) {
+            for (int index : {0, 2, 1, 3}) {
+                tab->setAppearance(AppearanceMode::Normal);
+                const QPointF anchor = index == 2   ? QPointF(.5, 0)
+                                       : index == 1 ? QPointF(.25, .35)
+                                       : index == 3 ? QPointF(0, .15)
+                                                    : QPointF();
+                QVERIFY(tab->navigate(
+                    {{index, anchor}, ZoomState{ZoomMode::Manual, zoom}}));
+                settle();
+                PDFPage *page = [document pageAtIndex:index];
+                // Native tiles normally cover the temporary image. Exercise
+                // each path explicitly so a settled screenshot cannot hide a
+                // blank, low-resolution or uninverted temporary image.
+                int temporaryImages = 0;
+                bool correctDensity = true;
+                auto capturePath = [&](bool temporary) {
+                    NSMutableArray *saved = [NSMutableArray new];
+                    auto visit = [&](auto &&self, CALayer *layer) -> void {
+                        id contents = layer.contents;
+                        const CGRect rect = [pdf.layer convertRect:layer.bounds
+                                                         fromLayer:layer];
+                        const NSRect expected = [pdf
+                            convertRect:[page
+                                            boundsForBox:kPDFDisplayBoxCropBox]
+                               fromPage:page];
+                        if (contents &&
+                            ![contents isKindOfClass:NSImage.class] &&
+                            CFGetTypeID((__bridge CFTypeRef)contents) ==
+                                CGImageGetTypeID() &&
+                            std::abs(rect.size.width - expected.size.width) <
+                                .5 &&
+                            std::abs(rect.size.height - expected.size.height) <
+                                .5 &&
+                            [pdf pageForPoint:NSMakePoint(CGRectGetMidX(rect),
+                                                          CGRectGetMidY(rect))
+                                      nearest:NO] == page) {
+                            const double density =
+                                pdf.scaleFactor * pdf.window.backingScaleFactor;
+                            CGImageRef image = (__bridge CGImageRef)contents;
+                            correctDensity &=
+                                std::abs(layer.contentsScale - density) <
+                                    .00001 &&
+                                std::abs(double(CGImageGetWidth(image)) -
+                                         layer.bounds.size.width * density) <
+                                    1.01 &&
+                                std::abs(double(CGImageGetHeight(image)) -
+                                         layer.bounds.size.height * density) <
+                                    1.01;
+                            [saved addObject:@[
+                                layer, @(layer.zPosition), @(layer.hidden),
+                                @(layer.opacity)
+                            ]];
+                            layer.zPosition =
+                                temporary ? 10000 : layer.zPosition;
+                            layer.hidden = !temporary;
+                            layer.opacity = 1;
+                        }
+                        for (CALayer *child in layer.sublayers)
+                            self(self, child);
+                    };
+                    visit(visit, pdf.documentView.layer);
+                    temporaryImages = saved.count;
+                    settle();
+                    const auto result = snapshot(pdf);
+                    for (NSArray *entry in saved) {
+                        CALayer *layer = entry[0];
+                        layer.zPosition = [entry[1] doubleValue];
+                        layer.hidden = [entry[2] boolValue];
+                        layer.opacity = [entry[3] floatValue];
+                    }
+                    return result;
+                };
+                const auto normal = capturePath(false);
+                QVERIFY2(temporaryImages > 0,
+                         "Capture must exercise the page's temporary image");
+                const auto temporaryNormal = capturePath(true);
+                QVERIFY2(temporaryImages > 0 && correctDensity,
+                         "Temporary image must use the current zoom's display "
+                         "density");
+                QVERIFY(!temporaryNormal.isNull());
+                QVERIFY(!normal.isNull());
+                const auto beforeState = tab->captureState();
+                // Include 9/12/24-point serif glyphs, grayscale patches, RGB
+                // vector fills, and an inline color image. Stay within the
+                // page.
+                NSRect content = [pdf convertRect:NSMakeRect(45, 560, 400, 165)
+                                         fromPage:page];
+                if (!pdf.isFlipped)
+                    content.origin.y = pdf.bounds.size.height - NSMaxY(content);
+                const double scale = normal.width() / pdf.bounds.size.width;
+                QRect region(qCeil(content.origin.x * scale),
+                             qCeil(content.origin.y * scale),
+                             qFloor(content.size.width * scale),
+                             qFloor(content.size.height * scale));
+                NSClipView *clip =
+                    [pdf.documentView enclosingScrollView].contentView;
+                NSRect viewport = [pdf convertRect:clip.bounds fromView:clip];
+                if (!pdf.isFlipped)
+                    viewport.origin.y =
+                        pdf.bounds.size.height - NSMaxY(viewport);
+                region = region
+                             .intersected(
+                                 QRect(qCeil(viewport.origin.x * scale),
+                                       qCeil(viewport.origin.y * scale),
+                                       qFloor(viewport.size.width * scale),
+                                       qFloor(viewport.size.height * scale)))
+                             .intersected(normal.rect());
+                QVERIFY(region.width() > 100 && region.height() > 100);
+                NSRect glyph = [pdf
+                    convertRect:NSInsetRect(
+                                    [[page
+                                        selectionForRange:NSMakeRange(
+                                                              0, page.string
+                                                                     .length)]
+                                        boundsForPage:page],
+                                    -3, -3)
+                       fromPage:page];
+                if (!pdf.isFlipped)
+                    glyph.origin.y = pdf.bounds.size.height - NSMaxY(glyph);
+                const QRect glyphs = QRect(qCeil(glyph.origin.x * scale),
+                                           qCeil(glyph.origin.y * scale),
+                                           qFloor(glyph.size.width * scale),
+                                           qFloor(glyph.size.height * scale))
+                                         .intersected(region);
+                QVERIFY(!glyphs.isEmpty());
+                tab->setAppearance(AppearanceMode::Inverted);
+                settle();
+                QVERIFY(pdf.document == document);
+                QVERIFY([pdf.document pageAtIndex:index] == page);
+                const auto inverted = capturePath(false);
+                const auto temporaryInverted = capturePath(true);
+                QVERIFY2(correctDensity, "Inverted temporary image must use "
+                                         "the current display density");
+                QVERIFY2(temporaryImages > 0,
+                         "Inverted capture must exercise the temporary image");
+                QVERIFY(!temporaryInverted.isNull());
+                NSRect invertedContent =
+                    [pdf convertRect:NSMakeRect(45, 560, 400, 165)
+                            fromPage:page];
+                if (!pdf.isFlipped)
+                    invertedContent.origin.y =
+                        pdf.bounds.size.height - NSMaxY(invertedContent);
+                // Reattaching the document can round the restored clip origin
+                // by one physical pixel. Start from the same PDF coordinates;
+                // capture/compositor rounding is checked below without
+                // resampling.
+                const QPoint offset(
+                    qRound((invertedContent.origin.x - content.origin.x) *
+                           scale),
+                    qRound((invertedContent.origin.y - content.origin.y) *
+                           scale));
+                QVERIFY(std::abs(offset.x()) <= 1 && std::abs(offset.y()) <= 1);
+                const auto output =
+                    qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+                if (!output.isEmpty()) {
+                    QDir().mkpath(output);
+                    const auto prefix = QString("%1/inversion-%2-%3")
+                                            .arg(output)
+                                            .arg(index)
+                                            .arg(zoom);
+                    normal.save(prefix + "-normal.png");
+                    inverted.save(prefix + "-inverted.png");
+                    temporaryNormal.save(prefix + "-temporary-normal.png");
+                    temporaryInverted.save(prefix + "-temporary-inverted.png");
+                }
+                const auto afterState = tab->captureState();
+                QCOMPARE(afterState.anchor.page, beforeState.anchor.page);
+                QVERIFY(QLineF(afterState.anchor.position,
+                               beforeState.anchor.position)
+                            .length() < .002);
+                QCOMPARE(inverted.size(), normal.size());
+                auto compare = [&](const char *label, const QImage &reference,
+                                   const QImage &candidate, bool complement,
+                                   QPoint displacement = {}) {
+                    if (candidate.size() != reference.size()) return false;
+                    auto colorError = [&](QPoint delta) {
+                        if (!candidate.rect().contains(
+                                region.translated(delta)))
+                            return std::numeric_limits<double>::infinity();
+                        double error = 0;
+                        for (int y = region.top(); y <= region.bottom(); ++y)
+                            for (int x = region.left(); x <= region.right();
+                                 ++x) {
+                                const auto n = reference.pixelColor(x, y);
+                                const auto v = candidate.pixelColor(
+                                    x + delta.x(), y + delta.y());
+                                error += std::abs(n.red() - (complement
+                                                                 ? 255 - v.red()
+                                                                 : v.red())) +
+                                         std::abs(n.green() -
+                                                  (complement ? 255 - v.green()
+                                                              : v.green())) +
+                                         std::abs(n.blue() -
+                                                  (complement ? 255 - v.blue()
+                                                              : v.blue()));
+                            }
+                        return error;
+                    };
+                    // Native capture can differ by one physical pixel after
+                    // a mode change even when PDFKit reports the same geometry.
+                    // Register integer pixels only, with the reading-position
+                    // assertion above independently bounding actual movement.
+                    if (complement) {
+                        double best = colorError(displacement);
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const QPoint delta(dx, dy);
+                                const double error = colorError(delta);
+                                if (error < best) {
+                                    best = error;
+                                    displacement = delta;
+                                }
+                            }
+                    }
+                    if (!candidate.rect().contains(
+                            region.translated(displacement)))
+                        return false;
+                    double expectedInk = 0, actualInk = 0, error = 0;
+                    double expectedEdge = 0, actualEdge = 0;
+                    auto gray = [&](int x, int y) {
+                        const int value = qGray(candidate.pixel(
+                            x + displacement.x(), y + displacement.y()));
+                        return complement ? 255 - value : value;
+                    };
+                    for (int y = region.top(); y <= region.bottom(); ++y)
+                        for (int x = region.left(); x <= region.right(); ++x) {
+                            const QColor n = reference.pixelColor(x, y);
+                            const QColor v = candidate.pixelColor(
+                                x + displacement.x(), y + displacement.y());
+                            error +=
+                                std::abs(n.red() - (complement ? 255 - v.red()
+                                                               : v.red())) +
+                                std::abs(n.green() - (complement
+                                                          ? 255 - v.green()
+                                                          : v.green())) +
+                                std::abs(n.blue() - (complement ? 255 - v.blue()
+                                                                : v.blue()));
+                            if (!glyphs.contains(x, y)) continue;
+                            const int value = qGray(n.rgb());
+                            const int other = gray(x, y);
+                            expectedInk += 255 - value;
+                            actualInk += 255 - other;
+                            if (x < glyphs.right()) {
+                                expectedEdge += std::abs(
+                                    value - qGray(reference.pixel(x + 1, y)));
+                                actualEdge += std::abs(other - gray(x + 1, y));
+                            }
+                            if (y < glyphs.bottom()) {
+                                expectedEdge += std::abs(
+                                    value - qGray(reference.pixel(x, y + 1)));
+                                actualEdge += std::abs(other - gray(x, y + 1));
+                            }
+                        }
+                    const double meanError =
+                        error / (3 * region.width() * region.height());
+                    qInfo() << label << "page/zoom/error/ink/edge" << index
+                            << zoom << meanError << actualInk / expectedInk
+                            << actualEdge / expectedEdge << "pixel offset"
+                            << displacement;
+                    // Both rendering paths must preserve weight and sharpness,
+                    // including the transition from temporary image to tiles.
+                    return expectedInk > 0 && expectedEdge > 0 &&
+                           meanError < 2 && actualInk / expectedInk > .98 &&
+                           actualInk / expectedInk < 1.02 &&
+                           actualEdge / expectedEdge > .98 &&
+                           actualEdge / expectedEdge < 1.02;
+                };
+                withinTolerance &=
+                    compare("Native inversion", normal, inverted, true, offset);
+                withinTolerance &=
+                    compare("Temporary inversion", temporaryNormal,
+                            temporaryInverted, true, offset);
+                withinTolerance &= compare("Temporary sharpness", normal,
+                                           temporaryNormal, false);
+                // Selection and copy survive invalidating the native tile
+                // cache.
+                pdf.currentSelection =
+                    [page selectionForRange:NSMakeRange(0, 20)];
+                const QString selected =
+                    QString::fromNSString(pdf.currentSelection.string);
+                QVERIFY(!selected.isEmpty());
+                tab->setAppearance(AppearanceMode::Normal);
+                QTest::qWait(50);
+                QCOMPARE(QString::fromNSString(pdf.currentSelection.string),
+                         selected);
+                tab->view()->copySelection();
+                QCOMPARE(QString::fromNSString([NSPasteboard.generalPasteboard
+                             stringForType:NSPasteboardTypeString]),
+                         selected);
+                pdf.currentSelection = nil;
+            }
         }
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), bytes);
+        QVERIFY2(withinTolerance,
+                 "Inversion must preserve native color and antialiasing");
     }
     void fileLifecycle() {
         QTemporaryDir temp;
@@ -752,11 +1410,9 @@ class AdapterTest : public QObject {
         tab->view()->setZoom({ZoomMode::Manual, 1.25});
         QTRY_VERIFY(std::abs(tab->view()->scaleFactor() - 1.25) < .01);
         tab->setAppearance(AppearanceMode::Inverted);
-        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
-                     NSUInteger(3));
+        QTRY_VERIFY(pageIsInverted(native(tab->view())));
         tab->setAppearance(AppearanceMode::Normal);
-        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
-                     NSUInteger(0));
+        QTRY_VERIFY(!pageIsInverted(native(tab->view())));
         QVERIFY(source.open(QIODevice::ReadOnly));
         QCOMPARE(QCryptographicHash::hash(source.readAll(),
                                           QCryptographicHash::Sha256),
@@ -1330,19 +1986,17 @@ class AdapterTest : public QObject {
         auto *hints = qApp->styleHints();
         auto originalScheme = hints->colorScheme();
         // Exercise Qt's platform appearance notification and inspect the actual
-        // PDFKit Core Image filter, rather than only the stored mode.
+        // PDFKit page drawing, rather than only the stored mode.
         hints->setColorScheme(Qt::ColorScheme::Light);
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Light);
         tab->setAppearance(AppearanceMode::FollowSystem);
-        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
-                     NSUInteger(0));
+        QTRY_VERIFY(!pageIsInverted(native(tab->view())));
         tab->navigate({{1, {0, .3}}, ZoomState{ZoomMode::Manual, 1.4}});
         QTRY_COMPARE(tab->captureState().anchor.page, 1);
         const auto before = tab->captureState();
         hints->setColorScheme(Qt::ColorScheme::Dark);
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Dark);
-        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
-                     NSUInteger(3));
+        QTRY_VERIFY(pageIsInverted(native(tab->view())));
         QCOMPARE(native(tab->view()).contentFilters.count, NSUInteger(0));
         auto *scroll = [native(tab->view()).documentView enclosingScrollView];
         auto appearance =
@@ -1360,15 +2014,11 @@ class AdapterTest : public QObject {
         auto *duplicate = application_->duplicateTab(tab);
         QTRY_VERIFY(duplicate->view()->isReady());
         duplicate->setAppearance(AppearanceMode::Normal);
-        QTRY_COMPARE(
-            native(duplicate->view()).documentView.contentFilters.count,
-            NSUInteger(0));
+        QTRY_VERIFY(!pageIsInverted(native(duplicate->view())));
         hints->setColorScheme(Qt::ColorScheme::Light);
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Light);
         duplicate->setAppearance(AppearanceMode::Inverted);
-        QTRY_COMPARE(
-            native(duplicate->view()).documentView.contentFilters.count,
-            NSUInteger(3));
+        QTRY_VERIFY(pageIsInverted(native(duplicate->view())));
         duplicate->navigate({{3, {0, .2}}, ZoomState{ZoomMode::FitPage, 1}});
         QTRY_COMPARE(duplicate->captureState().anchor.page, 3);
         duplicate->focusOutlineSearch();

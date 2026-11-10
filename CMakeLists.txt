@@ -5,8 +5,8 @@ if(APPLE)
 endif()
 
 project(MyPdfViewer VERSION 1.1 LANGUAGES CXX)
-set(MYPDFVIEWER_VERSION "v1.1-rc1" CACHE STRING "User-visible release version")
-set(MYPDFVIEWER_BUILD_NUMBER "2" CACHE STRING "Numeric macOS bundle build number")
+set(MYPDFVIEWER_VERSION "v1.1-rc2" CACHE STRING "User-visible release version")
+set(MYPDFVIEWER_BUILD_NUMBER "3" CACHE STRING "Numeric macOS bundle build number")
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 20)
@@ -34,7 +34,7 @@ target_include_directories(pdf_adapter PUBLIC src)
 target_compile_options(pdf_adapter PRIVATE -Wall -Wextra -Wpedantic
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 target_link_libraries(pdf_adapter PUBLIC Qt6::Widgets
-    "-framework AppKit" "-framework PDFKit" "-framework QuartzCore" "-framework CoreImage")
+    "-framework AppKit" "-framework PDFKit" "-framework QuartzCore")
 
 add_library(reader_shell STATIC
     src/app/application_controller.cpp src/app/application_controller.h
@@ -77,8 +77,8 @@ if(BUILD_TESTING)
     add_test(NAME navigation_logic COMMAND navigation_test)
     qt_add_executable(adapter_test tests/adapter_test.mm)
     target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
-    target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test "-framework ScreenCaptureKit")
-    add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor renderingPixels)
+    target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test "-framework ScreenCaptureKit" "-framework CoreMedia" "-framework CoreVideo")
+    add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor renderingPixels pageImageBudget)
     add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle nativeMenuActivation)
     add_test(NAME reading_navigation COMMAND adapter_test readingNavigation)
     add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery)

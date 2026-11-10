@@ -1,51 +1,101 @@
 # v1.1 implementation and verification
 
-Status: candidate implementation prepared; developer visual acceptance pending.
+Status: rc2 rendering follow-up implemented; developer acceptance remains pending.
 The source bug list remains the acceptance checklist, not a list of closed bugs.
+Deliver only a candidate whose complete release workflow passes; its generated
+logs and manifest identify the exact verified build.
 
 ## Findings and changes
 
 | Bug | Evidence and implementation | Regression coverage | Remaining acceptance |
 | --- | --- | --- | --- |
 | 1: large reload banner | Baseline probe: 408 px of an 825 px reading area. Give the document layout stretch and bound the banner to its content; revised probe: 56 px. | `reloadBannerLayout`: reject a staged revision, retain the old PDF, check geometry/actions at 700×450 and 1100×900, recover via Retry. Existing reload/rollback tests remain. | Visual review of the real reload error and long messages. |
-| 2: transient scrolling blur in both modes | Scroll updates previously reset native appearance and assigned new filter objects. Make those updates idempotent, retain the filter graph while scrolling, disable implicit filter animations, and keep native PDFKit hosting in the Qt widget. This removes identified sources of rendering churn; it does not prove they were the only cause of the reported blur. | `renderingPixels` checks filter identity survives scrolling; existing navigation, copy, zoom, and large-document tests exercise native rendering. | Compare newly revealed pages against Preview at the same physical size in both modes. This bug remains unaccepted until that comparison passes. |
+| 2: transient scrolling blur in both modes | The developer rejected rc1 scrolling and supplied a 60 fps recording (19:26:02, around 1 s), showing Normal-mode blur at 135%. PDFKit presents a separate low-resolution `NSImage` before its sharp native tiles. Replace that temporary page-sized image with a PDFKit render at the current display density, using the same drawing hook as the tiles. Refresh after applying zoom, so suppressed layout notifications cannot leave an image at the previous zoom’s density. Render rotated pages in display orientation and rotate the resulting pixels back for their native layer. Preserve exact pixel pitch and clip fractional bitmap padding. Retain ordinary queued UI notifications; idle/debounce experiments were removed. | `scrollingPixels`: twelve fresh-page jumps in both modes on the 16,825-page ARM manual near page 7297, with UI notifications required. Compare every captured frame with the before/settled images. The rc1 negative control fails this same continuously running native-event-loop harness. Repeated bounded-image runs pass without white or degraded captured frames; earlier timing-only approaches failed repeats. | Continuous trackpad scrolling and Preview comparison on both displays; responsiveness on complex pages. The temporary-image resolution is bounded at extreme zoom; native tiles retain full detail. |
 | 3: fit-width position drift | Baseline resizing shifted a page-relative anchor from approximately 0.3500 to 0.3666. Capture before native resize; retain the unrounded PDF anchor between geometry changes until the reader scrolls. The stronger test found and eliminated cumulative pixel-rounding drift as well. | `resizeReadingAnchor`: six cycles of five widths on ordinary and rotated/cropped pages, tolerance 0.002 of page height, plus fit-width and overflow assertions. Existing fit-page/manual zoom tests remain. | Live resizing, TOC sidebar resizing, and document-boundary behavior in normal reading. |
 | 4: disappearing native menus | Qt selects a native menubar from its focus window, with a global fallback. A foreign PDF QWindow can receive focus without the reader's menubar. Host the actual PDFView directly inside a native QWidget, keeping focus ownership with the reader window. The exact original intermittent sequence has not been reproduced. | `nativeMenuActivation`: 16 reader-window activations with PDF/TOC focus, actual visible NSMenu checks, correct native Duplicate Tab shortcut routing, active-window closure. Existing no-window/Dock reopen and restoration tests remain. | Repeat the original intermittent workflow and app switching with the packaged candidate. |
 | 5: small UI text | Baseline effective tab font was 11 pt while AppKit's regular system size was 13 pt. Set the application font explicitly from the native system size, replacing Qt's smaller class defaults without multiplying by screen pixel density. | Native shell regression checks effective sizes of tabs, tool buttons, TOC, and fields; minimum-size banner checks also run. | Readability and unclipped controls on both reported physical displays; TOC/fields already used 13 pt in the baseline probe, so their perceived size still needs review. |
-| 6: excessive inverted text weight/blur | Linear-light inversion excessively brightens antialiased glyph edges. Wrap inversion with sRGB encode/decode tone curves, match the layer's display backing scale, and restore its original scale when removing filters. Native pages, documents, and selection stay intact. | Current-process ScreenCaptureKit snapshots compare actual composited glyph area and edge contrast across three Normal/Inverted round trips. The old single filter added about 39% ink on the fixture; the revised path measured about 88% of Normal-mode glyph area and 96% of edge contrast, within the test's bounds. Existing Follow System, overrides, duplicate/restart, and source-hash tests remain. | Developer visual acceptance of text, images/diagrams, and scrolling on both displays. |
+| 6: excessive inverted text weight/blur | The developer found rc1 text too etched. Its sRGB-wrapped document filter reduced ink on the earlier Helvetica fixture to about 88% of Normal. Invert inside public `PDFView.drawPage:toContext:` instead. The temporary page images also use this hook, closing the initial uninverted-image gap found in earlier experiments. | `renderingPixels`: composited 9/12/24 pt Times glyphs, grayscale, vector colors and an inline image at 100/135/180%, all four rotations including a cropped page. Explicitly hide or raise temporary images to test native inversion, temporary-image inversion, and temporary-versus-native sharpness separately. Assert actual temporary-image pixel density after zoom changes. Require ink and two-dimensional edge contrast within 98–102% and mean RGB complement error below 2/255. Twelve poses pass: native inversion ink 99.9959–100.008%, edge 99.9907–100.008%; temporary inversion ink 99.9998–100%, edge 99.9994–100.001%; temporary-versus-native ink 99.9936–100.011%, edge 99.9834–100.010%. Maximum RGB error is 0.15/255 across these comparisons. Source bytes, selection/copy, native page identity and reading position remain checked. Temporal checks run alongside the settled comparisons. | Developer review of the etched/bold appearance on both physical displays, plus Follow System and selection/diagram behavior. |
 
-The glyph test permits 80–110% of the Normal-mode ink area and 85–115% of its
-horizontal edge contrast. Fractional native tile placement and offscreen filter
-composition can change individual antialiasing pixels; the test therefore checks
-weight and sharpness rather than requiring byte-identical inverted pixels. It
-captures only the test process's own window and does not require permission to
-capture other applications.
+The snapshot and temporal capture tests use only their own process's windows;
+they do not request access to other applications. The scrolling regression uses
+a real Qt/AppKit event loop and an AppKit timer to initiate scrolling, rather
+than QtTest's manual event pumping or a Qt timer initiating the native gesture.
+The settled pixel checks also drain native idle events before capturing.
+Mode changes can shift a capture by one physical pixel despite matching reported
+PDF geometry. Inversion comparisons register at most one integer pixel per axis,
+without resampling; the independent reading-position assertion remains in place.
+All three pixel comparisons retain the 98–102% ink/edge limits and 2/255 RGB limit.
+Temporary-versus-native comparisons use the same pose without registration.
+Set `MYPDFVIEWER_TEST_PDF` to the ARM manual and run
+`adapter_test scrollingPixels`. Optional `MYPDFVIEWER_CAPTURE_DIR` saves each
+run's frames under distinct filenames for inspection. The full release workflow
+runs this opt-in test with the large-document checks.
 
-Implementation references: Apple's
-[Core Image color-management documentation](https://developer.apple.com/documentation/coreimage/cicontextoption/workingcolorspace)
-documents the linear working space; the
-[filter reference](https://developer.apple.com/library/archive/documentation/GraphicsImaging/Reference/CoreImageFilterReference/index.html)
-describes the tone curves. Qt's
-[Cocoa menu implementation](https://github.com/qt/qtbase/blob/6.12/src/plugins/platforms/cocoa/qcocoamenubar.mm)
-selects the focus-window menubar or global fallback. The rendering and focus
-changes are in `src/platform/macos/pdf_view.mm`; layout is in
-`src/ui/tab_controller.cpp`; the application font is configured in
-`src/platform/macos/application_events.mm`.
+The capture comparison detects a degraded frame during a discrete fresh-page
+jump. It is regression evidence, not a substitute for continuous trackpad
+scrolling or Preview comparison. Passing one capture is insufficient: repeated
+runs caught failures in timing-only, layer-filter and earlier image experiments.
+Standalone PDFKit passed eight Normal-mode controls; suppressing shell
+notifications did not establish a fix. No platform limitation has been accepted.
+
+The temporary-image workaround uses public `CALayer` geometry, contents and KVO,
+without private class names, selectors or method replacement. It does depend on
+PDFKit's temporary-image representation observed on macOS 15.7.9, rather than a
+public PDFKit guarantee about its layer hierarchy. Recheck this coverage on OS
+updates. Native tiles, selection, annotations, gutters and scrollers keep their
+native rendering. Image replacement and AppKit calls stay on the main thread;
+background tile notifications never wait for that thread. Weak layer ownership
+and cache invalidation release replaced images with their native layers.
+
+Temporary page images are capped at 8,388,608 pixels (32 MiB), with each dimension
+at most 4096, to bound allocation for large pages and 1000% zoom. Above that
+budget the temporary image has reduced resolution until full-detail native tiles
+arrive. Rotation can require a second bounded bitmap during preparation (up to another 32 MiB transiently). `pageImageBudget` exercises repeated mode changes and ordinary/rotated
+pages at 1000%, requiring the bound and an actual replacement image. Rendering a
+new temporary image is synchronous; physical scrolling acceptance must include
+responsiveness on complex pages.
+
+Implementation references: Apple's public
+[PDFView drawing hook](https://developer.apple.com/documentation/pdfkit/pdfview/drawpage(_:to:))
+and `PDFDocument.pageClass` SDK documentation support native drawing and page
+subclassing. Public Core Animation layer geometry and contents provide the
+observed temporary-image replacement path. Qt's
+[Cocoa backing store](https://github.com/qt/qtbase/blob/6.12/src/plugins/platforms/cocoa/qcocoabackingstore.mm)
+requests window display when shell surfaces are flushed; this is a timing lead,
+not a proven complete explanation. Rendering and focus changes are in
+`src/platform/macos/pdf_view.mm`; layout is in `src/ui/tab_controller.cpp`; the
+application font is configured in `src/platform/macos/application_events.mm`.
 
 ## Automated runs and release evidence
 
 Development toolchain: Apple Clang 17, Homebrew Qt 6.12.0, Apple Silicon,
-macOS 15.7.9, a graphical desktop with 2× backing scale. The initial seven-group
-baseline passed. After implementing the new regressions, all seven groups passed
-in 22.05 seconds. The final Release workflow reruns them, then the opt-in large
-ARM manual acceptance and lifecycle checks, before packaging.
+macOS 15.7.9, a graphical desktop with 2× backing scale. Earlier timing-only and
+layer-filter experiments passed isolated runs but failed repeats. The rc1
+negative control fails the continuously running native-event-loop scroll harness.
 
+The first rc2 Release attempt stopped on a pixel regression and produced no
+package; its failed logs remain in `build-release/v1.1-rc2/`. Direct temporary-image
+probes then exposed blank rotated fallbacks and stale zoom density. Some earlier
+comparisons also mixed rendering paths or compared a one-pixel-shifted capture;
+these were corrected rather than changing the color/weight/sharpness thresholds.
+The final targeted rendering and high-zoom tests pass (24.73 seconds), covering
+all twelve zoom/rotation poses and both rendering paths. A subsequent twelve-jump
+manual scrolling run passed in 33.57 seconds, with maximum intermediate error
+0.109/255 against the unchanged 1/255 limit and no captured white flashes.
+The next Release attempt passed rendering and the other six test groups, but
+stopped on keyboard window activation; those logs remain in
+`build-release/v1.1-rc2-verified/`. The test helper now retries its activation
+request from the native event loop for at most two seconds, retaining the
+actual AppKit and Qt activation checks. A fresh keyboard-only launch passed.
+The final release workflow reruns all seven CTest groups, large-manual acceptance/reload/lifecycle, and the
+twelve-jump scrolling capture before packaging. Its logs are authoritative for
+the exact candidate, rather than the historical development runs.
 Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc1/logs/tests.log` and `tests.xml`: all seven CTest groups.
-- `logs/large-document.log`: supplied manual acceptance/lifecycle and PDF hash checks.
+- `build-release/v1.1-rc2-final/logs/tests.log` and `tests.xml`: all seven CTest groups.
+- `logs/large-document.log`: supplied manual acceptance/lifecycle, temporal scrolling and PDF hash checks.
 - `logs/package.log`: dependency/notices and strict signature verification.
 - `relocated-launch.json`: clean-environment launch and loaded bundle libraries.
 - `manifest.json`: exact source revision/status/hashes, bundle metadata/hashes,
@@ -59,8 +109,10 @@ guide. No final release tag is created until acceptance.
 
 ## Developer acceptance record
 
-Pending for all six bugs. Test with the 27-inch 4K monitor at “Looks like”
-2304×1296 and the 15-inch MacBook Air M4 built-in display at 1440×932. In
-particular, do not close bug 2 based only on the filter-identity regression or
-bug 4 based only on synthetic activation cycles. Record the tested candidate,
+On November 10, 2026, the developer reported that most bugs were fixed, but
+rejected rc1's etched inverted text and remaining scroll blur. This does not
+assign individual acceptance to the other four bugs. Rc2 needs another visual
+review, especially bugs 2 and 6. Test with the 27-inch 4K monitor at “Looks like”
+2304×1296 and the 15-inch MacBook Air M4 built-in display at 1440×932. Do not close bug 2 based only on a discrete-jump capture, or bug 4 based only on
+synthetic activation cycles. Record the tested candidate,
 PDF/page, display, steps, and result when the candidate is reviewed.
