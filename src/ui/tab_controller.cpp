@@ -25,6 +25,7 @@ TabController::TabController(DocumentHandle document,
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     reloadStatus_ = new QWidget(this);
+    reloadStatus_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     auto *statusLayout = new QHBoxLayout(reloadStatus_);
     reloadMessage_ = new QLabel(reloadStatus_);
     reloadMessage_->setTextFormat(Qt::PlainText);
@@ -39,7 +40,7 @@ TabController::TabController(DocumentHandle document,
     outer->addWidget(reloadStatus_);
     reloadStatus_->hide();
     splitter_ = new QSplitter(this);
-    outer->addWidget(splitter_);
+    outer->addWidget(splitter_, 1);
     sidebar_ = new QWidget(splitter_);
     sidebar_->setMinimumWidth(160);
     auto *sidebarLayout = new QVBoxLayout(sidebar_);

@@ -6,8 +6,6 @@
 #include <QStyleHints>
 #include <QThread>
 #include <QTimer>
-#include <QVBoxLayout>
-#include <QWindow>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -15,11 +13,13 @@
 #import <AppKit/AppKit.h>
 #import <CoreImage/CoreImage.h>
 #import <PDFKit/PDFKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 @interface ReadOnlyPDFView : PDFView
 @property(nonatomic, copy) void (^linkIntent)
     (PDFDestination *, NSEventModifierFlags);
 @property(nonatomic, copy) void (^geometryChanged)(void);
+@property(nonatomic, copy) void (^geometryWillChange)(void);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
 @end
@@ -30,7 +30,13 @@
     return nil;
 }
 - (void)setFrameSize:(NSSize)size {
+    if (NSEqualSizes(size, self.frame.size)) return;
+    if (self.geometryWillChange) self.geometryWillChange();
     [super setFrameSize:size];
+    if (self.geometryChanged) self.geometryChanged();
+}
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
     if (self.geometryChanged) self.geometryChanged();
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -193,16 +199,30 @@ class MacPdfView final : public PdfView {
               if (auto target = convertDestination(view_.document, destination))
                   emit navigationRequested(*target, modifiers(flags));
             };
+        view_.geometryWillChange = ^{
+          // Preserve PDF coordinates before PDFKit changes its viewport/layout.
+          // Keep the same intent through subsequent native layout callbacks.
+          if (ready_ && !applying_ && !pending_) {
+              auto state = captureState();
+              // Native scroll origins are rounded to backing pixels. Reuse the
+              // unrounded PDF anchor if the reader has not scrolled since our
+              // last apply, rather than accumulating that rounding on resize.
+              if (appliedAnchor_ && state.anchor.page == appliedAnchor_->page &&
+                  state.anchor.position == appliedAnchor_->position)
+                  state.anchor = requestedAnchor_;
+              pending_ = state;
+          }
+        };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
-        auto *window =
-            QWindow::fromWinId(reinterpret_cast<WId>((__bridge void *)view_));
-        container_ = QWidget::createWindowContainer(window, this);
-        container_->setFocusPolicy(Qt::StrongFocus);
-        setFocusProxy(container_);
+        setFocusPolicy(Qt::StrongFocus);
+        // Host PDFKit directly in this widget's NSView. A foreign QWindow can
+        // become Qt's focus window without owning the reader's native menubar.
+        // Keep the real Qt host window responsible for activation and menus.
+        NSView *host = (__bridge NSView *)(reinterpret_cast<void *>(winId()));
+        view_.frame = host.bounds;
+        view_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [host addSubview:view_];
         view_.focusIntent = ^{ focusDocument(); };
-        auto *layout = new QVBoxLayout(this);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->addWidget(container_);
         observe(PDFViewPageChangedNotification, view_, false);
         observe(PDFViewScaleChangedNotification, view_, false);
         observe(PDFViewDocumentChangedNotification, view_, true);
@@ -212,11 +232,12 @@ class MacPdfView final : public PdfView {
         assertGuiThread();
         view_.linkIntent = nil;
         view_.geometryChanged = nil;
+        view_.geometryWillChange = nil;
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
         // Context-bound queued Qt callbacks are cancelled by QObject teardown.
-        delete container_;
+        [view_ removeFromSuperview];
         view_.document = nil;
     }
     bool attachRevision(PdfRevision revision, QString &error) override {
@@ -235,6 +256,7 @@ class MacPdfView final : public PdfView {
             return false;
         }
         ready_ = false;
+        appliedAnchor_.reset();
         revision_ = std::move(revision);
         pending_ = ViewState{};
         view_.document = candidate;
@@ -313,7 +335,7 @@ class MacPdfView final : public PdfView {
 
     void copySelection() override { [view_ copy:nil]; }
     void focusDocument() override {
-        container_->setFocus(Qt::OtherFocusReason);
+        setFocus(Qt::OtherFocusReason);
         [view_.window makeFirstResponder:view_];
     }
 
@@ -335,6 +357,10 @@ class MacPdfView final : public PdfView {
         // Native chrome follows the UI, independently of the PDF override.
         const bool dark =
             qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+        if (chromeDocument_ == view_.documentView && chromeDark_ == dark)
+            return;
+        chromeDocument_ = view_.documentView;
+        chromeDark_ = dark;
         view_.appearance =
             [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua
                                                : NSAppearanceNameAqua];
@@ -347,17 +373,42 @@ class MacPdfView final : public PdfView {
     }
     void updateDocumentFilter() {
         NSView *document = view_.documentView;
+        const CGFloat scale = std::max(1.0, view_.window.backingScaleFactor);
+        if (filteredDocument_ == document && filterInverted_ == inverted_ &&
+            (!inverted_ || filterScale_ == scale))
+            return;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         if (filteredDocument_ != document) {
             filteredDocument_.contentFilters = @[];
+            if (wasLayerBacked_)
+                filteredDocument_.layer.contentsScale = originalContentsScale_;
             filteredDocument_.wantsLayer = wasLayerBacked_;
             filteredDocument_ = document;
             wasLayerBacked_ = document.wantsLayer;
+            originalContentsScale_ = document.layer.contentsScale;
         }
-        // Leave the PDFView's gutters and NSScrollView/scrollers unfiltered.
-        if (inverted_) document.wantsLayer = YES;
-        document.contentFilters =
-            inverted_ ? @[ [CIFilter filterWithName:@"CIColorInvert"] ] : @[];
-        if (!inverted_) document.wantsLayer = wasLayerBacked_;
+        filterInverted_ = inverted_;
+        filterScale_ = scale;
+        // Filtering the document excludes the native gutters and scrollers.
+        // Match the backing display instead of flattening Retina tiles at 1x.
+        if (inverted_) {
+            document.wantsLayer = YES;
+            document.layer.contentsScale = scale;
+            // Core Image works in linear light. Encode before inversion and
+            // decode afterwards so antialiased edges retain their sRGB weight.
+            document.contentFilters = @[
+                [CIFilter filterWithName:@"CILinearToSRGBToneCurve"],
+                [CIFilter filterWithName:@"CIColorInvert"],
+                [CIFilter filterWithName:@"CISRGBToneCurveToLinear"]
+            ];
+        } else {
+            document.contentFilters = @[];
+            if (wasLayerBacked_)
+                document.layer.contentsScale = originalContentsScale_;
+            document.wantsLayer = wasLayerBacked_;
+        }
+        [CATransaction commit];
     }
     NSRect pageRect(PDFPage *page) const {
         NSRect rect =
@@ -409,8 +460,11 @@ class MacPdfView final : public PdfView {
             scheduled_ = false;
             if (!revision_) return;
             observeClip();
-            updateChrome();
-            updateDocumentFilter();
+            // Scrolling must not reset appearance and rebuild the filter graph.
+            if (geometryDirty_ || filteredDocument_ != view_.documentView) {
+                updateChrome();
+                updateDocumentFilter();
+            }
             NSClipView *clip = clipView(view_);
             if (!isVisible() || !view_.window || !clip ||
                 clip.bounds.size.width < 2 || clip.bounds.size.height < 2)
@@ -497,22 +551,29 @@ class MacPdfView final : public PdfView {
                               .origin];
         [[doc enclosingScrollView] reflectScrolledClipView:clip];
         applying_ = false;
+        requestedAnchor_ = state.anchor;
+        appliedAnchor_ = captureState().anchor;
     }
     ReadOnlyPDFView *__strong view_;
     DocumentDelegate *__strong delegate_;
     NSMutableArray *__strong observers_;
     NSClipView *__weak observedClip_;
     NSView *__weak filteredDocument_;
+    NSView *__weak chromeDocument_;
     NSSize viewportSize_ = NSZeroSize;
     id __strong clipObserver_;
-    QWidget *container_ = nullptr;
     PdfRevision revision_;
     std::optional<ViewState> pending_;
+    std::optional<Anchor> appliedAnchor_;
+    Anchor requestedAnchor_;
     ZoomState zoom_;
     AppearanceMode appearance_ = AppearanceMode::FollowSystem;
     bool ready_ = false, scheduled_ = false, geometryDirty_ = false,
          applying_ = false;
-    bool inverted_ = false, wasLayerBacked_ = false;
+    CGFloat filterScale_ = 0;
+    CGFloat originalContentsScale_ = 1;
+    bool inverted_ = false, wasLayerBacked_ = false, filterInverted_ = false,
+         chromeDark_ = false;
 };
 } // namespace
 

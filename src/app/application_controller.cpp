@@ -13,6 +13,7 @@
 
 ApplicationController::ApplicationController(QObject *parent)
     : QObject(parent), defaultMenu_(new QMenuBar) {
+    configureApplicationUi();
     qApp->setQuitOnLastWindowClosed(false);
     qApp->installEventFilter(this);
     auto *file = defaultMenu_->addMenu("File");

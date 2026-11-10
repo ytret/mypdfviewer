@@ -11,10 +11,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QImage>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
+#include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
 #include <QSignalSpy>
@@ -23,11 +25,16 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <QtMath>
+#include <atomic>
 
 #import <AppKit/AppKit.h>
 #import <PDFKit/PDFKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 namespace {
 QByteArray fixture(bool withOutline = true, int pages = 4) {
@@ -97,6 +104,59 @@ PDFView *native(PdfView *view) {
     auto *host =
         (__bridge NSView *)(reinterpret_cast<void *>(view->window()->winId()));
     return findPdf(host);
+}
+QImage snapshot(PDFView *view) {
+    struct Capture {
+        std::atomic_bool done = false;
+        CGImageRef image = nullptr;
+        ~Capture() {
+            if (image) CGImageRelease(image);
+        }
+    };
+    auto result = std::make_shared<Capture>();
+    const auto windowId = view.window.windowNumber;
+    const auto frame = view.window.frame;
+    const auto scale = view.window.backingScaleFactor;
+    // Current-process capture never requests access to other applications.
+    [SCShareableContent
+        getCurrentProcessShareableContentWithCompletionHandler:^(
+            SCShareableContent *content, NSError *) {
+          for (SCWindow *window in content.windows) {
+              if (window.windowID != windowId) continue;
+              SCContentFilter *filter = [[SCContentFilter alloc]
+                  initWithDesktopIndependentWindow:window];
+              SCStreamConfiguration *config = [SCStreamConfiguration new];
+              config.width = qRound(frame.size.width * scale);
+              config.height = qRound(frame.size.height * scale);
+              config.showsCursor = NO;
+              config.ignoreShadowsSingleWindow = YES;
+              [SCScreenshotManager
+                  captureImageWithFilter:filter
+                           configuration:config
+                       completionHandler:^(CGImageRef image, NSError *) {
+                         if (image) result->image = CGImageRetain(image);
+                         result->done.store(true);
+                       }];
+              return;
+          }
+          result->done.store(true);
+        }];
+    QElapsedTimer timeout;
+    timeout.start();
+    while (!result->done.load() && timeout.elapsed() < 5000)
+        QTest::qWait(10);
+    if (!result->done.load() || !result->image) return {};
+    NSBitmapImageRep *bitmap =
+        [[NSBitmapImageRep alloc] initWithCGImage:result->image];
+    NSData *data = [bitmap representationUsingType:NSBitmapImageFileTypePNG
+                                        properties:@{}];
+    QImage image = QImage::fromData(static_cast<const uchar *>(data.bytes),
+                                    data.length, "PNG");
+    NSRect rect = [view convertRect:view.bounds toView:nil];
+    return image.copy(
+        qRound(rect.origin.x * scale),
+        qRound((view.window.frame.size.height - NSMaxY(rect)) * scale),
+        qRound(rect.size.width * scale), qRound(rect.size.height * scale));
 }
 void activateNativeWindow(QWidget *window) {
     QCoreApplication::processEvents();
@@ -169,6 +229,225 @@ class AdapterTest : public QObject {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
     void cleanupTestCase() { application_.reset(); }
+    void reloadBannerLayout() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("reload.pdf");
+        const auto replacement = temp.filePath("replacement.pdf");
+        for (const auto &location : {path, replacement}) {
+            QFile file(location);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(fixture());
+        }
+        auto *tab = application_->openFile(path);
+        auto *window = application_->windowFor(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        const auto revision = tab->view()->revision();
+        const auto reject = connect(&application_->registry(),
+                                    &DocumentRegistry::revisionStaging, this,
+                                    [](DocumentRecord *, PdfRevision,
+                                       bool &accepted) { accepted = false; });
+        QVERIFY(
+            !application_->registry().relocate(tab->document(), replacement));
+        QLabel *message = nullptr;
+        for (auto *label : tab->findChildren<QLabel *>())
+            if (label->text().startsWith("Could not update")) message = label;
+        QVERIFY(message);
+        for (const QSize size : {QSize(700, 450), QSize(1100, 900)}) {
+            window->resize(size);
+            QTest::qWait(30);
+            QVERIFY(message->isVisible());
+            QVERIFY(message->parentWidget()->height() < tab->height() / 4);
+            QVERIFY(tab->view()->height() > tab->height() * .7);
+            for (auto *button :
+                 message->parentWidget()->findChildren<QPushButton *>()) {
+                QVERIFY(button->isVisible());
+                QVERIFY(message->parentWidget()->rect().contains(
+                    button->geometry()));
+            }
+            QCOMPARE(tab->view()->revision(), revision);
+        }
+        disconnect(reject);
+        tab->retry();
+        QTRY_VERIFY(tab->document()->error.isEmpty());
+        QTRY_VERIFY(!message->isVisible());
+    }
+    void resizeReadingAnchor() {
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(1100, 700);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        auto *pdf = native(view.get());
+        for (int page : {1, 2}) { // Ordinary and rotated/cropped pages.
+            view->restoreState({{page, {0, .35}},
+                                {ZoomMode::FitWidth, 1},
+                                AppearanceMode::Normal});
+            QTest::qWait(50);
+            const auto anchor = view->captureState().anchor;
+            for (int cycle = 0; cycle < 6; ++cycle) {
+                for (int width : {950, 850, 750, 920, 1100}) {
+                    window.resize(width, 700);
+                    QTest::qWait(20);
+                    const auto actual = view->captureState();
+                    QCOMPARE(actual.anchor.page, anchor.page);
+                    // At most roughly 1.6 PDF points on the 800-point page.
+                    QVERIFY2(std::abs(actual.anchor.position.y() -
+                                      anchor.position.y()) < .002,
+                             qPrintable(QString("Resize drift: %1 -> %2")
+                                            .arg(anchor.position.y())
+                                            .arg(actual.anchor.position.y())));
+                    QCOMPARE(actual.zoom.mode, ZoomMode::FitWidth);
+                    QVERIFY(pdf.documentView.frame.size.width <=
+                            [pdf.documentView enclosingScrollView]
+                                    .contentView.bounds.size.width +
+                                1);
+                }
+            }
+        }
+    }
+    void nativeMenuActivation() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("menus.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture());
+        file.close();
+        auto *first = application_->openFile(path);
+        auto *firstWindow = application_->windowFor(first);
+        auto *secondWindow = application_->createWindow();
+        QVERIFY(application_->transferTab(application_->duplicateTab(first),
+                                          secondWindow));
+        auto *second = secondWindow->activeTab();
+        QTRY_VERIFY(first->view()->isReady());
+        QTRY_VERIFY(second->view()->isReady());
+        for (int cycle = 0; cycle < 8; ++cycle) {
+            for (auto *tab : {first, second}) {
+                auto *window = application_->windowFor(tab);
+                activateNativeWindow(window);
+                tab->view()->focusDocument();
+                QTRY_COMPARE(QGuiApplication::focusWindow(),
+                             window->windowHandle());
+                for (NSString *title in
+                     @[ @"File", @"Edit", @"View", @"Go", @"Window" ]) {
+                    QTRY_VERIFY([NSApp.mainMenu itemWithTitle:title] != nil);
+                    QVERIFY(![NSApp.mainMenu itemWithTitle:title].hidden);
+                }
+                tab->focusOutlineSearch();
+                QTest::qWait(10);
+                QVERIFY(![NSApp.mainMenu itemWithTitle:@"View"].hidden);
+            }
+        }
+        // Native menu shortcuts must act on the active reader, not another
+        // window.
+        activateNativeWindow(firstWindow);
+        first->view()->focusDocument();
+        sendKey(native(first->view()), @"D", @"d", 2,
+                NSEventModifierFlagCommand | NSEventModifierFlagShift);
+        QTRY_COMPARE(firstWindow->tabs().size(), 2);
+        QCOMPARE(secondWindow->tabs().size(), 1);
+        for (auto *widget : firstWindow->findChildren<QWidget *>())
+            if (qobject_cast<QTabBar *>(widget) ||
+                qobject_cast<QToolButton *>(widget) ||
+                qobject_cast<QTreeView *>(widget) ||
+                qobject_cast<QLineEdit *>(widget))
+                QVERIFY(widget->font().pointSizeF() >= NSFont.systemFontSize);
+        firstWindow->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        activateNativeWindow(secondWindow);
+        second->view()->focusDocument();
+        QTRY_VERIFY([NSApp.mainMenu itemWithTitle:@"View"] != nil);
+        QVERIFY(![NSApp.mainMenu itemWithTitle:@"View"].hidden);
+    }
+    void renderingPixels() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("pixels.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture());
+        file.close();
+        auto *tab = application_->openFile(path);
+        auto *window = application_->windowFor(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(window);
+        tab->setAppearance(AppearanceMode::Normal);
+        QTest::qWait(150);
+        auto *pdf = native(tab->view());
+        const auto normal = snapshot(pdf);
+        QVERIFY(!normal.isNull());
+        PDFPage *page = [pdf.document pageAtIndex:0];
+        NSRect text =
+            [pdf convertRect:[[page selectionForRange:NSMakeRange(0, 20)]
+                                 boundsForPage:page]
+                    fromPage:page];
+        if (!pdf.isFlipped)
+            text.origin.y = pdf.bounds.size.height - NSMaxY(text);
+        const double scale = normal.width() / pdf.bounds.size.width;
+        const QRect region(qFloor((text.origin.x - 3) * scale),
+                           qFloor((text.origin.y - 3) * scale),
+                           qCeil((text.size.width + 6) * scale),
+                           qCeil((text.size.height + 6) * scale));
+        auto compareInversion = [&](const QImage &actual) {
+            if (actual.size() != normal.size()) return false;
+            double expectedInk = 0, actualInk = 0;
+            double expectedEdge = 0, actualEdge = 0;
+            for (int y = region.top(); y <= region.bottom(); ++y)
+                for (int x = region.left(); x <= region.right(); ++x) {
+                    const int value = qGray(normal.pixel(x, y));
+                    const int inverted = qGray(actual.pixel(x, y));
+                    expectedInk += 255 - value;
+                    actualInk += inverted;
+                    if (x < region.right()) {
+                        expectedEdge +=
+                            std::abs(value - qGray(normal.pixel(x + 1, y)));
+                        actualEdge +=
+                            std::abs(inverted - qGray(actual.pixel(x + 1, y)));
+                    }
+                }
+            qInfo() << "Glyph ink/edge ratios" << actualInk / expectedInk
+                    << actualEdge / expectedEdge;
+            return expectedInk > 0 && expectedEdge > 0 &&
+                   actualInk / expectedInk > .8 &&
+                   actualInk / expectedInk < 1.1 &&
+                   actualEdge / expectedEdge > .85 &&
+                   actualEdge / expectedEdge < 1.15;
+        };
+        for (int toggle = 0; toggle < 3; ++toggle) {
+            tab->setAppearance(AppearanceMode::Inverted);
+            QTest::qWait(100);
+            const auto inverted = snapshot(pdf);
+            QVERIFY(!inverted.isNull());
+            // Fractional native tile positions can change individual edge
+            // pixels. Compare glyph area (weight) and edge contrast (sharpness)
+            // instead. The legacy filter adds ~39% ink on this fixture; permit
+            // at most 10%.
+            QVERIFY2(
+                compareInversion(inverted),
+                "Inversion changes glyph weight or blurs edges excessively");
+            // Scrolling must retain the same filter objects instead of
+            // rebuilding them.
+            NSArray *filters = pdf.documentView.contentFilters;
+            NSClipView *clip =
+                [pdf.documentView enclosingScrollView].contentView;
+            NSPoint point = clip.bounds.origin;
+            point.y += 20;
+            [clip scrollToPoint:point];
+            QTest::qWait(30);
+            QVERIFY(pdf.documentView.contentFilters == filters);
+            tab->setAppearance(AppearanceMode::Normal);
+            QTest::qWait(30);
+            QCOMPARE(pdf.documentView.contentFilters.count, NSUInteger(0));
+            // Restore the same native origin for the next pixel comparison.
+            point.y -= 20;
+            [clip scrollToPoint:point];
+            QTest::qWait(100);
+        }
+    }
     void fileLifecycle() {
         QTemporaryDir temp;
         const auto path = temp.filePath("watched.pdf");
@@ -474,7 +753,7 @@ class AdapterTest : public QObject {
         QTRY_VERIFY(std::abs(tab->view()->scaleFactor() - 1.25) < .01);
         tab->setAppearance(AppearanceMode::Inverted);
         QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
-                     NSUInteger(1));
+                     NSUInteger(3));
         tab->setAppearance(AppearanceMode::Normal);
         QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
                      NSUInteger(0));
@@ -1063,7 +1342,7 @@ class AdapterTest : public QObject {
         hints->setColorScheme(Qt::ColorScheme::Dark);
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Dark);
         QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
-                     NSUInteger(1));
+                     NSUInteger(3));
         QCOMPARE(native(tab->view()).contentFilters.count, NSUInteger(0));
         auto *scroll = [native(tab->view()).documentView enclosingScrollView];
         auto appearance =
@@ -1089,7 +1368,7 @@ class AdapterTest : public QObject {
         duplicate->setAppearance(AppearanceMode::Inverted);
         QTRY_COMPARE(
             native(duplicate->view()).documentView.contentFilters.count,
-            NSUInteger(1));
+            NSUInteger(3));
         duplicate->navigate({{3, {0, .2}}, ZoomState{ZoomMode::FitPage, 1}});
         QTRY_COMPARE(duplicate->captureState().anchor.page, 3);
         duplicate->focusOutlineSearch();

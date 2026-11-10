@@ -4,15 +4,16 @@ A macOS 15+ read-only PDF viewer under development.
 The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
 actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
 application shell, reading/navigation, appearance/persistence, and file lifecycle
-from `SPEC-v1.md` §10.1–5 are implemented. The v1-rc1 release candidate adds
-automated packaging and acceptance checks from §10.6.
-See the [adapter notes](docs/adapter-foundation.md),
-[application-shell notes](docs/application-shell.md),
-[reading/navigation notes](docs/reading-navigation.md), and
-[appearance/persistence notes](docs/appearance-persistence.md), and
-[file lifecycle notes](docs/file-lifecycle.md) for architecture and verification.
-See the [release candidate guide](docs/release-candidate.md) for reproducible
-packaging, acceptance coverage, and final user testing before the v1 tag.
+from [SPEC-v1.md](docs/v1/SPEC-v1.md) §10.1–6 are implemented, including
+automated packaging and acceptance checks. The v1.1-rc1 candidate addresses the
+six [reported bugs](docs/v1/BUGS-IN-v1.md); final visual acceptance is pending.
+See the [adapter notes](docs/v1/adapter-foundation.md),
+[application-shell notes](docs/v1/application-shell.md),
+[reading/navigation notes](docs/v1/reading-navigation.md),
+[appearance/persistence notes](docs/v1/appearance-persistence.md), and
+[file lifecycle notes](docs/v1/file-lifecycle.md) for architecture and verification.
+See the [v1.1 release candidate guide](docs/v1.1/release-candidate.md) for
+packaging, bugfix verification, and remaining visual checks.
 The Linux adapter remains deferred.
 
 ## Development with Nix
@@ -79,8 +80,9 @@ environment's Qt installation, not standalone distributable bundles.
   Shortened documents clamp the position and remove history entries for missing pages.
 
 Normal mode uses PDFKit's default text rendering with no PDF bitmap intermediate.
-Inversion applies a Core Image filter to the native view's displayed contents;
-turning it off removes that filter. It does not change the document or rerender
+Inversion applies a display-scale-aware Core Image filter chain in sRGB to the
+native document view's displayed contents; turning it off removes the filters.
+It does not change the document or rerender
 it using another PDF engine. Compare physical page size manually with Preview;
 zoom percentage labels need not correspond between applications.
 

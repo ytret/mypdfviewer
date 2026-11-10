@@ -1,5 +1,7 @@
 #include "platform/application_events.h"
 #import <AppKit/AppKit.h>
+#include <QApplication>
+#include <QFontDatabase>
 #include <QPointer>
 #include <QTimer>
 #import <objc/runtime.h>
@@ -45,6 +47,15 @@ class MacApplicationEvents final : public ApplicationEvents {
     IMP replacement_;
 };
 } // namespace
+
+void configureApplicationUi() {
+    auto font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+    // An explicit application font also replaces Qt's smaller per-class fonts
+    // (notably 11-point tab/tool/status text). Points remain display
+    // independent.
+    font.setPointSizeF(NSFont.systemFontSize);
+    QApplication::setFont(font);
+}
 
 std::unique_ptr<ApplicationEvents>
 observeApplicationReopen(QObject *context, std::function<void()> reopen) {
