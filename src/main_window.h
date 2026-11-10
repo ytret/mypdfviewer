@@ -1,21 +1,51 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QMetaObject>
+#include <QUuid>
 
-class PdfView;
+class ApplicationController;
+class TabController;
 class QSpinBox;
 class QDoubleSpinBox;
 class QLabel;
 class QAction;
+class QMenu;
+class QTabWidget;
+class QStackedWidget;
+using WindowId = QUuid;
 
-class MainWindow : public QMainWindow {
+class MainWindow final : public QMainWindow {
+    Q_OBJECT
   public:
-    MainWindow();
+    explicit MainWindow(ApplicationController &application);
     bool openFile(const QString &path);
+    const WindowId &id() const { return id_; }
+    QList<TabController *> tabs() const;
+    TabController *activeTab() const;
+    void insertTab(TabController *tab, int index = -1);
+    void selectTab(TabController *tab);
+    void removeTab(TabController *tab);
+    void closeTab(TabController *tab);
+    bool isClosing() const { return closing_; }
+
+  protected:
+    void closeEvent(QCloseEvent *event) override;
+    bool event(QEvent *event) override;
 
   private:
+    void bindActiveTab();
     void refreshControls();
-    PdfView *pdf_;
+    void rebuildWindowMenu();
+    void openDialog();
+    void cycleTab(int direction);
+    ApplicationController &application_;
+    WindowId id_ = QUuid::createUuid();
+    bool closing_ = false;
+    QStackedWidget *pages_;
+    QTabWidget *tabs_;
+    QWidget *empty_;
+    QMetaObject::Connection activeConnection_;
     QSpinBox *page_;
     QDoubleSpinBox *zoom_;
     QLabel *pageCount_;
@@ -24,4 +54,14 @@ class MainWindow : public QMainWindow {
     QAction *fitWidth_;
     QAction *actualSize_;
     QAction *invert_;
+    QAction *copy_;
+    QAction *zoomIn_;
+    QAction *zoomOut_;
+    QAction *duplicate_;
+    QAction *closeTab_;
+    QAction *retry_;
+    QAction *nextTab_;
+    QAction *previousTab_;
+    QMenu *windowMenu_;
+    QList<QAction *> tabSelection_;
 };

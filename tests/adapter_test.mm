@@ -1,11 +1,18 @@
+#include "app/application_controller.h"
 #include "main_window.h"
 #include "pdf_view.h"
+#include "ui/tab_controller.h"
 
 #include <QAction>
 #include <QCryptographicHash>
+#include <QDoubleSpinBox>
 #include <QFile>
+#include <QFileInfo>
+#include <QFileOpenEvent>
+#include <QPointer>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -65,6 +72,7 @@ QByteArray fixture() {
     return pdf;
 }
 PDFView *findPdf(NSView *root) {
+    if (root.isHiddenOrHasHiddenAncestor) return nil;
     if ([root isKindOfClass:[PDFView class]]) return (PDFView *)root;
     for (NSView *child in root.subviews)
         if (auto *found = findPdf(child)) return found;
@@ -74,6 +82,23 @@ PDFView *native(PdfView *view) {
     auto *host =
         (__bridge NSView *)(reinterpret_cast<void *>(view->window()->winId()));
     return findPdf(host);
+}
+void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
+             unsigned short code, NSEventModifierFlags flags) {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:flags
+                                     timestamp:0
+                                  windowNumber:view.window.windowNumber
+                                       context:nil
+                                    characters:characters
+                   charactersIgnoringModifiers:unmodified
+                                     isARepeat:NO
+                                       keyCode:code];
+    if (view)
+        [NSApp sendEvent:event];
+    else
+        [NSApp.mainMenu performKeyEquivalent:event];
 }
 void clickLink(PDFView *view, NSEventModifierFlags modifiers,
                NSPoint pagePoint = NSMakePoint(100, 625)) {
@@ -105,7 +130,18 @@ void clickLink(PDFView *view, NSEventModifierFlags modifiers,
 
 class AdapterTest : public QObject {
     Q_OBJECT
+    // Match production: one controller and one native default menu per process.
+    std::unique_ptr<ApplicationController> application_;
   private slots:
+    void initTestCase() {
+        application_ = std::make_unique<ApplicationController>();
+    }
+    void cleanup() {
+        for (auto *window : application_->windows())
+            window->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    void cleanupTestCase() { application_.reset(); }
     void keyboard() {
         QTemporaryDir temp;
         const QString path = temp.filePath("keys.pdf");
@@ -113,7 +149,8 @@ class AdapterTest : public QObject {
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(fixture());
         file.close();
-        MainWindow window;
+        auto &controller = *application_;
+        MainWindow &window = *controller.createWindow();
         window.show();
         window.activateWindow();
         window.raise();
@@ -157,6 +194,248 @@ class AdapterTest : public QObject {
         QTRY_VERIFY(!page->hasFocus());
         QTRY_COMPARE(page->value(), 4);
     }
+    void applicationShell() {
+        QTemporaryDir temp;
+        auto write = [&](const QString &name) {
+            auto path = temp.filePath(name);
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) return QString();
+            file.write(fixture());
+            return path;
+        };
+        const auto firstPath = write("first.pdf");
+        const auto secondPath = write("second.pdf");
+        QVERIFY(!firstPath.isEmpty());
+        QVERIFY(!secondPath.isEmpty());
+        auto &app = *application_;
+        auto *window = app.createWindow();
+        QTRY_VERIFY(window->isActiveWindow());
+        auto *source = app.openFile(firstPath, window);
+        QVERIFY(source->isLoaded());
+        QTRY_VERIFY(source->view()->isReady());
+        source->restoreState({{1, {0, 0.32}},
+                              {ZoomMode::Manual, 1.7},
+                              AppearanceMode::Inverted});
+        QTRY_COMPARE(source->view()->currentPage(), 2);
+        QTRY_COMPARE(source->view()->scaleFactor(), 1.7);
+        auto originalState = source->captureState();
+        PDFDocument *nativeSource = native(source->view()).document;
+        QVERIFY(nativeSource);
+        auto *duplicate = app.duplicateTab(source);
+        QVERIFY(duplicate);
+        QCOMPARE(window->tabs(), QList<TabController *>({source, duplicate}));
+        QCOMPARE(window->activeTab(), duplicate);
+        QVERIFY(source->id() != duplicate->id());
+        QCOMPARE(source->document(), duplicate->document());
+        QCOMPARE(source->view()->revision(), duplicate->view()->revision());
+        QTRY_VERIFY(duplicate->view()->isReady());
+        QTRY_COMPARE(duplicate->view()->currentPage(), 2);
+        QCOMPARE(duplicate->captureState().appearance,
+                 AppearanceMode::Inverted);
+        QCOMPARE(duplicate->captureState().zoom.factor, 1.7);
+        QVERIFY(native(duplicate->view()).document != nativeSource);
+        QVERIFY((duplicate->captureState().anchor.position -
+                 originalState.anchor.position)
+                    .manhattanLength() < 0.02);
+        duplicate->view()->goToPage(4);
+        duplicate->view()->setScaleFactor(1.25);
+        QTRY_COMPARE(duplicate->view()->currentPage(), 4);
+        QTRY_COMPARE(duplicate->view()->scaleFactor(), 1.25);
+        QCOMPARE(source->view()->currentPage(), 2);
+        QCOMPARE(source->view()->scaleFactor(), 1.7);
+
+        // Inactive native notifications must not overwrite active controls.
+        auto *page = window->findChild<QSpinBox *>();
+        auto *zoom = window->findChild<QDoubleSpinBox *>();
+        QTRY_COMPARE(page->value(), 4);
+        source->view()->setScaleFactor(2.0);
+        QCoreApplication::processEvents();
+        QCOMPARE(page->value(), 4);
+        QCOMPARE(zoom->value(), 125.0);
+        window->selectTab(source);
+        QTRY_COMPARE(page->value(), 2);
+        QTRY_COMPARE(zoom->value(), 200.0);
+        QTRY_VERIFY(window->isActiveWindow());
+        page->setFocus();
+        QTRY_VERIFY(page->hasFocus());
+        window->selectTab(duplicate);
+        QTRY_VERIFY(!page->hasFocus());
+        QCOMPARE(page->value(), 4);
+        QCOMPARE(zoom->value(), 125.0);
+
+        // Every open route shares identity and most-recent-view selection.
+        const auto alias = temp.filePath("alias.pdf");
+        QVERIFY(QFile::link(firstPath, alias));
+        QCOMPARE(app.openFile(alias), duplicate);
+        window->selectTab(source);
+        QFileOpenEvent finder(alias);
+        QVERIFY(QCoreApplication::sendEvent(qApp, &finder));
+        QCOMPARE(window->activeTab(), source);
+        QCOMPARE(window->tabs().size(), 2);
+        auto *other = app.openFile(secondPath, window);
+        QCOMPARE(window->tabs(),
+                 QList<TabController *>({source, other, duplicate}));
+        auto *bar = window->findChild<QTabBar *>();
+        bar->moveTab(1, 2);
+        QCOMPARE(window->tabs(),
+                 QList<TabController *>({source, duplicate, other}));
+        window->selectTab(duplicate);
+
+        // Transfer retains logical tab ID and state but replaces the NSView.
+        const auto transferredId = duplicate->id();
+        const auto transferredState = duplicate->captureState();
+        QPointer<TabController> retired(duplicate);
+        auto *second = app.createWindow();
+        QVERIFY(app.transferTab(duplicate, second));
+        QVERIFY(retired.isNull());
+        auto *transferred = second->activeTab();
+        QCOMPARE(transferred->id(), transferredId);
+        QCOMPARE(transferred->document(), source->document());
+        QTRY_VERIFY(transferred->view()->isReady());
+        QTRY_COMPARE(transferred->view()->currentPage(), 4);
+        QCOMPARE(transferred->captureState().zoom.factor,
+                 transferredState.zoom.factor);
+        QVERIFY((transferred->captureState().anchor.position -
+                 transferredState.anchor.position)
+                    .manhattanLength() < 0.02);
+        QCOMPARE(app.openFile(firstPath, window), transferred);
+        QCOMPARE(second->activeTab(), transferred);
+        QCOMPARE(window->tabs().size(), 2);
+
+        // Cmd-click creates and selects a destination tab without moving
+        // source.
+        window->selectTab(source);
+        source->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        QTRY_COMPARE(source->view()->currentPage(), 1);
+        auto departure = source->captureState();
+        clickLink(native(source->view()), NSEventModifierFlagCommand);
+        QCOMPARE(window->tabs().size(), 3);
+        auto *destination = window->activeTab();
+        QVERIFY(destination != source);
+        QTRY_VERIFY(destination->view()->isReady());
+        QTRY_COMPARE(destination->view()->currentPage(), 4);
+        QCOMPARE(destination->view()->scaleFactor(), 1.5);
+        QCOMPARE(source->captureState().anchor.page, departure.anchor.page);
+        QCOMPARE(source->captureState().anchor.position,
+                 departure.anchor.position);
+        QCOMPARE(source->view()->scaleFactor(), departure.zoom.factor);
+
+        // Selection commands must target the selected tab.
+        auto findAction = [&](const QString &text) -> QAction * {
+            for (auto *action : window->findChildren<QAction *>())
+                if (action->text() == text) return action;
+            return nullptr;
+        };
+        auto *previous = findAction("Select Previous Tab");
+        QVERIFY(previous);
+        previous->trigger();
+        QCOMPARE(window->activeTab(), source);
+        auto *selectThird = findAction("Select Tab 3");
+        QVERIFY(selectThird);
+        selectThird->trigger();
+        QCOMPARE(window->activeTab(), other);
+        // Real native shortcuts still reach Qt when PDFKit owns focus.
+        window->selectTab(source);
+        QTRY_VERIFY(window->isActiveWindow());
+        source->focusDocument();
+        sendKey(native(source->view()), @"}", @"]", 30,
+                NSEventModifierFlagCommand | NSEventModifierFlagShift);
+        QTRY_COMPARE(window->activeTab(), destination);
+        sendKey(native(destination->view()), @"1", @"1", 18,
+                NSEventModifierFlagCommand);
+        QTRY_COMPARE(window->activeTab(), source);
+        // Closing via Cmd-W removes the active tab, preserving its neighbors.
+        window->selectTab(destination);
+        QPointer<TabController> closed(destination);
+        sendKey(native(destination->view()), @"w", @"w", 13,
+                NSEventModifierFlagCommand);
+        QTRY_VERIFY(closed.isNull());
+        QCOMPARE(window->tabs().size(), 2);
+        // Moving the only tab closes its source window; the app stays alive.
+        QPointer<MainWindow> oldWindow(second);
+        QVERIFY(app.moveTabToNewWindow(transferred));
+        QTRY_VERIFY(oldWindow.isNull());
+        QCOMPARE(app.windows().size(), 2);
+        QCOMPARE(app.openFile(firstPath)->id(), transferredId);
+        // Recognize the same inode after a rename.
+        const auto renamed = temp.filePath("renamed.pdf");
+        QVERIFY(QFile::rename(firstPath, renamed));
+        auto *same = app.openFile(renamed);
+        QCOMPARE(same->id(), transferredId);
+        QCOMPARE(same->document()->path,
+                 QFileInfo(renamed).canonicalFilePath());
+    }
+
+    void failedOpenAndLifecycle() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("later.pdf");
+        auto &app = *application_;
+        auto *window = app.createWindow();
+        QTRY_VERIFY(window->isActiveWindow());
+        auto *failed = app.openFile(path, window);
+        QVERIFY(!failed->isLoaded());
+        QVERIFY(!failed->error().isEmpty());
+        QCOMPARE(app.openFile(path), failed);
+        QCOMPARE(window->tabs().size(), 1);
+        for (auto *action : window->findChildren<QAction *>())
+            if (action->text() == "Duplicate Tab" || action->text() == "Copy" ||
+                action->text() == "Zoom in")
+                QVERIFY(!action->isEnabled());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture());
+        file.close();
+        failed->retry();
+        QVERIFY(failed->isLoaded());
+        QTRY_VERIFY(failed->view()->isReady());
+        auto revision = failed->view()->revision();
+        QVERIFY(QFile::remove(path));
+        QCOMPARE(app.openFile(path), failed);
+        QCOMPARE(failed->view()->revision(), revision);
+        // Invalid opens create a visible error tab and preserve the good view.
+        const auto invalidPath = temp.filePath("invalid.pdf");
+        QFile invalid(invalidPath);
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        invalid.write("invalid");
+        invalid.close();
+        auto *invalidTab = app.openFile(invalidPath, window);
+        QVERIFY(!invalidTab->isLoaded());
+        QCOMPARE(failed->view()->revision(), revision);
+        window->closeTab(invalidTab);
+        QCOMPARE(window->activeTab(), failed);
+        // A close destroys queued callbacks safely. The app retains no PDF
+        // bytes.
+        std::weak_ptr<DocumentRecord> weak = failed->document();
+        QPointer<MainWindow> retired(window);
+        window->closeTab(failed);
+        QTRY_VERIFY(retired.isNull());
+        QVERIFY(weak.expired());
+        QVERIFY(app.windows().isEmpty());
+        QVERIFY(!qApp->quitOnLastWindowClosed());
+        // Cocoa updates its active menu after the window-close notification.
+        auto hasNewWindow = [] {
+            for (NSMenuItem *root in NSApp.mainMenu.itemArray)
+                for (NSMenuItem *item in root.submenu.itemArray)
+                    if ([item.title isEqualToString:@"New Window"]) return true;
+            return false;
+        };
+        QTRY_VERIFY(hasNewWindow());
+        // Invoke the native menu key equivalent with no key window.
+        sendKey(nil, @"n", @"n", 45, NSEventModifierFlagCommand);
+        QTRY_COMPARE(app.windows().size(), 1);
+        QPointer<MainWindow> emptyWindow(app.windows().first());
+        emptyWindow->close();
+        QTRY_VERIFY(emptyWindow.isNull());
+        // Exercise the actual Dock-reopen delegate bridge while already active.
+        [NSApp.delegate applicationShouldHandleReopen:NSApp
+                                    hasVisibleWindows:NO];
+        QTRY_COMPARE(app.windows().size(), 1);
+        QVERIFY(app.windows().first()->tabs().isEmpty());
+        app.reopen();
+        QCOMPARE(app.windows().size(), 1);
+    }
+
     void foundation() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());

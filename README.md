@@ -2,10 +2,12 @@
 
 A macOS 15+ read-only PDF viewer under development.
 The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
-actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The Linux PDF adapter,
-tabs, and TOC search are not implemented yet. The adapter foundation from
-`SPEC-v1.md` §10.1 is implemented; see [adapter notes](docs/adapter-foundation.md)
-for its contract, native integration checks, and standalone smoke packaging.
+actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation
+and application shell from `SPEC-v1.md` §10.1–2 are implemented. See the
+[adapter notes](docs/adapter-foundation.md) and
+[application-shell notes](docs/application-shell.md) for architecture and verification.
+The Linux adapter, TOC search, history, persistence, and automatic reload remain
+for later implementation steps.
 
 ## Development with Nix
 
@@ -45,8 +47,14 @@ environment's Qt installation, not standalone distributable bundles.
 
 - Open a PDF with **Open…**, **Cmd+O**, a command-line path, or Finder's Open With.
 - Scroll and select/copy text with PDFKit's native interaction (**Cmd+C**).
-- Cmd-click an internal link to test an independent destination view in a new
-  window; the tabbed shell will route this to a tab in the next implementation step.
+- Open multiple PDFs in tabs; reopening an open PDF focuses its most recently
+  active view across windows.
+- **Duplicate Tab** (**Cmd+Shift+D**) copies position, zoom, and inversion mode.
+- Cmd-click an internal link to open its destination in a new tab.
+- Use **Cmd+1–9**, **Cmd+Shift+[ / ]**, or **Control+Tab** to select tabs.
+- Drag tabs to reorder; use the **Window** menu to move tabs to another/new window.
+- **Cmd+N** creates a window; **Cmd+W** closes a tab; **Cmd+Shift+W** closes a window.
+  Closing the last window keeps the app running; **Cmd+Q** quits.
 - Enter a page number, or use **Previous** / **Next**.
 - Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), or **Fit width**.
 - Toggle **Invert colors** (**Cmd+I**). Text, images, and diagrams are all inverted.

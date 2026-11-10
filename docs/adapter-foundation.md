@@ -1,10 +1,9 @@
 # Adapter foundation (SPEC-v1 §10.1)
 
 Implemented on macOS 15 with the prototype's real PDFKit PDFView and display-time
-Core Image inversion. The application shell still has one view per window;
-tab commands, centralized opening, and application history belong to later steps.
-For early interaction testing, Cmd-click opens a destination in another window.
-Step 2 will route the same navigation intent to a new tab.
+Core Image inversion. The [application shell](application-shell.md) now provides multiple tabs/windows,
+centralized opening, duplication, and transfers. Cmd-click opens a destination
+tab. Application history remains for step 3.
 
 ## Boundary and ownership
 
@@ -50,7 +49,7 @@ then destroy the source. A native NSView is never reparented across Qt foreign-w
 containers. The integration test demonstrates transfer from a tab host into another
 window, including independent zoom and within-page restoration. This adopts the
 spec's conservative fallback directly; live native reparenting is not a dependency.
-The shell's actual transfer commands are step 2.
+The shell's transfer commands are implemented in step 2.
 
 Before native view release, callbacks/notification observers are disconnected,
 then Qt's foreign-window container is destroyed. Qt cancels queued callbacks when

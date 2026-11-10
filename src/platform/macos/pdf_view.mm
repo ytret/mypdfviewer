@@ -233,6 +233,7 @@ class MacPdfView final : public PdfView {
     PdfRevision revision() const override { return revision_; }
     bool isReady() const override { return ready_; }
     ViewState captureState() const override {
+        if (pending_ && (!ready_ || !isVisible())) return *pending_;
         ViewState result;
         result.zoom = zoom_;
         result.zoom.factor = view_.scaleFactor;

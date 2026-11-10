@@ -33,16 +33,25 @@ target_compile_options(pdf_adapter PRIVATE -Wall -Wextra -Wpedantic
 target_link_libraries(pdf_adapter PUBLIC Qt6::Widgets
     "-framework AppKit" "-framework PDFKit" "-framework QuartzCore" "-framework CoreImage")
 
-qt_add_executable(mypdfviewer MACOSX_BUNDLE
-    src/main.cpp src/main_window.cpp src/main_window.h
+add_library(reader_shell STATIC
+    src/app/application_controller.cpp src/app/application_controller.h
+    src/documents/document_registry.cpp src/documents/document_registry.h
+    src/ui/tab_controller.cpp src/ui/tab_controller.h
+    src/main_window.cpp src/main_window.h
+    src/platform/macos/application_events.mm
 )
+target_link_libraries(reader_shell PUBLIC pdf_adapter)
+target_compile_options(reader_shell PRIVATE -Wall -Wextra -Wpedantic
+    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+
+qt_add_executable(mypdfviewer MACOSX_BUNDLE src/main.cpp)
 
 target_include_directories(mypdfviewer PRIVATE src)
 target_compile_options(mypdfviewer PRIVATE
     -Wall -Wextra -Wpedantic
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
 )
-target_link_libraries(mypdfviewer PRIVATE pdf_adapter)
+target_link_libraries(mypdfviewer PRIVATE reader_shell)
 set_target_properties(mypdfviewer PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME "My PDF Viewer"
     MACOSX_BUNDLE_GUI_IDENTIFIER "dev.ytret.mypdfviewer"
@@ -54,9 +63,10 @@ install(TARGETS mypdfviewer BUNDLE DESTINATION .)
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    qt_add_executable(adapter_test tests/adapter_test.mm src/main_window.cpp)
+    qt_add_executable(adapter_test tests/adapter_test.mm)
     target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
-    target_link_libraries(adapter_test PRIVATE pdf_adapter Qt6::Test)
-    add_test(NAME adapter_foundation COMMAND adapter_test)
-    set_tests_properties(adapter_foundation PROPERTIES TIMEOUT 60)
+    target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test)
+    add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation)
+    add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle)
+    set_tests_properties(adapter_foundation application_shell PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
