@@ -67,7 +67,8 @@ associated view with its retained state. **Close Tab** is also available directl
 in the recovery panel. An invalid selection retains the prior record/state and
 shows the failure. Recovered documents clamp saved pages through the native
 adapter when necessary. Automatic watching, coordinated replacement/reload,
-generation cancellation, and history pruning remain item 5.
+generation cancellation, and history pruning are covered in the
+[file lifecycle notes](file-lifecycle.md).
 
 Viewport capture now identifies the page near the horizontal center below the
 page gutter. This avoids persisting the preceding rotated page when Fit Page at

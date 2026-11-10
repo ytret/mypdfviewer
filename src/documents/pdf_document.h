@@ -89,3 +89,8 @@ class PdfDocument final {
 using PdfRevision = std::shared_ptr<const PdfDocument>;
 PdfRevision preparePdfDocument(const QString &path, RevisionId revision,
                                QString &error);
+
+// Immutable bytes may be read off-thread; all PDFKit work stays on the GUI
+// thread.
+PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
+                                    QString &error);

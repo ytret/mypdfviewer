@@ -22,6 +22,14 @@ class NavigationHistory {
         return forward_.takeLast();
     }
 
+    void prune(int pageCount) {
+        auto invalid = [pageCount](const ViewState &state) {
+            return state.anchor.page < 0 || state.anchor.page >= pageCount;
+        };
+        back_.removeIf(invalid);
+        forward_.removeIf(invalid);
+    }
+
   private:
     QVector<ViewState> back_, forward_;
 };

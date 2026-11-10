@@ -323,7 +323,8 @@ void ApplicationController::startPersistence(const QString &directory) {
     for (auto [window, tab] : selections) {
         if (tab) {
             window->selectTab(tab);
-            tab->retry();
+            if (!tab->document()->loadAttempted)
+                registry_.load(tab->document());
         }
     }
     for (auto *window : maximized)

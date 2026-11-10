@@ -1,7 +1,7 @@
+#include "documents/file_snapshot.h"
 #include "pdf_view.h"
 
 #include <QApplication>
-#include <QFile>
 #include <QShowEvent>
 #include <QThread>
 #include <QTimer>
@@ -9,7 +9,6 @@
 #include <QWindow>
 #include <algorithm>
 #include <cmath>
-#include <sys/stat.h>
 #include <utility>
 
 #import <AppKit/AppKit.h>
@@ -459,34 +458,16 @@ class MacPdfView final : public PdfView {
 PdfRevision preparePdfDocument(const QString &path, RevisionId revision,
                                QString &error) {
     assertGuiThread();
-    QFile file(path);
+    auto snapshot = readFileSnapshot(path);
+    error = snapshot.error;
+    if (!error.isEmpty()) return {};
+    return preparePdfDocumentBytes(std::move(snapshot.bytes), revision, error);
+}
+
+PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
+                                    QString &error) {
+    assertGuiThread();
     error.clear();
-    if (!file.open(QIODevice::ReadOnly)) {
-        error = file.errorString();
-        return {};
-    }
-    struct stat before{}, after{}, location{};
-    if (::fstat(file.handle(), &before) != 0) {
-        error = "Cannot inspect the PDF.";
-        return {};
-    }
-    QByteArray bytes = file.readAll();
-    if (file.error() != QFileDevice::NoError) {
-        error = file.errorString();
-        return {};
-    }
-    if (::fstat(file.handle(), &after) != 0 ||
-        ::stat(QFile::encodeName(path).constData(), &location) != 0 ||
-        before.st_dev != location.st_dev || before.st_ino != location.st_ino ||
-        before.st_size != after.st_size || after.st_size != location.st_size ||
-        before.st_mtimespec.tv_sec != after.st_mtimespec.tv_sec ||
-        before.st_mtimespec.tv_nsec != after.st_mtimespec.tv_nsec ||
-        before.st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||
-        before.st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec ||
-        bytes.size() != after.st_size) {
-        error = "The PDF changed while being read. Try again.";
-        return {};
-    }
     DocumentDelegate *delegate = [DocumentDelegate new];
     PDFDocument *document = makeDocument(bytes, delegate);
     if (!document) {

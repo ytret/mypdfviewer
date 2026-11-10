@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
+#include <QSaveFile>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QStyleHints>
@@ -28,7 +29,7 @@
 #import <PDFKit/PDFKit.h>
 
 namespace {
-QByteArray fixture(bool withOutline = true) {
+QByteArray fixture(bool withOutline = true, int pages = 4) {
     QList<QByteArray> objects{
         "<< /Type /Catalog /Pages 2 0 R /Outlines 12 0 R /PageLabels << /Nums "
         "[0 << /S /r >> 2 << /S /D /St 20 >>] >> >>",
@@ -55,6 +56,10 @@ QByteArray fixture(bool withOutline = true) {
         "/First 14 0 R /Last 14 0 R /Count 1 >>",
         "<< /Title (Second section) /Parent 13 0 R /Dest [4 0 R /XYZ 0 800 0] "
         ">>"};
+    if (pages == 2) {
+        objects[1] = "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>";
+        objects[12].replace("6 0 R", "4 0 R");
+    }
     if (!withOutline) objects[0].replace(" /Outlines 12 0 R", "");
     objects[3].replace("/Contents 8 0 R", "/Contents 8 0 R /Annots [11 0 R]");
     objects[2].replace("9 0 R 11", "9 0 R 10 0 R 11");
@@ -151,6 +156,271 @@ class AdapterTest : public QObject {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
     void cleanupTestCase() { application_.reset(); }
+    void fileLifecycle() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("watched.pdf");
+        auto write = [](const QString &path, const QByteArray &bytes,
+                        bool atomic) {
+            if (atomic) {
+                QSaveFile file(path);
+                return file.open(QIODevice::WriteOnly) &&
+                       file.write(bytes) == bytes.size() && file.commit();
+            }
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                   file.write(bytes) == bytes.size();
+        };
+        QVERIFY(write(path, fixture(), false));
+        auto &app = *application_;
+        auto *first = app.openFile(path);
+        auto *second = app.duplicateTab(first);
+        auto *otherWindow = app.createWindow();
+        QVERIFY(app.transferTab(second, otherWindow));
+        second = otherWindow->activeTab();
+        QTRY_VERIFY(first->view()->isReady());
+        QTRY_VERIFY(second->view()->isReady());
+        first->restoreState(
+            {{3, {0, .2}}, {ZoomMode::Manual, 1.7}, AppearanceMode::Inverted});
+        second->restoreState(
+            {{1, {0, .1}}, {ZoomMode::FitPage, 1}, AppearanceMode::Normal});
+        auto *tree = first->findChild<QTreeView *>();
+        tree->expandAll();
+        auto *search = first->findChild<QLineEdit *>();
+        search->setText("Second");
+        const auto firstId = first->id(), secondId = second->id();
+        auto document = first->document();
+        const auto documentId = document->id;
+        const auto original = document->revision;
+        QTRY_COMPARE(first->captureState().anchor.page, 3);
+        QVERIFY(first->navigate({{0, {}}, {}}));
+        QVERIFY(first->navigate({{3, {0, .2}}, {}}));
+
+        // A partial external write leaves every loaded view and shared bytes
+        // intact.
+        QVERIFY(write(path, "partial", false));
+        QTRY_VERIFY(!document->error.isEmpty());
+        QCOMPARE(document->revision, original);
+        QCOMPARE(first->view()->revision(), original);
+        QCOMPARE(second->view()->revision(), original);
+        QCOMPARE(original->bytes(), fixture());
+        auto messages = first->findChildren<QLabel *>();
+        QVERIFY(
+            std::any_of(messages.begin(), messages.end(), [](QLabel *label) {
+                return label->text().contains("Keeping the previous version") &&
+                       !label->isHidden();
+            }));
+
+        // Atomic rename-over publication updates all windows and clamps
+        // shortening.
+        const auto shortened = fixture(true, 2);
+        QVERIFY(write(path, shortened, true));
+        QTRY_COMPARE_WITH_TIMEOUT(document->revision->pageCount(), 2, 5000);
+        QTRY_VERIFY(first->view()->isReady());
+        QTRY_VERIFY(second->view()->isReady());
+        QCOMPARE(first->id(), firstId);
+        QCOMPARE(second->id(), secondId);
+        QCOMPARE(document->id, documentId);
+        QCOMPARE(first->view()->revision(), document->revision);
+        QCOMPARE(second->view()->revision(), document->revision);
+        QTRY_COMPARE(first->captureState().anchor.page, 1);
+        QCOMPARE(first->captureState().zoom.mode, ZoomMode::Manual);
+        QCOMPARE(first->captureState().zoom.factor, 1.7);
+        QCOMPARE(first->captureState().appearance, AppearanceMode::Inverted);
+        QCOMPARE(second->captureState().zoom.mode, ZoomMode::FitPage);
+        QCOMPARE(second->captureState().appearance, AppearanceMode::Normal);
+        QCOMPARE(search->text(), QString("Second"));
+        QVERIFY(tree->currentIndex().isValid());
+        first->back();
+        QTRY_COMPARE(first->captureState().anchor.page, 0);
+        QVERIFY(!first->canBack()); // Removed page 4 was pruned, rather than
+                                    // clamped.
+        first->forward();
+        QTRY_COMPARE(first->captureState().anchor.page, 1);
+        QVERIFY(document->error.isEmpty());
+        QFile source(path);
+        QVERIFY2(source.open(QIODevice::ReadOnly),
+                 qPrintable(source.errorString()));
+        QCOMPARE(source.readAll(), shortened); // Viewer never rewrites the PDF.
+        source.close();
+
+        // The watch is re-established: another in-place update is observed.
+        QVERIFY(write(path, fixture(false), false));
+        QTRY_COMPARE(document->revision->pageCount(), 4);
+        QTRY_VERIFY(document->outline->rowCount() == 0);
+        QCOMPARE(search->text(), QString("Second"));
+        QCOMPARE(first->captureState().appearance, AppearanceMode::Inverted);
+
+        // A same-directory rename retains ID, and the new path remains watched.
+        const auto renamed = temp.filePath("renamed.pdf");
+        QVERIFY(QFile::rename(path, renamed));
+        QTRY_COMPARE(document->path, QFileInfo(renamed).canonicalFilePath());
+        QCOMPARE(app.openFile(renamed), second);
+        QCOMPARE(document->id, documentId);
+        QVERIFY(write(renamed, shortened, true));
+        QTRY_COMPARE(document->revision->pageCount(), 2);
+
+        // Unresolved removal retains old views; recreating the path recovers.
+        const auto retained = document->revision;
+        QVERIFY(QFile::remove(renamed));
+        QTRY_VERIFY(!document->error.isEmpty());
+        QCOMPARE(first->view()->revision(), retained);
+        QCOMPARE(second->view()->revision(), retained);
+        QVERIFY(write(renamed, fixture(), true));
+        QTRY_COMPARE(document->revision->pageCount(), 4);
+        QTRY_VERIFY(document->error.isEmpty());
+    }
+    void reloadTransactions() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("first.pdf");
+        const auto replacement = temp.filePath("replacement.pdf");
+        for (const auto &location : {path, replacement}) {
+            QFile file(location);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(location == path ? fixture() : fixture(true, 2));
+        }
+        auto &app = *application_;
+        auto *tab = app.openFile(path);
+        auto *duplicate = app.duplicateTab(tab);
+        auto document = tab->document();
+        const auto original = document->revision;
+        tab->restoreState(
+            {{2, {0, .31}}, {ZoomMode::Manual, 1.4}, AppearanceMode::Inverted});
+        duplicate->restoreState(
+            {{1, {0, .12}}, {ZoomMode::FitWidth, 1}, AppearanceMode::Normal});
+        auto saved = tab->captureState();
+        auto duplicateSaved = duplicate->captureState();
+        const auto connection =
+            connect(&app.registry(), &DocumentRegistry::revisionStaging, this,
+                    [](DocumentRecord *, PdfRevision, bool &accepted) {
+                        accepted = false;
+                    });
+        QVERIFY(!app.registry().relocate(document, replacement));
+        QCOMPARE(document->path, QFileInfo(path).canonicalFilePath());
+        QCOMPARE(document->revision, original);
+        QCOMPARE(tab->view()->revision(), original);
+        QCOMPARE(duplicate->view()->revision(), original);
+        QCOMPARE(tab->captureState().anchor.page, saved.anchor.page);
+        QCOMPARE(tab->captureState().anchor.position, saved.anchor.position);
+        QCOMPARE(tab->captureState().appearance, saved.appearance);
+        QCOMPARE(duplicate->captureState().anchor.page,
+                 duplicateSaved.anchor.page);
+        disconnect(connection);
+        // Explicit Retry cancels the backoff and keeps shared views
+        // coordinated.
+        tab->retry();
+        QTRY_VERIFY(document->error.isEmpty());
+        QTRY_VERIFY(!document->preparing);
+
+        // Queue an old read, then synchronously Locate a newer revision before
+        // delivering its completion. The obsolete result must never be staged.
+        int staged = 0;
+        auto count = connect(
+            &app.registry(), &DocumentRegistry::revisionStaging, this,
+            [&staged](DocumentRecord *, PdfRevision, bool &) { ++staged; });
+        app.registry().reload(document);
+        QTest::qSleep(
+            50); // Worker can finish, GUI callbacks intentionally withheld.
+        QVERIFY(app.registry().relocate(document, replacement));
+        const auto located = document->revision;
+        QCOMPARE(located->pageCount(), 2);
+        QTest::qWait(100);
+        QCOMPARE(staged, 1);
+        QCOMPARE(document->revision, located);
+        QCOMPARE(document->path, QFileInfo(replacement).canonicalFilePath());
+        disconnect(count);
+
+        // Closing a record during preparation cannot resurrect it or emit
+        // changes.
+        DocumentRegistry registry;
+        auto closing = registry.resolve(path);
+        QSignalSpy changes(&registry, &DocumentRegistry::documentChanged);
+        std::weak_ptr<DocumentRecord> weak = closing;
+        registry.reload(closing);
+        closing.reset();
+        QVERIFY(weak.expired());
+        QTest::qWait(100);
+        QCOMPARE(changes.size(), 0);
+
+        // Exhausted retries stop; a later directory event still recovers a
+        // missing tab.
+        const auto missing = temp.filePath("missing.pdf");
+        auto absent = registry.resolve(missing);
+        QTRY_VERIFY_WITH_TIMEOUT(!absent->reloadTimer.isActive() &&
+                                     !absent->preparing && absent->retries == 4,
+                                 12000);
+        QVERIFY(!absent->revision);
+        QFile file(missing);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture());
+        file.close();
+        QTRY_VERIFY(absent->revision);
+        QVERIFY(absent->error.isEmpty());
+    }
+    void largeDocumentLifecycle() {
+        const auto sourcePath = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (sourcePath.isEmpty())
+            QSKIP("Set MYPDFVIEWER_TEST_PDF to a large PDF for this opt-in "
+                  "check.");
+        QFile source(sourcePath);
+        QVERIFY2(source.open(QIODevice::ReadOnly),
+                 qPrintable(source.errorString()));
+        const auto bytes = source.readAll();
+        const auto sourceHash =
+            QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+        source.close();
+        QTemporaryDir temp;
+        const auto path = temp.filePath("manual.pdf");
+        QFile copy(path);
+        QVERIFY(copy.open(QIODevice::WriteOnly));
+        QCOMPARE(copy.write(bytes), bytes.size());
+        copy.close();
+        auto &app = *application_;
+        auto *first = app.openFile(path);
+        QVERIFY(first->isLoaded());
+        auto document = first->document();
+        QVERIFY(document->revision->pageCount() > 100);
+        const int pageCount = document->revision->pageCount();
+        first->restoreState(
+            {{68, {0, .2}}, {ZoomMode::Manual, 1.5}, AppearanceMode::Inverted});
+        auto *second = app.duplicateTab(first);
+        auto *window = app.createWindow();
+        QVERIFY(app.transferTab(second, window));
+        second = window->activeTab();
+        second->restoreState(
+            {{99, {}}, {ZoomMode::FitWidth, 1}, AppearanceMode::Normal});
+        QTRY_VERIFY(first->view()->isReady());
+        QTRY_VERIFY(second->view()->isReady());
+        const auto retained = document->revision;
+        QVERIFY(copy.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        copy.write("partial update");
+        copy.close();
+        QTRY_VERIFY(!document->error.isEmpty());
+        QCOMPARE(first->view()->revision(), retained);
+        QCOMPARE(second->view()->revision(), retained);
+        QSaveFile replacement(path);
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QCOMPARE(replacement.write(bytes), bytes.size());
+        QVERIFY(replacement.commit());
+        QTRY_VERIFY_WITH_TIMEOUT(document->revision != retained, 10000);
+        QCOMPARE(document->revision->pageCount(), pageCount);
+        QTRY_VERIFY(first->view()->isReady());
+        QTRY_VERIFY(second->view()->isReady());
+        QTRY_COMPARE(first->captureState().anchor.page, 68);
+        QTRY_COMPARE(second->captureState().anchor.page, 99);
+        QCOMPARE(first->captureState().zoom.factor, 1.5);
+        QCOMPARE(first->captureState().appearance, AppearanceMode::Inverted);
+        QCOMPARE(second->captureState().zoom.mode, ZoomMode::FitWidth);
+        QCOMPARE(second->captureState().appearance, AppearanceMode::Normal);
+        QVERIFY(copy.open(QIODevice::ReadOnly));
+        QCOMPARE(QCryptographicHash::hash(copy.readAll(),
+                                          QCryptographicHash::Sha256),
+                 sourceHash);
+        QVERIFY2(source.open(QIODevice::ReadOnly),
+                 qPrintable(source.errorString()));
+        QCOMPARE(QCryptographicHash::hash(source.readAll(),
+                                          QCryptographicHash::Sha256),
+                 sourceHash);
+    }
     void keyboard() {
         QTemporaryDir temp;
         const QString path = temp.filePath("keys.pdf");
@@ -557,7 +827,7 @@ class AdapterTest : public QObject {
         file.write(fixture());
         file.close();
         failed->retry();
-        QVERIFY(failed->isLoaded());
+        QTRY_VERIFY(failed->isLoaded());
         QTRY_VERIFY(failed->view()->isReady());
         auto revision = failed->view()->revision();
         QVERIFY(QFile::remove(path));
@@ -804,6 +1074,7 @@ class AdapterTest : public QObject {
         // duplicate.
         QCOMPARE(application_->openFile(path), tabs[2]);
         window->selectTab(tabs[1]);
+        QTRY_VERIFY(tabs[1]->isLoaded());
         QTRY_VERIFY(tabs[1]->view()->isReady());
         QTRY_COMPARE(tabs[1]->captureState().anchor.page, 1);
         window->selectTab(tabs[3]);
@@ -815,6 +1086,7 @@ class AdapterTest : public QObject {
         recover.write(fixture());
         recover.close();
         tabs[3]->retry();
+        QTRY_VERIFY(tabs[3]->isLoaded());
         QTRY_VERIFY(tabs[3]->view()->isReady());
         QTRY_COMPARE(tabs[3]->captureState().anchor.page, 1);
         // A checkpoint must retain a requested jump even before PDFKit applies

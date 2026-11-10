@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -23,6 +24,20 @@ TabController::TabController(DocumentHandle document,
     : id_(id), document_(std::move(document)), registry_(registry) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
+    reloadStatus_ = new QWidget(this);
+    auto *statusLayout = new QHBoxLayout(reloadStatus_);
+    reloadMessage_ = new QLabel(reloadStatus_);
+    reloadMessage_->setTextFormat(Qt::PlainText);
+    reloadMessage_->setWordWrap(true);
+    statusLayout->addWidget(reloadMessage_, 1);
+    auto *reloadRetry = new QPushButton("Retry", reloadStatus_);
+    auto *reloadLocate = new QPushButton("Locate…", reloadStatus_);
+    statusLayout->addWidget(reloadRetry);
+    statusLayout->addWidget(reloadLocate);
+    connect(reloadRetry, &QPushButton::clicked, this, &TabController::retry);
+    connect(reloadLocate, &QPushButton::clicked, this, &TabController::locate);
+    outer->addWidget(reloadStatus_);
+    reloadStatus_->hide();
     splitter_ = new QSplitter(this);
     outer->addWidget(splitter_);
     sidebar_ = new QWidget(splitter_);
@@ -83,6 +98,35 @@ TabController::TabController(DocumentHandle document,
             [this](DocumentRecord *record) {
                 if (record == document_.get()) bindDocument();
             });
+    connect(
+        &registry_, &DocumentRegistry::revisionStaging, this,
+        [this](DocumentRecord *record, PdfRevision candidate, bool &accepted) {
+            if (record != document_.get() || !isLoaded()) return;
+            stagedReading_ = captureReading();
+            if (!view_->attachRevision(candidate, attachError_))
+                accepted = false;
+        });
+    connect(
+        &registry_, &DocumentRegistry::revisionFinished, this,
+        [this](DocumentRecord *record, bool committed) {
+            if (record != document_.get() || !stagedReading_) return;
+            auto reading = *stagedReading_;
+            stagedReading_.reset();
+            if (!committed) {
+                QString rollbackError;
+                if (view_->revision() != document_->revision)
+                    view_->attachRevision(document_->revision, rollbackError);
+            } else {
+                history_.prune(document_->revision->pageCount());
+                filter_->setSourceModel(document_->outline.get());
+                expansion_.clear();
+                filterOutline(search_->text());
+            }
+            attachError_.clear();
+            reading.view.anchor.page =
+                std::clamp(reading.view.anchor.page, 0, view_->pageCount() - 1);
+            restoreReading(reading);
+        });
     connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
             [this] { applyAppearance(); });
     connect(splitter_, &QSplitter::splitterMoved, this, [this] {
@@ -123,6 +167,11 @@ void TabController::bindDocument() {
             }
         }
     }
+    reloadStatus_->setVisible(isLoaded() && !document_->error.isEmpty());
+    if (isLoaded() && !document_->error.isEmpty())
+        reloadMessage_->setText(
+            "Could not update this PDF. Keeping the previous version.\n" +
+            document_->error);
     if (isLoaded()) {
         layout_->setCurrentWidget(view_);
     } else {
@@ -154,10 +203,12 @@ void TabController::restoreState(const ViewState &state) {
     emit changed();
 }
 void TabController::retry() {
-    if (!document_->revision)
-        registry_.load(document_);
-    else
+    if (!attachError_.isEmpty() && document_->error.isEmpty())
         bindDocument();
+    else {
+        document_->retries = 0;
+        registry_.reload(document_);
+    }
 }
 void TabController::focusDocument() {
     if (isLoaded()) view_->focusDocument();

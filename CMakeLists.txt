@@ -24,6 +24,7 @@ set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 add_library(pdf_adapter STATIC
     src/pdf_view.h
+    src/documents/file_snapshot.cpp src/documents/file_snapshot.h
     src/documents/pdf_document.h
     src/platform/macos/pdf_view.mm
 )
@@ -78,5 +79,6 @@ if(BUILD_TESTING)
     add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle)
     add_test(NAME reading_navigation COMMAND adapter_test readingNavigation)
     add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery)
-    set_tests_properties(adapter_foundation application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions)
+    set_tests_properties(file_lifecycle adapter_foundation application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()

@@ -78,6 +78,9 @@ class TabController final : public QWidget {
     QStackedLayout *layout_;
     QWidget *failure_;
     QLabel *error_;
+    QWidget *reloadStatus_;
+    QLabel *reloadMessage_;
+    std::optional<ReadingState> stagedReading_;
     ViewState state_;
     QString attachError_;
     QJsonObject savedSidebar_;

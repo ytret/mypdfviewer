@@ -65,6 +65,23 @@ class NavigationTest : public QObject {
         QCOMPARE(emptyModel.rowCount(), 0);
         QVERIFY(!emptyModel.section({0, {}}).isValid());
     }
+    void shortenedHistory() {
+        NavigationHistory history;
+        ViewState valid{
+            {1, {0, .37}}, {ZoomMode::Manual, 1.4}, AppearanceMode::Normal};
+        ViewState removed{{3, {0, .5}}, {}, AppearanceMode::Normal};
+        history.record(valid);
+        history.record(removed);
+        history.back(valid); // Invalid entry now occupies Forward's departure.
+        history.forward(removed);
+        history.prune(2);
+        QVERIFY(!history.canForward());
+        auto back = history.back(valid);
+        QVERIFY(back);
+        QCOMPARE(back->anchor.page, 1);
+        QCOMPARE(back->anchor.position.y(), .37);
+        QVERIFY(!history.canBack());
+    }
     void history() {
         NavigationHistory history;
         ViewState first{

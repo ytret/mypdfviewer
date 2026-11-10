@@ -3,13 +3,14 @@
 A macOS 15+ read-only PDF viewer under development.
 The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
 actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
-application shell, reading/navigation, and appearance/persistence from
-`SPEC-v1.md` §10.1–4 are implemented.
+application shell, reading/navigation, appearance/persistence, and file lifecycle
+from `SPEC-v1.md` §10.1–5 are implemented.
 See the [adapter notes](docs/adapter-foundation.md),
-[application-shell notes](docs/application-shell.md), and
+[application-shell notes](docs/application-shell.md),
 [reading/navigation notes](docs/reading-navigation.md), and
-[appearance/persistence notes](docs/appearance-persistence.md) for architecture and verification.
-The Linux adapter and automatic reload remain for later implementation steps.
+[appearance/persistence notes](docs/appearance-persistence.md), and
+[file lifecycle notes](docs/file-lifecycle.md) for architecture and verification.
+The Linux adapter remains deferred; release acceptance is the next implementation step.
 
 ## Development with Nix
 
@@ -69,6 +70,9 @@ environment's Qt installation, not standalone distributable bundles.
 - Windows, tabs, reading position, zoom, sidebar, and appearance restore at launch.
   Reopening a closed document resumes its most recently active view.
 - Missing-file tabs retain their saved state and offer **Locate…**, **Retry**, and **Close Tab**.
+- External PDF updates reload all associated tabs, preserving reading state.
+  Invalid or incomplete updates keep the previous version visible with **Retry** and **Locate…**.
+  Shortened documents clamp the position and remove history entries for missing pages.
 
 Normal mode uses PDFKit's default text rendering with no PDF bitmap intermediate.
 Inversion applies a Core Image filter to the native view's displayed contents;
