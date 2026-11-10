@@ -57,10 +57,15 @@ TabController::TabController(DocumentHandle document,
     tree_->setAccessibleName("Table of contents");
     filter_ = new OutlineFilter(this);
     tree_->setModel(filter_);
-    sidebarLayout->addWidget(tree_);
+    auto *outlineArea = new QWidget(sidebar_);
+    auto *outlineLayout = new QStackedLayout(outlineArea);
+    outlineLayout->setContentsMargins(0, 0, 0, 0);
+    outlineLayout->addWidget(tree_);
+    sidebarLayout->addWidget(outlineArea, 1);
     outlineEmpty_ = new QLabel(sidebar_);
     outlineEmpty_->setWordWrap(true);
-    sidebarLayout->addWidget(outlineEmpty_);
+    outlineEmpty_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    outlineLayout->addWidget(outlineEmpty_);
     search_->installEventFilter(this);
     tree_->installEventFilter(this);
     connect(search_, &QLineEdit::textChanged, this,
@@ -313,8 +318,11 @@ void TabController::filterOutline(const QString &text) {
         document_->outline && document_->outline->rowCount() > 0;
     outlineEmpty_->setText(hasOutline ? "No matching contents"
                                       : "This PDF has no table of contents");
-    outlineEmpty_->setVisible(!filter_->rowCount());
-    tree_->setVisible(filter_->rowCount() > 0);
+    auto *outlineLayout =
+        qobject_cast<QStackedLayout *>(tree_->parentWidget()->layout());
+    outlineLayout->setCurrentWidget(filter_->rowCount() > 0
+                                        ? static_cast<QWidget *>(tree_)
+                                        : outlineEmpty_);
     emit changed();
 }
 void TabController::updateOutline() {
@@ -328,6 +336,14 @@ void TabController::updateOutline() {
 bool TabController::eventFilter(QObject *watched, QEvent *event) {
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
+        // Qt maps the physical macOS Control key to MetaModifier.
+        if (watched == search_ && key->key() == Qt::Key_K &&
+            key->modifiers() == Qt::MetaModifier) {
+            const int cursor = search_->cursorPosition();
+            search_->setSelection(cursor, search_->text().size() - cursor);
+            search_->del();
+            return true;
+        }
         if (key->key() == Qt::Key_Escape) {
             search_->clear();
             return true;

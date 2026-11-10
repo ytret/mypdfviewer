@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QShowEvent>
+#include <QStyleHints>
 #include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -184,6 +185,9 @@ class MacPdfView final : public PdfView {
         view_.minScaleFactor = 0.1;
         view_.maxScaleFactor = 10.0;
         view_.autoScales = NO;
+        connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
+                [this] { updateChrome(); });
+        updateChrome();
         view_.linkIntent =
             ^(PDFDestination *destination, NSEventModifierFlags flags) {
               if (auto target = convertDestination(view_.document, destination))
@@ -303,18 +307,10 @@ class MacPdfView final : public PdfView {
         if (pending_) pending_->appearance = mode;
     }
     void setInverted(bool inverted) override {
-        if (inverted == inverted_) return;
         inverted_ = inverted;
-        if (inverted) {
-            wasLayerBacked_ = view_.wantsLayer;
-            view_.wantsLayer = YES;
-            view_.contentFilters =
-                @[ [CIFilter filterWithName:@"CIColorInvert"] ];
-        } else {
-            view_.contentFilters = @[];
-            view_.wantsLayer = wasLayerBacked_;
-        }
+        updateDocumentFilter();
     }
+
     void copySelection() override { [view_ copy:nil]; }
     void focusDocument() override {
         container_->setFocus(Qt::OtherFocusReason);
@@ -335,6 +331,34 @@ class MacPdfView final : public PdfView {
     }
 
   private:
+    void updateChrome() {
+        // Native chrome follows the UI, independently of the PDF override.
+        const bool dark =
+            qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+        view_.appearance =
+            [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua
+                                               : NSAppearanceNameAqua];
+        [view_.appearance performAsCurrentDrawingAppearance:^{
+          view_.backgroundColor = NSColor.windowBackgroundColor;
+          NSScrollView *scroll = [view_.documentView enclosingScrollView];
+          scroll.backgroundColor = NSColor.windowBackgroundColor;
+          scroll.contentView.backgroundColor = NSColor.windowBackgroundColor;
+        }];
+    }
+    void updateDocumentFilter() {
+        NSView *document = view_.documentView;
+        if (filteredDocument_ != document) {
+            filteredDocument_.contentFilters = @[];
+            filteredDocument_.wantsLayer = wasLayerBacked_;
+            filteredDocument_ = document;
+            wasLayerBacked_ = document.wantsLayer;
+        }
+        // Leave the PDFView's gutters and NSScrollView/scrollers unfiltered.
+        if (inverted_) document.wantsLayer = YES;
+        document.contentFilters =
+            inverted_ ? @[ [CIFilter filterWithName:@"CIColorInvert"] ] : @[];
+        if (!inverted_) document.wantsLayer = wasLayerBacked_;
+    }
     NSRect pageRect(PDFPage *page) const {
         NSRect rect =
             [view_ convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
@@ -347,6 +371,13 @@ class MacPdfView final : public PdfView {
                         object:object
                          queue:nil
                     usingBlock:^(NSNotification *) {
+                      // A native zoom also changes the clip size as scrollers
+                      // appear. Record the gesture before that later geometry
+                      // update can reapply the previous fit mode.
+                      if ([name isEqualToString:
+                                    PDFViewScaleChangedNotification] &&
+                          !applying_ && !pending_ && revision_)
+                          zoom_ = {ZoomMode::Manual, view_.scaleFactor};
                       scheduleUpdate(geometry);
                     }];
         [observers_ addObject:token];
@@ -378,17 +409,26 @@ class MacPdfView final : public PdfView {
             scheduled_ = false;
             if (!revision_) return;
             observeClip();
+            updateChrome();
+            updateDocumentFilter();
             NSClipView *clip = clipView(view_);
             if (!isVisible() || !view_.window || !clip ||
                 clip.bounds.size.width < 2 || clip.bounds.size.height < 2)
                 return;
             const bool first = !ready_;
             ready_ = true;
-            const bool geometry = std::exchange(geometryDirty_, false);
+            // PDFKit can resize its clip view after the outer frame callback.
+            // Treat that final viewport change as geometry, not a zoom gesture.
+            const NSSize viewport = clip.bounds.size;
+            const bool viewportChanged = !NSEqualSizes(viewport, viewportSize_);
+            viewportSize_ = viewport;
+            const bool geometry =
+                std::exchange(geometryDirty_, false) || viewportChanged;
             if (pending_ || geometry) {
                 ViewState state = pending_.value_or(captureState());
                 pending_.reset();
                 apply(state);
+                viewportSize_ = clip.bounds.size;
             } else if (!applying_ &&
                        std::abs(view_.scaleFactor - zoom_.factor) > 0.00001) {
                 zoom_ = {ZoomMode::Manual, view_.scaleFactor};
@@ -419,8 +459,27 @@ class MacPdfView final : public PdfView {
         }
         if (!std::isfinite(factor) || factor <= 0) factor = 1;
         view_.scaleFactor = std::clamp(factor, 0.1, 10.0);
-        zoom_.factor = view_.scaleFactor;
         [view_ layoutDocumentView];
+        // PDFKit's proposed fit factor can use the pre-resize viewport,
+        // before a vertical scroller takes space. Fit the laid-out document
+        // against the final clip width, including page-break margins.
+        if (zoom_.mode != ZoomMode::Manual) {
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                const double available = clip.bounds.size.width;
+                const double documentWidth =
+                    view_.documentView.frame.size.width;
+                if (documentWidth <= available + .5) break;
+                const auto margins = view_.pageBreakMargins;
+                const double gutter =
+                    view_.displaysPageBreaks ? margins.left + margins.right : 0;
+                const double corrected = view_.scaleFactor *
+                                         std::max(1.0, available - gutter - 1) /
+                                         std::max(1.0, documentWidth - gutter);
+                view_.scaleFactor = std::clamp(corrected, 0.1, 10.0);
+                [view_ layoutDocumentView];
+            }
+        }
+        zoom_.factor = view_.scaleFactor;
         NSRect rect = pageRect(page);
         NSView *doc = view_.documentView;
         NSPoint point = NSMakePoint(
@@ -443,6 +502,8 @@ class MacPdfView final : public PdfView {
     DocumentDelegate *__strong delegate_;
     NSMutableArray *__strong observers_;
     NSClipView *__weak observedClip_;
+    NSView *__weak filteredDocument_;
+    NSSize viewportSize_ = NSZeroSize;
     id __strong clipObserver_;
     QWidget *container_ = nullptr;
     PdfRevision revision_;

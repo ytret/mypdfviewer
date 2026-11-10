@@ -8,8 +8,11 @@ FollowSystem. Duplicates inherit the mode and transfers retain it.
 Qt's platform-backed `QStyleHints::colorSchemeChanged` observation updates every
 existing PDF view. FollowSystem uses inversion only in dark appearance; overrides
 ignore theme changes. Application controls keep the system style. Core Image
-inversion still applies only to PDFKit's displayed content, including images;
-removing it preserves the native document, zoom, and viewport position. No PDF
+inversion is attached to PDFKit's document view, including images. The outer
+PDF view and its scrollbars keep the Qt UI's light/dark appearance independently
+of the page-color override, so inversion does not turn dark borders white.
+The filter is reapplied when PDFKit replaces its document view. Removing it
+preserves the native document, zoom, and viewport position. No PDF
 serialization or writing is involved.
 
 ## Storage and resume ownership

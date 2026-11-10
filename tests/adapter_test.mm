@@ -539,9 +539,27 @@ class AdapterTest : public QObject {
         QVERIFY(!tab->canForward());
         QTest::keyClick(tree, Qt::Key_Escape);
         QVERIFY(search->text().isEmpty());
+        const auto searchTop = search->geometry().top();
+        const auto searchHeight = search->height();
+        tab->focusOutlineSearch();
+        QTRY_VERIFY(search->hasFocus());
+        search->setText("section unwanted suffix");
+        search->setCursorPosition(7);
+        sendKey(native(view), @"k", @"k", 40, NSEventModifierFlagControl);
+        QTRY_COMPARE(search->text(), QString("section"));
+        QTest::keyClick(search, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(search->text(), QString("section unwanted suffix"));
         search->setText("no matching entry");
         QCOMPARE(tree->model()->rowCount(), 0);
-        QVERIFY(tab->findChildren<QLabel *>().size() > 0);
+        QCoreApplication::processEvents();
+        QCOMPARE(search->geometry().top(), searchTop);
+        QCOMPARE(search->height(), searchHeight);
+        QLabel *emptyMessage = nullptr;
+        for (auto *label : tab->findChildren<QLabel *>())
+            if (label->text() == "No matching contents") emptyMessage = label;
+        QVERIFY(emptyMessage && emptyMessage->isVisible());
+        QVERIFY(emptyMessage->geometry().top() <= 1);
+        QVERIFY(!tree->isVisible());
         search->clear();
         search->setText("section");
         tab->focusOutlineSearch();
@@ -904,13 +922,22 @@ class AdapterTest : public QObject {
         hints->setColorScheme(Qt::ColorScheme::Light);
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Light);
         tab->setAppearance(AppearanceMode::FollowSystem);
-        QTRY_COMPARE(native(tab->view()).contentFilters.count, NSUInteger(0));
+        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
+                     NSUInteger(0));
         tab->navigate({{1, {0, .3}}, ZoomState{ZoomMode::Manual, 1.4}});
         QTRY_COMPARE(tab->captureState().anchor.page, 1);
         const auto before = tab->captureState();
         hints->setColorScheme(Qt::ColorScheme::Dark);
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Dark);
-        QTRY_COMPARE(native(tab->view()).contentFilters.count, NSUInteger(1));
+        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
+                     NSUInteger(1));
+        QCOMPARE(native(tab->view()).contentFilters.count, NSUInteger(0));
+        auto *scroll = [native(tab->view()).documentView enclosingScrollView];
+        auto appearance =
+            [scroll.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+                NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+            ]];
+        QVERIFY([appearance isEqualToString:NSAppearanceNameDarkAqua]);
         QCOMPARE(tab->captureState().appearance, AppearanceMode::FollowSystem);
         QCOMPARE(tab->captureState().anchor.page, before.anchor.page);
         QVERIFY(
@@ -921,13 +948,15 @@ class AdapterTest : public QObject {
         auto *duplicate = application_->duplicateTab(tab);
         QTRY_VERIFY(duplicate->view()->isReady());
         duplicate->setAppearance(AppearanceMode::Normal);
-        QTRY_COMPARE(native(duplicate->view()).contentFilters.count,
-                     NSUInteger(0));
+        QTRY_COMPARE(
+            native(duplicate->view()).documentView.contentFilters.count,
+            NSUInteger(0));
         hints->setColorScheme(Qt::ColorScheme::Light);
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Light);
         duplicate->setAppearance(AppearanceMode::Inverted);
-        QTRY_COMPARE(native(duplicate->view()).contentFilters.count,
-                     NSUInteger(1));
+        QTRY_COMPARE(
+            native(duplicate->view()).documentView.contentFilters.count,
+            NSUInteger(1));
         duplicate->navigate({{3, {0, .2}}, ZoomState{ZoomMode::FitPage, 1}});
         QTRY_COMPARE(duplicate->captureState().anchor.page, 3);
         duplicate->focusOutlineSearch();
@@ -1206,6 +1235,16 @@ class AdapterTest : public QObject {
         const double oldScale = a->scaleFactor();
         first.resize(920, 500);
         QTRY_VERIFY(a->scaleFactor() > oldScale + 0.1);
+        // Stop at many intermediate widths, in both directions. A settled fit
+        // must not leave the document wider than its final native viewport.
+        for (int width : {919, 817, 816, 703, 702, 581, 582, 704, 818, 920}) {
+            first.resize(width, 500);
+            QTest::qWait(30);
+            auto *scroll = [na.documentView enclosingScrollView];
+            QTRY_VERIFY(na.documentView.frame.size.width <=
+                        scroll.contentView.bounds.size.width + 1);
+            QCOMPARE(a->captureState().zoom.mode, ZoomMode::FitWidth);
+        }
         const auto beforeFit = changes.count();
         a->setZoom({ZoomMode::FitPage, 1});
         QTRY_COMPARE(a->captureState().zoom.mode, ZoomMode::FitPage);
