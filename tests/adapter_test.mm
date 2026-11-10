@@ -7,6 +7,7 @@
 #include <QAction>
 #include <QCryptographicHash>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
@@ -97,6 +98,13 @@ PDFView *native(PdfView *view) {
         (__bridge NSView *)(reinterpret_cast<void *>(view->window()->winId()));
     return findPdf(host);
 }
+void activateNativeWindow(QWidget *window) {
+    QCoreApplication::processEvents();
+    auto *host = (__bridge NSView *)(reinterpret_cast<void *>(window->winId()));
+    [NSApp activateIgnoringOtherApps:YES];
+    [host.window makeKeyAndOrderFront:nil];
+    window->activateWindow();
+}
 void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
              unsigned short code, NSEventModifierFlags flags) {
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
@@ -109,9 +117,10 @@ void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
                    charactersIgnoringModifiers:unmodified
                                      isARepeat:NO
                                        keyCode:code];
-    if (view)
+    if (view) {
+        [view.window makeKeyAndOrderFront:nil];
         [NSApp sendEvent:event];
-    else
+    } else
         [NSApp.mainMenu performKeyEquivalent:event];
 }
 void clickLink(PDFView *view, NSEventModifierFlags modifiers,
@@ -149,6 +158,10 @@ class AdapterTest : public QObject {
   private slots:
     void initTestCase() {
         application_ = std::make_unique<ApplicationController>();
+        // A test executable is not launched by Finder as a foreground .app.
+        // Establish that policy before tests that send native keyboard events.
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp activate];
     }
     void cleanup() {
         for (auto *window : application_->windows())
@@ -356,6 +369,120 @@ class AdapterTest : public QObject {
         QTRY_VERIFY(absent->revision);
         QVERIFY(absent->error.isEmpty());
     }
+    void largeDocumentAcceptance() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty())
+            QSKIP("Set MYPDFVIEWER_TEST_PDF to the supplied ARM manual.");
+        QFile source(path);
+        QVERIFY2(source.open(QIODevice::ReadOnly),
+                 qPrintable(source.errorString()));
+        const auto hash = QCryptographicHash::hash(source.readAll(),
+                                                   QCryptographicHash::Sha256);
+        source.close();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        auto &app = *application_;
+        auto *tab = app.openFile(path);
+        QVERIFY(tab->isLoaded());
+        QTRY_VERIFY(tab->view()->isReady());
+        const auto revision = tab->document()->revision;
+        QVERIFY(revision->pageCount() > 100);
+        QVERIFY(!revision->outline().isEmpty());
+        qInfo() << "Large manual pages:" << revision->pageCount()
+                << "open/ready ms:" << elapsed.elapsed();
+        auto *window = app.windows().first();
+        QCOMPARE(app.openFile(path, window), tab);
+        QString error;
+        QVERIFY(tab->enterPage("#69", error));
+        QTRY_COMPARE(tab->captureState().anchor.page, 68);
+        auto *duplicate = app.duplicateTab(tab);
+        auto *other = app.createWindow();
+        QVERIFY(app.transferTab(duplicate, other));
+        duplicate = other->activeTab();
+        QTRY_VERIFY(duplicate->view()->isReady());
+        QVERIFY(duplicate->enterPage("#100", error));
+        QTRY_COMPARE(duplicate->captureState().anchor.page, 99);
+        QCOMPARE(tab->captureState().anchor.page, 68);
+        bool checkedLabel = false;
+        for (int page = 0; page < revision->pageCount(); ++page) {
+            const auto label = revision->pageLabels()[page];
+            if (label == QString::number(page + 1) ||
+                revision->resolvePage(label, error) != page)
+                continue;
+            QVERIFY(tab->enterPage(label, error));
+            QTRY_COMPARE(tab->captureState().anchor.page, page);
+            checkedLabel = true;
+            break;
+        }
+        QVERIFY2(checkedLabel,
+                 "The representative manual should contain custom page labels");
+        auto *tree = tab->findChild<QTreeView *>();
+        auto *search = tab->findChild<QLineEdit *>();
+        auto *filter = static_cast<OutlineFilter *>(tree->model());
+        auto *model = tab->document()->outline.get();
+        QModelIndex selected;
+        auto findNested = [&](auto &&self, const QModelIndex &parent) -> void {
+            for (int row = 0;
+                 row < model->rowCount(parent) && !selected.isValid(); ++row) {
+                auto index = model->index(row, 0, parent);
+                auto *node = model->node(index);
+                if (parent.isValid() && node->destination &&
+                    node->destination->anchor.page > 0)
+                    selected = index;
+                else
+                    self(self, index);
+            }
+        };
+        findNested(findNested, {});
+        QVERIFY(selected.isValid());
+        const auto *node = model->node(selected);
+        const auto before = tab->captureState().anchor.page;
+        elapsed.restart();
+        search->setText(node->title);
+        const auto target = filter->mapFromSource(selected);
+        QVERIFY(target.isValid());
+        QVERIFY(target.parent().isValid());
+        QCOMPARE(tab->captureState().anchor.page, before);
+        qInfo() << "Large TOC filter ms:" << elapsed.elapsed();
+        tree->setCurrentIndex(target);
+        QTest::keyClick(tree, Qt::Key_Up);
+        QTest::keyClick(tree, Qt::Key_Down);
+        QCOMPARE(tree->currentIndex(), target);
+        QTest::keyClick(tree, Qt::Key_Return);
+        QTRY_COMPARE(tab->captureState().anchor.page,
+                     node->destination->anchor.page);
+        tab->back();
+        QTRY_COMPARE(tab->captureState().anchor.page, before);
+        tab->forward();
+        QTRY_COMPARE(tab->captureState().anchor.page,
+                     node->destination->anchor.page);
+        QTest::keyClick(search, Qt::Key_Escape);
+        QVERIFY(search->text().isEmpty());
+        tab->view()->fitWidth();
+        for (int width : {1080, 973, 972, 811, 812, 1080}) {
+            window->resize(width, 760);
+            QTest::qWait(40);
+            auto *nativeView = native(tab->view());
+            auto *scroll = [nativeView.documentView enclosingScrollView];
+            QTRY_VERIFY(nativeView.documentView.frame.size.width <=
+                        scroll.contentView.bounds.size.width + 1);
+            QCOMPARE(tab->captureState().zoom.mode, ZoomMode::FitWidth);
+        }
+        tab->view()->setZoom({ZoomMode::FitPage, 1});
+        QTRY_COMPARE(tab->captureState().zoom.mode, ZoomMode::FitPage);
+        tab->view()->setZoom({ZoomMode::Manual, 1.25});
+        QTRY_VERIFY(std::abs(tab->view()->scaleFactor() - 1.25) < .01);
+        tab->setAppearance(AppearanceMode::Inverted);
+        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
+                     NSUInteger(1));
+        tab->setAppearance(AppearanceMode::Normal);
+        QTRY_COMPARE(native(tab->view()).documentView.contentFilters.count,
+                     NSUInteger(0));
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QCOMPARE(QCryptographicHash::hash(source.readAll(),
+                                          QCryptographicHash::Sha256),
+                 hash);
+    }
     void largeDocumentLifecycle() {
         const auto sourcePath = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
         if (sourcePath.isEmpty())
@@ -437,6 +564,7 @@ class AdapterTest : public QObject {
         auto *view = window.findChild<PdfView *>();
         QVERIFY(view);
         QTRY_VERIFY(view->isReady());
+        activateNativeWindow(&window);
         QTRY_VERIFY(window.isActiveWindow());
         PDFView *pdf = native(view);
         QVERIFY(pdf);
@@ -487,6 +615,7 @@ class AdapterTest : public QObject {
         auto *tab = app.openFile(path, window);
         auto *view = tab->view();
         QTRY_VERIFY(view->isReady());
+        activateNativeWindow(window);
         QTRY_VERIFY(window->isActiveWindow());
         auto *search = tab->findChild<QLineEdit *>();
         auto *tree = tab->findChild<QTreeView *>();
@@ -667,6 +796,7 @@ class AdapterTest : public QObject {
         QVERIFY(!secondPath.isEmpty());
         auto &app = *application_;
         auto *window = app.createWindow();
+        activateNativeWindow(window);
         QTRY_VERIFY(window->isActiveWindow());
         auto *source = app.openFile(firstPath, window);
         QVERIFY(source->isLoaded());
@@ -713,6 +843,7 @@ class AdapterTest : public QObject {
         window->selectTab(source);
         QTRY_COMPARE(page->text(), QString("ii"));
         QTRY_COMPARE(zoom->value(), 200.0);
+        activateNativeWindow(window);
         QTRY_VERIFY(window->isActiveWindow());
         page->setFocus();
         QTRY_VERIFY(page->hasFocus());
@@ -795,6 +926,7 @@ class AdapterTest : public QObject {
         QCOMPARE(window->activeTab(), other);
         // Real native shortcuts still reach Qt when PDFKit owns focus.
         window->selectTab(source);
+        activateNativeWindow(window);
         QTRY_VERIFY(window->isActiveWindow());
         source->focusDocument();
         sendKey(native(source->view()), @"}", @"]", 30,
@@ -830,6 +962,7 @@ class AdapterTest : public QObject {
         const auto path = temp.filePath("later.pdf");
         auto &app = *application_;
         auto *window = app.createWindow();
+        activateNativeWindow(window);
         QTRY_VERIFY(window->isActiveWindow());
         auto *failed = app.openFile(path, window);
         QVERIFY(!failed->isLoaded());
@@ -1287,6 +1420,7 @@ class AdapterTest : public QObject {
         // rasterization.
         first.activateWindow();
         first.raise();
+        activateNativeWindow(&first);
         QTRY_VERIFY(first.isActiveWindow());
         a->focusDocument();
         na.currentSelection =

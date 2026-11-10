@@ -4,13 +4,16 @@ A macOS 15+ read-only PDF viewer under development.
 The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
 actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
 application shell, reading/navigation, appearance/persistence, and file lifecycle
-from `SPEC-v1.md` §10.1–5 are implemented.
+from `SPEC-v1.md` §10.1–5 are implemented. The v1-rc1 release candidate adds
+automated packaging and acceptance checks from §10.6.
 See the [adapter notes](docs/adapter-foundation.md),
 [application-shell notes](docs/application-shell.md),
 [reading/navigation notes](docs/reading-navigation.md), and
 [appearance/persistence notes](docs/appearance-persistence.md), and
 [file lifecycle notes](docs/file-lifecycle.md) for architecture and verification.
-The Linux adapter remains deferred; release acceptance is the next implementation step.
+See the [release candidate guide](docs/release-candidate.md) for reproducible
+packaging, acceptance coverage, and final user testing before the v1 tag.
+The Linux adapter remains deferred.
 
 ## Development with Nix
 
@@ -59,6 +62,7 @@ environment's Qt installation, not standalone distributable bundles.
 - **Cmd+N** creates a window; **Cmd+W** closes a tab; **Cmd+Shift+W** closes a window.
   Closing the last window keeps the app running; **Cmd+Q** quits.
 - **Cmd+F** focuses the live TOC filter. Arrow keys select; Enter navigates; Escape clears.
+  **Ctrl+K** deletes from the cursor to the end of the filter.
 - **Cmd+L** focuses page entry: use a label (`iv`, `D1-123`) or `#38` for physical page 38.
   The toolbar shows the current label and physical position. **Previous** / **Next** step pages.
 - **Cmd+Option+Left / Right** navigate Back / Forward, preserving within-page positions.

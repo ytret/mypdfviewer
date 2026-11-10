@@ -84,11 +84,13 @@ A minimal standalone smoke bundle can be made with the Qt deployment tool from
 the same Qt installation used for the build:
 
 ```sh
-scripts/package-macos.sh build-native /tmp/reader-smoke/mypdfviewer.app
+scripts/package-macos.sh build-native /tmp/reader-smoke/mypdfviewer.app build-notice-sources
 open /tmp/reader-smoke/mypdfviewer.app
 ```
 
-The output path must not already exist. Override `MACDEPLOYQT` if necessary. The
+Prepare `build-notice-sources` as described in the
+[release candidate guide](release-candidate.md). The output path must not already
+exist. Override `MACDEPLOYQT` if necessary. The
 script deploys Cocoa and dependent libraries, removes development-only library IDs
 and rpaths, ad-hoc signs, then verifies every Mach-O dependency resolves inside the
 bundle or in macOS. It does not perform release signing or notarization. The Nix

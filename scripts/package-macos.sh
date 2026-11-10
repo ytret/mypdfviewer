@@ -1,12 +1,13 @@
 #!/bin/sh
-# Early standalone-bundle smoke package; signing/notarization remain deferred.
+# Standalone personal-use package; notarization remains deferred.
 set -eu
-if [ "$#" -ne 2 ]; then
-    echo "Usage: $0 build-directory output.app" >&2
+if [ "$#" -ne 3 ]; then
+    echo "Usage: $0 build-directory output.app notice-source-directory" >&2
     exit 2
 fi
 build_dir=$(cd "$1" && pwd)
 output=$2
+notice_sources=$(cd "$3" && pwd)
 if [ -e "$output" ]; then
     echo "Output already exists: $output" >&2
     exit 1
@@ -24,6 +25,13 @@ ditto "$plugin_dir/styles/libqmacstyle.dylib" "$output/Contents/PlugIns/styles/l
     "-executable=$output/Contents/PlugIns/platforms/libqcocoa.dylib" \
     "-executable=$output/Contents/PlugIns/styles/libqmacstyle.dylib"
 python3 "$(dirname "$0")/verify-bundle.py" --clean "$output"
+python3 "$(dirname "$0")/collect-notices.py" "$output" "$notice_sources" --qtpaths "$qt_bin/qtpaths"
+mkdir -p "$output/Contents/Resources"
+cat > "$output/Contents/Resources/qt.conf" <<'EOF'
+[Paths]
+Plugins = PlugIns
+EOF
 codesign --force --deep --sign - "$output"
-python3 "$(dirname "$0")/verify-bundle.py" "$output"
-echo "Standalone smoke bundle: $output"
+python3 "$(dirname "$0")/verify-bundle.py" --release "$output"
+codesign --verify --deep --strict "$output"
+echo "Standalone bundle: $output"

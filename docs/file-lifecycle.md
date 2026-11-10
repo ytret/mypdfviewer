@@ -65,7 +65,7 @@ ctest --test-dir build-native --output-on-failure
 MYPDFVIEWER_TEST_PDF='/absolute/path/to/manual.pdf' \
   build-native/adapter_test largeDocumentLifecycle
 MACDEPLOYQT=/opt/homebrew/bin/macdeployqt scripts/package-macos.sh \
-  build-native build-native/file-lifecycle/mypdfviewer.app
+  build-native build-native/file-lifecycle/mypdfviewer.app build-notice-sources
 ```
 
 On macOS 15.7.9 / Apple Silicon / Qt 6.12.0, all seven CTest groups pass.
@@ -87,4 +87,6 @@ a temporary copy. The seven passing groups use generated fixtures. No user
 session data is used by tests.
 The standalone bundle is `build-native/file-lifecycle/mypdfviewer.app`; packaging
 checks bundle-local/system dependencies and applies an ad-hoc signature. Release
-acceptance, signing/notarization, and the macOS 1.0 tag remain separate work.
+acceptance is now covered by the [v1 release candidate workflow](release-candidate.md),
+which also ran both opt-in checks using a readable ARM manual copy supplied later.
+Final user acceptance and the v1 tag are pending; signing/notarization remain deferred.

@@ -84,7 +84,7 @@ cmake -S . -B build-native -DBUILD_TESTING=ON
 cmake --build build-native
 ctest --test-dir build-native --output-on-failure
 MACDEPLOYQT=/opt/homebrew/bin/macdeployqt scripts/package-macos.sh \
-  build-native build-native/appearance-persistence-final/mypdfviewer.app
+  build-native build-native/appearance-persistence-final/mypdfviewer.app build-notice-sources
 ```
 
 All six CTest groups pass on macOS 15.7.9 / Apple Silicon with Qt 6.12.0.

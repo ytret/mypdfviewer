@@ -4,7 +4,8 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version")
 endif()
 
-project(MyPdfViewer VERSION 0.1.0 LANGUAGES CXX)
+project(MyPdfViewer VERSION 1.0 LANGUAGES CXX)
+set(MYPDFVIEWER_VERSION "v1-rc1" CACHE STRING "User-visible release version")
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 20)
@@ -50,6 +51,7 @@ target_compile_options(reader_shell PRIVATE -Wall -Wextra -Wpedantic
 qt_add_executable(mypdfviewer MACOSX_BUNDLE src/main.cpp)
 
 target_include_directories(mypdfviewer PRIVATE src)
+target_compile_definitions(mypdfviewer PRIVATE MYPDFVIEWER_VERSION="${MYPDFVIEWER_VERSION}")
 target_compile_options(mypdfviewer PRIVATE
     -Wall -Wextra -Wpedantic
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
