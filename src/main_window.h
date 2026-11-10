@@ -9,11 +9,11 @@ class QLabel;
 class QAction;
 
 class MainWindow : public QMainWindow {
-public:
+  public:
     MainWindow();
     bool openFile(const QString &path);
 
-private:
+  private:
     void refreshControls();
     PdfView *pdf_;
     QSpinBox *page_;

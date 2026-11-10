@@ -6,13 +6,12 @@
 #include <QTimer>
 
 class Application : public QApplication {
-public:
+  public:
     using QApplication::QApplication;
     MainWindow *window = nullptr;
 
-protected:
-    bool event(QEvent *event) override
-    {
+  protected:
+    bool event(QEvent *event) override {
         if (event->type() == QEvent::FileOpen && window) {
             window->openFile(static_cast<QFileOpenEvent *>(event)->file());
             window->show();
@@ -24,8 +23,7 @@ protected:
     }
 };
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     Application app(argc, argv);
     QApplication::setApplicationName("My PDF Viewer");
     QApplication::setApplicationVersion("0.1.0");
@@ -36,15 +34,15 @@ int main(int argc, char **argv)
     parser.addVersionOption();
     parser.addPositionalArgument("file", "PDF to open", "[file.pdf]");
     parser.process(app);
-    if (parser.positionalArguments().size() > 1)
-        parser.showHelp(1);
+    if (parser.positionalArguments().size() > 1) parser.showHelp(1);
 
     MainWindow window;
     app.window = &window;
     window.show();
     if (!parser.positionalArguments().isEmpty()) {
         const auto path = parser.positionalArguments().first();
-        QTimer::singleShot(0, &window, [&window, path] { window.openFile(path); });
+        QTimer::singleShot(0, &window,
+                           [&window, path] { window.openFile(path); });
     }
     const int result = app.exec();
     app.window = nullptr;

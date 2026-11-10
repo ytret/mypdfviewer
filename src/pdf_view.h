@@ -4,9 +4,10 @@
 #include <memory>
 
 // Platform boundary: the application owns navigation and controls; an adapter
-// owns PDF parsing, interaction, and native display. No PDFKit types escape here.
+// owns PDF parsing, interaction, and native display. No PDFKit types escape
+// here.
 class PdfView : public QWidget {
-public:
+  public:
     using QWidget::QWidget;
     virtual bool openFile(const QString &path, QString &error) = 0;
     virtual int pageCount() const = 0;
