@@ -1,0 +1,72 @@
+# My PDF Viewer
+
+A macOS 15+ rendering experiment for a future macOS/Linux, read-only PDF viewer.
+The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
+actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The Linux PDF adapter,
+tabs, and TOC search are deliberately outside this experiment.
+
+## Development with Nix
+
+The flake follows the development-shell pattern in `fcvm` and `kernel`, including
+four host systems and optional `flake.local.nix` additions. Its nixpkgs lock is
+the same as `fcvm`'s. The shell is available on Linux, but the current application
+requires macOS. Nix provides Qt, the compiler, build tools, and the macOS SDK.
+
+```sh
+nix develop
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+./build/mypdfviewer.app/Contents/MacOS/mypdfviewer /path/to/document.pdf
+```
+
+Before these new files have been added to Git, use `nix develop path:.` so Nix
+includes untracked sources. Do not mix Homebrew and Nix dependencies in one build
+directory. For developer-specific tools, copy `flake.local.example.nix` to
+`flake.local.nix` (untracked); use `path:.` when using that untracked override.
+
+## Build without Nix
+
+Full Xcode is not required. Apple's Command Line Tools include the SDK and clang
+needed to link the system PDFKit framework. With Qt 6.8+ and CMake installed:
+
+```sh
+cmake -S . -B build-native -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-native
+open build-native/mypdfviewer.app
+```
+
+If Qt cannot be found, add `-DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)"` to the
+configure command. Build outputs are local development apps linked to that
+environment's Qt installation, not standalone distributable bundles.
+
+## Controls
+
+- Open a PDF with **Open…**, **Cmd+O**, a command-line path, or Finder's Open With.
+- Scroll and select/copy text with PDFKit's native interaction.
+- Enter a page number, or use **Previous** / **Next**.
+- Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), or **Fit width**.
+- Toggle **Invert colors** (**Cmd+I**). Text, images, and diagrams are all inverted.
+
+Normal mode uses PDFKit's default text rendering with no PDF bitmap intermediate.
+Inversion applies a Core Image filter to the native view's displayed contents;
+turning it off removes that filter. It does not change the document or rerender
+it using another PDF engine. Compare physical page size manually with Preview;
+zoom percentage labels need not correspond between applications.
+
+There is no save, annotation, or markup UI. Form widgets are made read-only in
+memory. Password-protected PDFs currently produce an explanatory error. The
+original PDF is opened for reading only and is never written by the application.
+
+## Verification
+
+Verified on Apple Silicon, macOS 15.7.9:
+
+- Built with the Nix shell (Clang 21.1.8, Qt 6.11.2, macOS SDK 15.5).
+- Also built with Apple's Command Line Tools and Homebrew Qt 6.12.0.
+- `nix flake check path:. --all-systems --no-build` evaluated all four shells.
+- Launched the Nix-built app outside the shell and opened the supplied 447-page
+  ARM manual. Checked page entry, navigation, scrolling, 100% / fit-width zoom,
+  inversion, and restoration of normal colors in the live UI.
+
+Rendering equivalence with Preview remains for manual assessment. No Linux
+application build or Linux rendering comparison has been performed.

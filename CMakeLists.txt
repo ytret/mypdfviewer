@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.24)
+
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version")
+endif()
+
+project(MyPdfViewer VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+
+if(NOT APPLE)
+    message(FATAL_ERROR "This rendering experiment requires macOS and PDFKit. The Linux adapter is not implemented yet.")
+endif()
+
+enable_language(OBJCXX)
+set(CMAKE_OBJCXX_STANDARD 20)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+
+qt_add_executable(mypdfviewer MACOSX_BUNDLE
+    src/main.cpp
+    src/main_window.cpp
+    src/main_window.h
+    src/pdf_view.h
+    src/platform/macos/pdf_view.mm
+)
+
+target_include_directories(mypdfviewer PRIVATE src)
+target_compile_options(mypdfviewer PRIVATE
+    -Wall -Wextra -Wpedantic
+    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
+)
+target_link_libraries(mypdfviewer PRIVATE Qt6::Widgets
+    "-framework AppKit" "-framework PDFKit" "-framework QuartzCore" "-framework CoreImage"
+)
+set_target_properties(mypdfviewer PROPERTIES
+    MACOSX_BUNDLE_BUNDLE_NAME "My PDF Viewer"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "dev.ytret.mypdfviewer"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/Info.plist.in"
+)
+
+install(TARGETS mypdfviewer BUNDLE DESTINATION .)
