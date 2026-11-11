@@ -868,20 +868,24 @@ class AdapterTest : public QObject {
         qInfo() << "Sustained scroll display maximum Hz"
                 << native(tab->view()).window.screen.maximumFramesPerSecond;
         double firstMedian[2]{};
-        for (int run = 0; run < 6; ++run) {
+        for (int run = 0; run < 8; ++run) {
+            const bool reportedSection = run >= 6;
+            if (run == 6) window->resize(1380, 980);
             const bool inverted = run % 2 != 0;
             const bool fast = run < 4;
             tab->setAppearance(inverted ? AppearanceMode::Inverted
                                         : AppearanceMode::Normal);
             PDFView *pdf = native(tab->view());
-            const int start = 14557 + 9 * (run % 4);
+            const int start = reportedSection ? 8342 : 14557 + 9 * (run % 4);
+            const double zoom = reportedSection ? 1.82 : 1.76;
             QVERIFY(tab->navigate(
-                {{start, {0, .25}}, ZoomState{ZoomMode::Manual, 1.76}}));
+                {{start, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
             NSScrollView *scroll = pdf.documentView.enclosingScrollView;
             constexpr int inputRate = 120;
-            constexpr int steps = 120;
-            const int delta =
-                fast ? (run < 2 ? 115 : -115) : (inverted ? -24 : 24);
+            const int steps = reportedSection ? 150 : 120;
+            const int delta = reportedSection ? -48
+                              : fast          ? (run < 2 ? 115 : -115)
+                                              : (inverted ? -24 : 24);
             std::vector<double> eventTimes;
             std::vector<double> handlerTimes;
             auto *times = &eventTimes;
@@ -904,7 +908,8 @@ class AdapterTest : public QObject {
             QVERIFY2(captured, qPrintable(error));
             QVERIFY(scroll.contentView.postsBoundsChangedNotifications);
             const int finalPage = tab->view()->captureState().anchor.page;
-            QVERIFY2(std::abs(finalPage - start) >= (fast ? 5 : 1),
+            QVERIFY2(std::abs(finalPage - start) >=
+                         (fast || reportedSection ? 5 : 1),
                      "The native gesture must scroll across uncached pages");
             QCOMPARE(eventTimes.size(), size_t(steps));
             std::lock_guard lock(captured->mutex);
@@ -933,7 +938,9 @@ class AdapterTest : public QObject {
                     previousFrame = &frame;
                     previousFrameTime = time;
                 }
-                // Sample the register-table body away from the page margins.
+                // Measure missing content during movement. After the last
+                // event a short page can come to rest on its empty margin.
+                if (time > eventTimes.back()) continue;
                 int ink = 0;
                 for (int y = frame.height() / 10; y < frame.height() * 9 / 10;
                      y += 2)
@@ -955,11 +962,14 @@ class AdapterTest : public QObject {
             std::sort(frameGaps.begin(), frameGaps.end());
             qInfo()
                 << "Sustained scroll run/delta/pages/frames/white band/blank "
-                   "seconds/event gap/median handler ms/frame gaps p50 p90 ms"
+                   "seconds/event gap/handler p50 max ms/frame gaps p50 p90 "
+                   "max ms"
                 << run << delta << start + 1 << finalPage + 1 << movingFrames
                 << longestWhiteBand << longestBlank << longestEventGap
-                << median * 1000 << frameGaps[frameGaps.size() / 2] * 1000
-                << frameGaps[frameGaps.size() * 9 / 10] * 1000;
+                << median * 1000 << handlerTimes.back() * 1000
+                << frameGaps[frameGaps.size() / 2] * 1000
+                << frameGaps[frameGaps.size() * 9 / 10] * 1000
+                << frameGaps.back() * 1000;
             QVERIFY2(movingFrames >= 40 &&
                          captured->times.back() >= eventTimes.back() - .15,
                      "Capture must cover the sustained scrolling sequence");
@@ -975,11 +985,58 @@ class AdapterTest : public QObject {
             // rendering costs that differ between appearances.
             if (run < 2)
                 firstMedian[inverted] = median;
-            else
+            else if (!reportedSection)
                 QVERIFY2(median <= firstMedian[inverted] * 1.5 + .004,
                          "Switching appearance progressively slows scrolling");
         }
     }
+
+    void scrollingBetweenSwipes() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (tab->view()->pageCount() < 8350)
+            QSKIP("The swipe sequence needs page 8345 of the ARM manual");
+        auto *window = application_->windowFor(tab);
+        window->resize(1380, 980);
+        activateNativeWindow(window);
+        tab->setAppearance(AppearanceMode::Inverted);
+        constexpr int page = 8344;
+        QVERIFY(tab->navigate(
+            {{page, {0, .25}}, ZoomState{ZoomMode::Manual, 1.82}}));
+        PDFView *pdf = native(tab->view());
+        QTRY_COMPARE([pdf.document indexForPage:pdf.currentPage],
+                     NSUInteger(page));
+        QTRY_VERIFY(std::abs(pdf.scaleFactor - 1.82) < .001);
+        NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+        NSClipView *clip = scroll.contentView;
+        const auto move = [scroll] {
+            CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, -12);
+            [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+            CFRelease(wheel);
+        };
+        for (int step = 0; step < 5 && clip.postsBoundsChangedNotifications;
+             ++step) {
+            move();
+            QTest::qWait(8);
+        }
+        QVERIFY(!clip.postsBoundsChangedNotifications);
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:NSScrollViewDidEndLiveScrollNotification
+                          object:scroll];
+        QTest::qWait(110);
+        QVERIFY(!clip.postsBoundsChangedNotifications);
+        const auto before = clip.bounds.origin.y;
+        move();
+        QTRY_VERIFY_WITH_TIMEOUT(clip.bounds.origin.y != before, 80);
+        QVERIFY(!clip.postsBoundsChangedNotifications);
+        QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications, 500);
+        QCOMPARE(tab->view()->captureState().anchor.page, page);
+    }
+
     void invertedPageTransitions() {
         const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
         if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");

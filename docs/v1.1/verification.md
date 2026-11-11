@@ -7,7 +7,8 @@ on sustained scrolling through the ARM manual. Rc6 addresses the progressive
 scrolling slowdown after switching appearances on that manual. Rc7 reduces
 frame delays during continuous scrolling on the 120 Hz display. Rc8 addresses
 white paper and smaller Normal-mode thumbnails seen during Inverted scrolling
-at 135% in the manual.
+at 135% in the manual. Rc9 addresses stutter between swipes and repeated page
+lookups during scrolling.
 Deliver only a candidate whose complete release workflow passes; its generated
 logs and manifest identify the exact verified build.
 
@@ -160,6 +161,24 @@ control fails the input budget. The capture uses synthetic wheel events,
 so the comparison with Preview using physical trackpad input is a separate
 acceptance check.
 
+The 15:00:59 recording shows a roughly 130 ms gap between changed frames
+around 6.2 seconds, near physical page 8345 at 182% in Inverted mode. A
+synthetic sequence in the same section measured synchronous PDFKit catch-up
+calls above 30 ms. Rc9 keeps bounds updates coalesced across short pauses
+between swipes and resumes them when the viewport reaches an unprepared page
+or scrolling has been idle for 160 ms. It also reuses the page lookup for
+an unchanged temporary image and for reading positions within the same page.
+
+`scrollingBetweenSwipes` checks that an end-of-swipe notification and a 110 ms
+pause leave prepared pages ready for the next movement, then verifies that
+ordinary bounds updates resume after idle. `sustainedScrolling` adds runs in
+both appearances through the reported section and logs peak handler and
+frame gaps. The blank-content measurement covers active scrolling. A capture
+confirmed that page 14569 can settle on its naturally empty lower margin.
+White-flash detection still includes frames after input stops. The automated
+checks use native precise wheel events. Repeat
+the recorded swipes on the physical trackpad for visual acceptance.
+
 ## Automated runs and release evidence
 
 Development toolchain: Apple Clang 17, Homebrew Qt 6.12.0, Apple Silicon,
@@ -189,7 +208,7 @@ Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc8/logs/tests.log` and `tests.xml` contain all seven CTest groups.
+- `build-release/v1.1-rc9/logs/tests.log` and `tests.xml` contain all seven CTest groups.
 - `logs/large-document.log`: supplied manual acceptance, lifecycle, sharpness, and inverted white-flash checks.
 - `logs/sustained-scroll.log`: sustained scrolling through the register tables in both appearances.
 - `logs/package.log`: dependency/notices and strict signature verification.

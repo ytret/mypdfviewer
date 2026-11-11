@@ -91,6 +91,8 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 @property(nonatomic) double requestedScale;
 @property(nonatomic) double rasterScale;
 @property(nonatomic) CGRect bounds;
+@property(nonatomic) CGRect documentRect;
+@property(nonatomic, weak) CALayer *documentLayer;
 @property(nonatomic) BOOL inverted;
 @end
 @implementation NativePageImage
@@ -192,16 +194,27 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     CALayer *geometry = smallerThumbnail ? paperLayer : layer;
     const CGRect rect = [view.layer convertRect:geometry.bounds
                                       fromLayer:geometry];
-    PDFPage *page =
-        [view pageForPoint:NSMakePoint(CGRectGetMidX(rect), CGRectGetMidY(rect))
-                   nearest:NO];
-    if (!page) return;
-    const NSRect expected =
-        [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
-                 fromPage:page];
-    if (std::abs(rect.size.width - expected.size.width) > .5 ||
-        std::abs(rect.size.height - expected.size.height) > .5)
-        return;
+    CALayer *documentLayer = view.documentView.layer;
+    const CGRect documentRect = [documentLayer convertRect:geometry.bounds
+                                                 fromLayer:geometry];
+    PDFPage *page = cached.page;
+    // The layer moves in the viewport on every scroll. Its document-space
+    // geometry changes only when PDFKit lays it out or reuses it for a page.
+    if (!page || page.document != view.document ||
+        cached.documentLayer != documentLayer ||
+        std::abs(cached.requestedScale - requestedScale) >= .00001 ||
+        !CGRectEqualToRect(documentRect, cached.documentRect)) {
+        page = [view
+            pageForPoint:NSMakePoint(CGRectGetMidX(rect), CGRectGetMidY(rect))
+                 nearest:NO];
+        if (!page) return;
+        const NSRect expected =
+            [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                     fromPage:page];
+        if (std::abs(rect.size.width - expected.size.width) > .5 ||
+            std::abs(rect.size.height - expected.size.height) > .5)
+            return;
+    }
     if (invertPaper) {
         [_paperColors setObject:(__bridge id)paper forKey:layer];
         // Color the blank paper before any tiles arrive, without animating
@@ -260,6 +273,8 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
         [_images setObject:cached forKey:layer];
     }
     cached.source = contents;
+    cached.documentRect = documentRect;
+    cached.documentLayer = documentLayer;
     _updating = YES;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -841,7 +856,10 @@ class MacPdfView final : public PdfView {
         connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
                 [this] { updateChrome(); });
         scrollIdle_.setSingleShot(true);
-        scrollIdle_.setInterval(80);
+        // Consecutive swipes and the handoff to momentum can have a short
+        // pause. Keep prepared pages available across that pause so the next
+        // swipe does not have to wait for PDFKit to catch up.
+        scrollIdle_.setInterval(160);
         connect(&scrollIdle_, &QTimer::timeout, this,
                 [this] { finishScroll(); });
         installNativeView();
@@ -933,7 +951,6 @@ class MacPdfView final : public PdfView {
         observedClip_ = nil;
         clipObserver_ = nil;
         liveScrollObserver_ = nil;
-        endScrollObserver_ = nil;
         [view_ finishResizePreview];
         [view_ removeFromSuperview];
         view_.document = nil;
@@ -996,11 +1013,19 @@ class MacPdfView final : public PdfView {
         // when choosing the page, but retain the true viewport origin below.
         const double inset = std::min(16.0, view_.bounds.size.height / 4);
         inView.y += view_.isFlipped ? inset : -inset;
-        PDFPage *page = [view_ pageForPoint:inView nearest:YES];
-        if (!page) return result;
+        const NSPoint inDocument = [documentView convertPoint:inView
+                                                     fromView:view_];
+        PDFPage *page = anchorPage_;
+        NSRect rect = NSZeroRect;
+        if (page && page.document == view_.document) rect = pageRect(page);
+        if (!NSPointInRect(inDocument, rect)) {
+            page = [view_ pageForPoint:inView nearest:YES];
+            if (!page) return result;
+            rect = pageRect(page);
+            anchorPage_ = page;
+        }
         result.anchor.page =
             static_cast<int>([view_.document indexForPage:page]);
-        NSRect rect = pageRect(page);
         result.anchor.position = {
             (topLeft.x - NSMinX(rect)) / rect.size.width,
             documentView.isFlipped
@@ -1137,15 +1162,13 @@ class MacPdfView final : public PdfView {
         NSClipView *clip = clipView(view_);
         if (clip == observedClip_) return;
         finishScroll();
-        for (id token :
-             {clipObserver_, liveScrollObserver_, endScrollObserver_}) {
+        for (id token : {clipObserver_, liveScrollObserver_}) {
             if (!token) continue;
             [NSNotificationCenter.defaultCenter removeObserver:token];
             [observers_ removeObject:token];
         }
         clipObserver_ = nil;
         liveScrollObserver_ = nil;
-        endScrollObserver_ = nil;
         observedClip_ = clip;
         if (!clip) return;
         clip.postsBoundsChangedNotifications = YES;
@@ -1163,13 +1186,7 @@ class MacPdfView final : public PdfView {
                                 object:scroll
                                  queue:nil
                             usingBlock:^(NSNotification *) { liveScrolled(); }];
-        endScrollObserver_ =
-            [center addObserverForName:NSScrollViewDidEndLiveScrollNotification
-                                object:scroll
-                                 queue:nil
-                            usingBlock:^(NSNotification *) { finishScroll(); }];
         [observers_ addObject:liveScrollObserver_];
-        [observers_ addObject:endScrollObserver_];
     }
     void finishScroll() {
         scrollViewport_.reset();
@@ -1195,14 +1212,15 @@ class MacPdfView final : public PdfView {
                               visible.origin.x == scrollViewport_->origin.x &&
                               sameViewport(visible.size, scrollViewport_->size);
         const double step =
-            vertical ? std::abs(NSMinY(visible) - NSMinY(*scrollViewport_)) : 0;
-        // Leave room for another movement in either direction. Large jumps
-        // use PDFKit's synchronous bounds updates for the whole burst.
-        const bool canCoalesce = vertical && step < visible.size.height / 4;
+            vertical ? NSMinY(visible) - NSMinY(*scrollViewport_) : 0;
+        // Leave room ahead for the next movement. The trailing edge is
+        // moving away from unprepared pages and needs no lookahead.
+        const bool canCoalesce =
+            vertical && std::abs(step) < visible.size.height / 4;
         const auto withinPages = [visible, step](NSRect pages) {
             return !NSIsEmptyRect(pages) &&
-                   NSMinY(visible) - step >= NSMinY(pages) &&
-                   NSMaxY(visible) + step <= NSMaxY(pages);
+                   NSMinY(visible) + std::min(0.0, step) >= NSMinY(pages) &&
+                   NSMaxY(visible) + std::max(0.0, step) <= NSMaxY(pages);
         };
         if (scrollClip_ == clip && canCoalesce && withinPages(scrollPages_)) {
             scrollViewport_ = visible;
@@ -1341,11 +1359,11 @@ class MacPdfView final : public PdfView {
     ReadOnlyPDFView *__strong view_;
     NSMutableArray *__strong observers_;
     NSClipView *__weak observedClip_;
+    mutable PDFPage *__weak anchorPage_;
     NSView *__weak chromeDocument_;
     NSSize viewportSize_ = NSZeroSize;
     id __strong clipObserver_;
     id __strong liveScrollObserver_;
-    id __strong endScrollObserver_;
     NSClipView *__weak scrollClip_;
     std::optional<NSRect> scrollViewport_;
     NSRect scrollPages_ = NSZeroRect;
