@@ -26,8 +26,8 @@ def sha256(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-dir", type=Path, default=ROOT / "build-v1.1-rc")
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.1")
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build-v1.2")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.2")
     parser.add_argument("--notice-sources", type=Path, required=True)
     parser.add_argument(
         "--manual", type=Path, required=True, help="Readable copy of the supplied ARM manual"
@@ -35,8 +35,8 @@ def main():
     parser.add_argument(
         "--qt-prefix", type=Path, help="CMAKE_PREFIX_PATH for the selected Qt toolchain"
     )
-    parser.add_argument("--version", default="v1.1")
-    parser.add_argument("--build-number", type=int, default=12)
+    parser.add_argument("--version", default="v1.2")
+    parser.add_argument("--build-number", type=int, default=13)
     args = parser.parse_args()
     if args.build_number < 1:
         parser.error("Build number must be positive")
@@ -99,6 +99,7 @@ def main():
             build / "adapter_test",
             "scrollingBetweenSwipes",
             "scrollingAcrossPageGap",
+            "scrollingPastPrefetchedPages",
             "sustainedScrolling",
         ],
     )
@@ -120,7 +121,7 @@ def main():
             output / "relocated-launch.json",
         ],
     )
-    shutil.copyfile(ROOT / "docs/v1.1/release-candidate.md", output / "TESTING.md")
+    shutil.copyfile(ROOT / "docs/v1.2/release.md", output / "TESTING.md")
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     paths = capture("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(
         "\0"

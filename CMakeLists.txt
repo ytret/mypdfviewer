@@ -4,9 +4,9 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version")
 endif()
 
-project(MyPdfViewer VERSION 1.1 LANGUAGES CXX)
-set(MYPDFVIEWER_VERSION "v1.1" CACHE STRING "User-visible release version")
-set(MYPDFVIEWER_BUILD_NUMBER "12" CACHE STRING "Numeric macOS bundle build number")
+project(MyPdfViewer VERSION 1.2 LANGUAGES CXX)
+set(MYPDFVIEWER_VERSION "v${PROJECT_VERSION}" CACHE STRING "User-visible release version")
+set(MYPDFVIEWER_BUILD_NUMBER "13" CACHE STRING "Numeric macOS bundle build number")
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 20)
