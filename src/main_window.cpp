@@ -310,6 +310,7 @@ MainWindow::MainWindow(ApplicationController &application)
     connect(windowMenu_, &QMenu::aboutToShow, this,
             &MainWindow::rebuildWindowMenu);
     rebuildWindowMenu();
+    application_.addAboutAction(menuBar());
     refreshControls();
 }
 

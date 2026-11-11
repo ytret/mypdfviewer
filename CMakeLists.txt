@@ -14,6 +14,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+find_package(Git QUIET)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -48,6 +49,16 @@ else()
     target_link_libraries(pdf_adapter PUBLIC Qt6::Pdf)
 endif()
 
+set(BUILD_INFO_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/build_info.h")
+# Git state can change between builds without triggering CMake to reconfigure.
+add_custom_target(build_info
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DOUTPUT_FILE=${BUILD_INFO_HEADER}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildInfo.cmake"
+    BYPRODUCTS "${BUILD_INFO_HEADER}"
+    VERBATIM
+)
+
 add_library(reader_shell STATIC
     src/app/application_controller.cpp src/app/application_controller.h
     src/documents/document_registry.cpp src/documents/document_registry.h
@@ -57,6 +68,8 @@ add_library(reader_shell STATIC
     src/main_window.cpp src/main_window.h
     ${APPLICATION_EVENTS}
 )
+add_dependencies(reader_shell build_info)
+target_include_directories(reader_shell PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(reader_shell PUBLIC pdf_adapter)
 target_compile_options(reader_shell PRIVATE -Wall -Wextra -Wpedantic
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
@@ -97,7 +110,7 @@ if(BUILD_TESTING)
         target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
         target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test "-framework ScreenCaptureKit" "-framework CoreMedia" "-framework CoreVideo")
         add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor liveResizeFitWidth renderingPixels pageImageBudget lateThumbnail)
-        add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle nativeMenuActivation)
+        add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle nativeMenuActivation aboutDialog)
         add_test(NAME reading_navigation COMMAND adapter_test readingNavigation)
         add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery)
         add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)

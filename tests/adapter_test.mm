@@ -16,9 +16,11 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QStyleHints>
@@ -670,6 +672,41 @@ class AdapterTest : public QObject {
                              anchor.position.y()) < .002);
             verifyImage(false);
         }
+    }
+    void aboutDialog() {
+        const auto originalVersion = QApplication::applicationVersion();
+        const auto restoreVersion = qScopeGuard(
+            [&] { QApplication::setApplicationVersion(originalVersion); });
+        QApplication::setApplicationVersion("v-test");
+
+        auto verifyAbout = [] {
+            auto *appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
+            NSMenuItem *about = nil;
+            for (NSMenuItem *item in appMenu.itemArray) {
+                if ([item.title hasPrefix:@"About "] && !item.hidden) {
+                    about = item;
+                    break;
+                }
+            }
+            QVERIFY(about);
+            [appMenu update];
+            QVERIFY2(about.enabled, about.title.UTF8String);
+            QVERIFY([NSApp sendAction:about.action to:about.target from:about]);
+            QTRY_VERIFY(
+                qobject_cast<QMessageBox *>(QApplication::activeModalWidget()));
+            QPointer dialog(
+                qobject_cast<QMessageBox *>(QApplication::activeModalWidget()));
+            QVERIFY(dialog->text().startsWith("Version v-test"));
+            dialog->close();
+            QTRY_VERIFY(dialog.isNull());
+        };
+        QPointer window(application_->createWindow());
+        activateNativeWindow(window);
+        verifyAbout();
+        window->close();
+        QTRY_VERIFY(window.isNull());
+        QCoreApplication::processEvents();
+        verifyAbout();
     }
     void nativeMenuActivation() {
         QTemporaryDir temp;

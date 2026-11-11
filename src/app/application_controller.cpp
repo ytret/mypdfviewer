@@ -1,4 +1,5 @@
 #include "application_controller.h"
+#include "build_info.h"
 #include "main_window.h"
 #include "platform/application_events.h"
 #include "ui/tab_controller.h"
@@ -6,6 +7,7 @@
 #include <QFileDialog>
 #include <QFileOpenEvent>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -32,6 +34,7 @@ ApplicationController::ApplicationController(QObject *parent)
     quit->setShortcut(QKeySequence::Quit);
     quit->setMenuRole(QAction::QuitRole);
     connect(quit, &QAction::triggered, qApp, &QApplication::quit);
+    addAboutAction(defaultMenu_);
     saveTimer_.setSingleShot(true);
     saveTimer_.setInterval(600);
     connect(&saveTimer_, &QTimer::timeout, this, [this] { checkpoint(); });
@@ -95,6 +98,30 @@ MainWindow *ApplicationController::preferredWindow() const {
         }
     }
     return result;
+}
+
+void ApplicationController::addAboutAction(QMenuBar *menuBar) {
+    auto *help = menuBar->addMenu("Help");
+    auto *about = help->addAction("About My PDF Viewer");
+    about->setMenuRole(QAction::AboutRole);
+    connect(about, &QAction::triggered, this, [this] {
+        QString text =
+            QString("Version %1").arg(QApplication::applicationVersion());
+        if (gitRevision[0] != '\0')
+            text += QString("\nGit revision %1")
+                        .arg(QString::fromUtf8(gitRevision));
+        if (gitWorktreeDirty) text += "\nDirty worktree";
+
+        auto *dialog = new QMessageBox(preferredWindow());
+        dialog->setOption(QMessageBox::Option::DontUseNativeDialog);
+        dialog->setWindowTitle("About My PDF Viewer");
+        dialog->setWindowModality(Qt::ApplicationModal);
+        dialog->setTextFormat(Qt::PlainText);
+        dialog->setText(text);
+        dialog->setStandardButtons(QMessageBox::Ok);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->show();
+    });
 }
 
 TabController *ApplicationController::openFile(const QString &path,

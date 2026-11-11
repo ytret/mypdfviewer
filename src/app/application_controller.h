@@ -33,6 +33,7 @@ class ApplicationController final : public QObject {
     void stateChanged();
     void remember(TabController *tab);
     void prepareQuit();
+    void addAboutAction(QMenuBar *menuBar);
     QString persistenceWarning() const { return persistenceWarning_; }
     DocumentRegistry &registry() { return registry_; }
 
