@@ -14,11 +14,22 @@
 #import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
 
-static char pageImageObservation;
+static char pageLayerObservation;
 
 namespace {
 NSClipView *clipView(PDFView *view) {
     return view.documentView.enclosingScrollView.contentView;
+}
+
+bool isPaperWhite(CGColorRef color) {
+    if (!color || CGColorGetAlpha(color) != 1) return false;
+    CGColorSpaceRef space = CGColorGetColorSpace(color);
+    if (!space) return false;
+    const auto model = CGColorSpaceGetModel(space);
+    const auto *components = CGColorGetComponents(color);
+    if (model == kCGColorSpaceModelMonochrome) return components[0] == 1;
+    return model == kCGColorSpaceModelRGB && components[0] == 1 &&
+           components[1] == 1 && components[2] == 1;
 }
 
 CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
@@ -65,13 +76,12 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 @implementation NativePageImage
 @end
 
-// PDFKit's temporary page image is separate from its native tile drawing hook.
-// Replace only page-sized NSImage contents, using public layer geometry to find
-// the page. Native tiles, selection, annotations, gutters and scrollers remain
-// owned by PDFKit. Do not depend on private layer classes or selectors.
-@interface NativePageImages : NSObject {
+// PDFKit shows a paper background and a temporary page image independently of
+// its tile drawing hook. Match these layers to PDF pages using their geometry.
+@interface NativePageLayers : NSObject {
     NSHashTable<CALayer *> *_layers;
     NSMapTable<CALayer *, NativePageImage *> *_images;
+    NSMapTable<CALayer *, id> *_paperColors;
     BOOL _inverted;
     BOOL _updating;
 }
@@ -79,11 +89,12 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 - (void)watchLayer:(CALayer *)layer;
 - (void)setInverted:(BOOL)inverted;
 @end
-@implementation NativePageImages
+@implementation NativePageLayers
 - (instancetype)init {
     if ((self = [super init])) {
         _layers = [NSHashTable weakObjectsHashTable];
         _images = [NSMapTable weakToStrongObjectsMapTable];
+        _paperColors = [NSMapTable weakToStrongObjectsMapTable];
     }
     return self;
 }
@@ -91,13 +102,13 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
     for (CALayer *layer in _layers.allObjects) {
         [layer removeObserver:self
                    forKeyPath:@"contents"
-                      context:&pageImageObservation];
+                      context:&pageLayerObservation];
         [layer removeObserver:self
                    forKeyPath:@"sublayers"
-                      context:&pageImageObservation];
+                      context:&pageLayerObservation];
     }
 }
-- (void)refreshImage:(CALayer *)layer {
+- (void)refreshLayer:(CALayer *)layer {
     Q_ASSERT(NSThread.isMainThread);
     PDFView *view = self.pdfView;
     const double requestedScale =
@@ -109,10 +120,11 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
     NativePageImage *cached = [_images objectForKey:layer];
     const bool replacement = cached && contents == cached.pixels;
     if (replacement) contents = cached.source;
-    if (![contents isKindOfClass:NSImage.class]) {
-        [_images removeObjectForKey:layer];
-        return;
-    }
+    const bool hasImage = [contents isKindOfClass:NSImage.class];
+    if (cached && !hasImage) [_images removeObjectForKey:layer];
+    CGColorRef paper = _inverted ? layer.backgroundColor : nullptr;
+    const bool invertPaper = isPaperWhite(paper);
+    if (!hasImage && !invertPaper) return;
     const CGRect rect = [view.layer convertRect:layer.bounds fromLayer:layer];
     PDFPage *page =
         [view pageForPoint:NSMakePoint(CGRectGetMidX(rect), CGRectGetMidY(rect))
@@ -124,6 +136,16 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
     if (std::abs(rect.size.width - expected.size.width) > .5 ||
         std::abs(rect.size.height - expected.size.height) > .5)
         return;
+    if (invertPaper) {
+        [_paperColors setObject:(__bridge id)paper forKey:layer];
+        // Color the blank paper before any tiles arrive, without animating
+        // through intermediate shades as new pages enter the viewport.
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+        [CATransaction commit];
+    }
+    if (!hasImage) return;
     if (replacement && cached.page == page && cached.inverted == _inverted &&
         std::abs(cached.requestedScale - requestedScale) < .00001 &&
         CGRectEqualToRect(cached.bounds, layer.bounds) &&
@@ -191,9 +213,23 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 }
 - (void)setInverted:(BOOL)inverted {
     Q_ASSERT(NSThread.isMainThread);
+    const bool restorePaper = _inverted && !inverted;
     _inverted = inverted;
+    if (restorePaper) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (CALayer *layer in _paperColors) {
+            CGColorRef color = layer.backgroundColor;
+            if (color && CGColorEqualToColor(
+                             color, CGColorGetConstantColor(kCGColorBlack)))
+                layer.backgroundColor =
+                    (__bridge CGColorRef)[_paperColors objectForKey:layer];
+        }
+        [_paperColors removeAllObjects];
+        [CATransaction commit];
+    }
     for (CALayer *layer in _layers.allObjects)
-        [self refreshImage:layer];
+        [self refreshLayer:layer];
 }
 - (void)watchLayer:(CALayer *)layer {
     Q_ASSERT(NSThread.isMainThread);
@@ -203,13 +239,13 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
         [layer addObserver:self
                 forKeyPath:@"contents"
                    options:0
-                   context:&pageImageObservation];
+                   context:&pageLayerObservation];
         [layer addObserver:self
                 forKeyPath:@"sublayers"
                    options:0
-                   context:&pageImageObservation];
+                   context:&pageLayerObservation];
     }
-    [self refreshImage:layer];
+    [self refreshLayer:layer];
     for (CALayer *child in layer.sublayers)
         [self watchLayer:child];
 }
@@ -217,7 +253,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
                       ofObject:(id)object
                         change:(NSDictionary *)change
                        context:(void *)context {
-    if (context != &pageImageObservation) {
+    if (context != &pageLayerObservation) {
         [super observeValueForKeyPath:key
                              ofObject:object
                                change:change
@@ -230,7 +266,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
         // expose no image contents. Never call AppKit or wait for its thread
         // while Core Animation is notifying us from a tile-rendering thread.
         if ([key isEqualToString:@"contents"] && !layer.contents) return;
-        __weak NativePageImages *weakSelf = self;
+        __weak NativePageLayers *weakSelf = self;
         __weak CALayer *weakLayer = layer;
         dispatch_async(dispatch_get_main_queue(),
                        ^{ [weakSelf watchLayer:weakLayer]; });
@@ -241,7 +277,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
         for (CALayer *child in layer.sublayers)
             [self watchLayer:child];
     else
-        [self refreshImage:layer];
+        [self refreshLayer:layer];
 }
 @end
 
@@ -379,7 +415,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 @property(nonatomic, copy) BOOL (^canPreviewResize)(void);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
-@property(nonatomic, strong) NativePageImages *pageImages;
+@property(nonatomic, strong) NativePageLayers *pageLayers;
 @property(atomic) BOOL invertPageColors;
 - (void)finishResizePreview;
 @end
@@ -608,8 +644,8 @@ class MacPdfView final : public PdfView {
         observers_ = [NSMutableArray new];
         view_ =
             [[ReadOnlyPDFView alloc] initWithFrame:NSMakeRect(0, 0, 1000, 800)];
-        view_.pageImages = [NativePageImages new];
-        view_.pageImages.pdfView = view_;
+        view_.pageLayers = [NativePageLayers new];
+        view_.pageLayers.pdfView = view_;
         view_.displayMode = kPDFDisplaySinglePageContinuous;
         view_.displayDirection = kPDFDisplayDirectionVertical;
         view_.displayBox = kPDFDisplayBoxCropBox;
@@ -649,7 +685,7 @@ class MacPdfView final : public PdfView {
                   apply(state, false);
                   viewportSize_ = clip.bounds.size;
                   geometryDirty_ = false;
-                  [view_.pageImages watchLayer:view_.documentView.layer];
+                  [view_.pageLayers watchLayer:view_.documentView.layer];
                   scheduleUpdate(false);
                   return;
               }
@@ -714,7 +750,7 @@ class MacPdfView final : public PdfView {
         revision_ = std::move(revision);
         pending_ = ViewState{};
         view_.invertPageColors = inverted_;
-        [view_.pageImages setInverted:inverted_];
+        [view_.pageLayers setInverted:inverted_];
         view_.document = candidate;
         observeClip();
         scheduleUpdate(true);
@@ -836,14 +872,14 @@ class MacPdfView final : public PdfView {
         auto selection = view_.currentSelection;
         applying_ = true;
         view_.invertPageColors = inverted_;
-        [view_.pageImages setInverted:inverted_];
+        [view_.pageLayers setInverted:inverted_];
         if (changed && document) {
             view_.document = nil;
             view_.document = document;
             view_.currentSelection = selection;
         }
         applying_ = false;
-        [view_.pageImages watchLayer:view_.documentView.layer];
+        [view_.pageLayers watchLayer:view_.documentView.layer];
         if (changed && document) restoreState(state);
     }
 
@@ -932,7 +968,7 @@ class MacPdfView final : public PdfView {
             // apply() can change the scale while suppressing native geometry
             // notifications. Refresh after it, so temporary images never keep
             // the previous zoom's pixel density until another scroll occurs.
-            [view_.pageImages watchLayer:view_.documentView.layer];
+            [view_.pageLayers watchLayer:view_.documentView.layer];
             if (first) emit readyForRestore();
             emit stateChanged();
         });

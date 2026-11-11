@@ -1,7 +1,8 @@
 # v1.1 implementation and verification
 
-Status: the developer accepted rc2 and reported clunky Fit Width resizing.
-The resize fix in rc3 is pending developer visual review.
+The developer confirmed that rc3 improved Fit Width resizing and reported
+white page flashes during fast scrolling in Inverted mode. Rc4 fixes the
+page background while PDFKit loads its content.
 Deliver only a candidate whose complete release workflow passes; its generated
 logs and manifest identify the exact verified build.
 
@@ -15,6 +16,17 @@ logs and manifest identify the exact verified build.
 | 4: disappearing native menus | Qt selects a native menubar from its focus window, with a global fallback. A foreign PDF QWindow can receive focus without the reader's menubar. Host the actual PDFView directly inside a native QWidget, keeping focus ownership with the reader window. The exact original intermittent sequence has not been reproduced. | `nativeMenuActivation`: 16 reader-window activations with PDF/TOC focus, actual visible NSMenu checks, correct native Duplicate Tab shortcut routing, active-window closure. Existing no-window/Dock reopen and restoration tests remain. | Repeat the original intermittent workflow and app switching with the packaged candidate. |
 | 5: small UI text | Baseline effective tab font was 11 pt while AppKit's regular system size was 13 pt. Set the application font explicitly from the native system size, replacing Qt's smaller class defaults without multiplying by screen pixel density. | Native shell regression checks effective sizes of tabs, tool buttons, TOC, and fields; minimum-size banner checks also run. | Readability and unclipped controls on both reported physical displays; TOC/fields already used 13 pt in the baseline probe, so their perceived size still needs review. |
 | 6: excessive inverted text weight/blur | The developer found rc1 text too etched. Its sRGB-wrapped document filter reduced ink on the earlier Helvetica fixture to about 88% of Normal. Invert inside public `PDFView.drawPage:toContext:` instead. The temporary page images also use this hook, closing the initial uninverted-image gap found in earlier experiments. | `renderingPixels`: composited 9/12/24 pt Times glyphs, grayscale, vector colors and an inline image at 100/135/180%, all four rotations including a cropped page. Explicitly hide or raise temporary images to test native inversion, temporary-image inversion, and temporary-versus-native sharpness separately. Assert actual temporary-image pixel density after zoom changes. Require ink and two-dimensional edge contrast within 98–102% and mean RGB complement error below 2/255. Twelve poses pass: native inversion ink 99.9959–100.008%, edge 99.9907–100.008%; temporary inversion ink 99.9998–100%, edge 99.9994–100.001%; temporary-versus-native ink 99.9936–100.011%, edge 99.9834–100.010%. Maximum RGB error is 0.15/255 across these comparisons. Source bytes, selection/copy, native page identity and reading position remain checked. Temporal checks run alongside the settled comparisons. | Developer review of the etched/bold appearance on both physical displays, plus Follow System and selection/diagram behavior. |
+
+For bug 8, six fast scroll bursts through the ARM manual in Inverted mode
+reproduced full and partial white pages in rc3. The temporary page layers
+still had opaque white paper backgrounds before the inverted pixels arrived.
+Rc4 changes only page-sized white backgrounds identified by the existing
+layer geometry check. It applies the color immediately and restores the native
+paper color when switching back to Normal mode. `fastInvertedScrolling` measures
+contiguous white bands in captured frames across three speeds, both directions,
+and two zoom levels. With rc3 the test found white bands in all six bursts,
+including frames that were white from top to bottom. The fixed development
+build showed no qualifying white bands across 489 captured frames.
 
 The snapshot and temporal capture tests use only their own process's windows;
 they do not request access to other applications. The scrolling regression uses
@@ -105,14 +117,15 @@ stopped on keyboard window activation; those logs remain in
 `build-release/v1.1-rc2-verified/`. The test helper now retries its activation
 request from the native event loop for at most two seconds, retaining the
 actual AppKit and Qt activation checks. A fresh keyboard-only launch passed.
-The final release workflow reruns all seven CTest groups, large-manual acceptance/reload/lifecycle, and the
-twelve-jump scrolling capture before packaging. Its logs are authoritative for
+The final release workflow reruns all seven CTest groups, large-manual
+acceptance/reload/lifecycle, the twelve-jump sharpness capture, and the
+six-burst inverted scrolling capture before packaging. Its logs are authoritative for
 the exact candidate, rather than the historical development runs.
 Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc3/logs/tests.log` and `tests.xml`: all seven CTest groups.
+- `build-release/v1.1-rc4/logs/tests.log` and `tests.xml` contain all seven CTest groups.
 - `logs/large-document.log`: supplied manual acceptance/lifecycle, temporal scrolling and PDF hash checks.
 - `logs/package.log`: dependency/notices and strict signature verification.
 - `relocated-launch.json`: clean-environment launch and loaded bundle libraries.
@@ -129,7 +142,7 @@ guide. No final release tag is created until acceptance.
 
 On November 10, 2026, the developer reported etched inverted text and remaining
 scroll blur in rc1. On November 11, the developer reported that rc2 looked good
-and filed bug 7. Recheck the recorded Fit Width resize sequence in rc3 on the
-27-inch 4K monitor at “Looks like” 2304×1296 and the 15-inch MacBook Air M4
-built-in display at 1440×932. Record the candidate, PDF/page, display, steps,
-and result when the resize fix is reviewed.
+and filed bug 7. The developer subsequently reported improved resizing in rc3
+and filed bug 8. Repeat fast Inverted scrolling on the 27-inch 4K monitor at
+“Looks like” 2304×1296 and the 15-inch MacBook Air M4 built-in display at
+1440×932. Record the candidate, PDF/page, display, steps, and result.

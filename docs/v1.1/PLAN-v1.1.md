@@ -1,15 +1,15 @@
 # v1.1 bugfix release plan
 
-Status: the developer accepted rc2 on November 11, 2026, and reported clunky
-Fit Width resizing. Rc3 adds a resize fix and automated pixel checks, with
-developer review of the new resize behavior pending.
+The developer confirmed that rc3 improved Fit Width resizing and reported
+white page flashes during fast scrolling in Inverted mode. Rc4 addresses the
+flashes and adds a continuous scrolling regression test.
 See [verification notes](verification.md) for findings, regression evidence, and
 remaining checks, and the [release guide](release-candidate.md) for delivery.
 The sections below retain the agreed investigation and acceptance plan.
 
 ## Scope
 
-Implement [SPEC-v1.1.md](SPEC-v1.1.md): fix all seven issues in
+Implement [SPEC-v1.1.md](SPEC-v1.1.md) by fixing all eight issues in
 [BUGS-IN-v1.md](../v1/BUGS-IN-v1.md). The developer decides whether a proposed
 change is a bugfix or a feature. The order in the bug list is not a priority
 ranking.
@@ -191,9 +191,9 @@ Prepare v1.1 version metadata consistently in `CMakeLists.txt`, the bundle, and
 `scripts/release-macos.py` defaults/output paths. Follow the existing packaging,
 notice collection, signature, and relocated-launch checks described in
 [release-candidate.md](../v1/release-candidate.md). Document the v1.1 build and
-seven bugfixes, and update relevant README links to the moved v1 documentation.
+eight bugfixes, and update relevant README links to the moved v1 documentation.
 
-The release is ready when all seven bugs have acceptance evidence, automated
+The release is ready when all eight bugs have acceptance evidence, automated
 checks pass, and the developer accepts the visual/menu/display checks using the
 packaged candidate. A bug without a reproduction or verified result stays open;
 it is not silently deferred or treated as fixed by a speculative change.

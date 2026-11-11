@@ -18,3 +18,4 @@ Tested on macOS only.
    monitor?
 6. In inverted mode, all text looks blurry and too bold. Maybe a limitation?
 7. Window resize is clunky.
+8. During fast scrolling in inverted mode, pages appear white for a moment.

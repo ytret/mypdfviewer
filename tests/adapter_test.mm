@@ -154,6 +154,135 @@ PDFView *native(PdfView *view) {
         (__bridge NSView *)(reinterpret_cast<void *>(view->window()->winId()));
     return findPdf(host);
 }
+// Keep AppKit running continuously through warmup, capture, and scrolling.
+// ScreenCaptureKit only records the test process's window.
+std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
+                                              double density,
+                                              void (^scroll)(int),
+                                              QString &error) {
+    FrameCollector *collector = [FrameCollector new];
+    collector->captured = std::make_shared<CapturedFrames>();
+    const auto windowId = pdf.window.windowNumber;
+    NSRect rect = [pdf convertRect:pdf.bounds toView:nil];
+    rect.origin.y = pdf.window.frame.size.height - NSMaxY(rect);
+
+    QEventLoop rendering;
+    QPointer<QEventLoop> loop(&rendering);
+    SCStream *__block stream = nil;
+    NSTimer *__block scrollTimer = nil;
+    NSTimer *__block stopTimer = nil;
+    QString __block failure;
+    bool __block completed = false;
+    auto finish = ^(NSError *captureError) {
+      if (!loop) return;
+      if (captureError)
+          failure = QString::fromNSString(captureError.localizedDescription);
+      completed = true;
+      loop->quit();
+    };
+    auto stop = ^(NSTimer *) {
+      [stream stopCaptureWithCompletionHandler:^(NSError *captureError) {
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(captureError); });
+      }];
+    };
+    auto startScrolling = ^(NSTimer *) {
+      int __block step = 0;
+      scroll(0);
+      if (steps == 1) {
+          stopTimer = [NSTimer scheduledTimerWithTimeInterval:.8
+                                                      repeats:NO
+                                                        block:stop];
+          return;
+      }
+      scrollTimer = [NSTimer
+          scheduledTimerWithTimeInterval:.032
+                                 repeats:YES
+                                   block:^(NSTimer *timer) {
+                                     scroll(++step);
+                                     if (step != steps - 1) return;
+                                     [timer invalidate];
+                                     stopTimer = [NSTimer
+                                         scheduledTimerWithTimeInterval:.4
+                                                                repeats:NO
+                                                                  block:stop];
+                                   }];
+    };
+    auto startCapture = ^(SCWindow *window) {
+      SCContentFilter *filter =
+          [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+      SCStreamConfiguration *config = [SCStreamConfiguration new];
+      config.sourceRect = rect;
+      config.width = qRound(rect.size.width * density);
+      config.height = qRound(rect.size.height * density);
+      config.minimumFrameInterval = CMTimeMake(1, 60);
+      config.pixelFormat = kCVPixelFormatType_32BGRA;
+      config.showsCursor = NO;
+      config.ignoreShadowsSingleWindow = YES;
+      stream = [[SCStream alloc] initWithFilter:filter
+                                  configuration:config
+                                       delegate:nil];
+      NSError *captureError = nil;
+      if (![stream addStreamOutput:collector
+                              type:SCStreamOutputTypeScreen
+                sampleHandlerQueue:dispatch_queue_create("render.probe",
+                                                         DISPATCH_QUEUE_SERIAL)
+                             error:&captureError]) {
+          finish(captureError);
+          return;
+      }
+      [stream startCaptureWithCompletionHandler:^(NSError *startError) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (!loop) {
+              if (!startError) [stream stopCaptureWithCompletionHandler:nil];
+              return;
+          }
+          if (startError)
+              finish(startError);
+          else
+              scrollTimer =
+                  [NSTimer scheduledTimerWithTimeInterval:.2
+                                                  repeats:NO
+                                                    block:startScrolling];
+        });
+      }];
+    };
+    auto findWindow = ^(SCShareableContent *content, NSError *captureError) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (!loop) return;
+        if (captureError) {
+            finish(captureError);
+            return;
+        }
+        for (SCWindow *window in content.windows) {
+            if (window.windowID != windowId) continue;
+            startCapture(window);
+            return;
+        }
+        failure = QStringLiteral("Test window unavailable for capture");
+        finish(nil);
+      });
+    };
+    auto requestWindow = ^(NSTimer *) {
+      [SCShareableContent
+          getCurrentProcessShareableContentWithCompletionHandler:findWindow];
+    };
+    NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.5
+                                                      repeats:NO
+                                                        block:requestWindow];
+    QTimer::singleShot(10000, &rendering, &QEventLoop::quit);
+    rendering.exec();
+    [warmup invalidate];
+    [scrollTimer invalidate];
+    [stopTimer invalidate];
+    if (!completed) {
+        [stream stopCaptureWithCompletionHandler:nil];
+        failure = QStringLiteral("Native capture timed out");
+    }
+    error = failure;
+    if (!failure.isEmpty()) return {};
+    return collector->captured;
+}
+
 QImage snapshot(NSView *view) {
     struct Capture {
         std::atomic_bool done = false;
@@ -582,213 +711,23 @@ class AdapterTest : public QObject {
             const int page = startPage + run;
             QVERIFY(tab->navigate(
                 {{page, {0, .4}}, ZoomState{ZoomMode::Manual, 1.35}}));
-            auto done = std::make_shared<std::atomic_bool>(false);
-            auto active = std::make_shared<std::atomic_bool>(true);
-            SCStream *__block stream = nil;
-            NSError *__block captureError = nil;
-            FrameCollector *collector = [FrameCollector new];
-            collector->captured = std::make_shared<CapturedFrames>();
-            auto captured = collector->captured;
-            const auto id = pdf.window.windowNumber;
-            const NSRect frame = pdf.window.frame;
-            const double scale = pdf.window.backingScaleFactor;
-            NSRect rect = [pdf convertRect:pdf.bounds toView:nil];
-            NSClipView *clip =
-                [pdf.documentView enclosingScrollView].contentView;
+            NSClipView *clip = pdf.documentView.enclosingScrollView.contentView;
             QSignalSpy stateChanges(tab->view(), &PdfView::stateChanged);
             auto *scrollChanges = &stateChanges;
-            QEventLoop rendering;
-            QPointer<QEventLoop> loop(&rendering);
-            __block double scrolledAt = 0;
-            NSTimer *__block scrollTimer = nil;
-            NSTimer *__block stopTimer = nil;
-            // Keep AppKit running continuously through warmup, capture setup,
-            // scrolling, and completion. Manual QtTest pumping is not the
-            // event-delivery path used by the shipped application.
-            NSTimer *warmup =
-                [NSTimer scheduledTimerWithTimeInterval:.5
-                                                repeats:NO
-                                                  block:^(NSTimer *) {
-                                                    [SCShareableContent getCurrentProcessShareableContentWithCompletionHandler:
-                                                                            ^(SCShareableContent
-                                                                                  *content,
-                                                                              NSError
-                                                                                  *error) {
-                                                                              if (!active
-                                                                                       ->load())
-                                                                                  return;
-                                                                              if (error) {
-                                                                                  captureError =
-                                                                                      error;
-                                                                                  dispatch_async(
-                                                                                      dispatch_get_main_queue(),
-                                                                                      ^{
-                                                                                        if (loop)
-                                                                                            loop->quit();
-                                                                                      });
-                                                                                  return;
-                                                                              }
-                                                                              for (
-                                                                                  SCWindow
-                                                                                      *window in content
-                                                                                          .windows) {
-                                                                                  if (window
-                                                                                          .windowID !=
-                                                                                      id)
-                                                                                      continue;
-                                                                                  SCContentFilter
-                                                                                      *filter = [[SCContentFilter
-                                                                                          alloc]
-                                                                                          initWithDesktopIndependentWindow:
-                                                                                              window];
-                                                                                  SCStreamConfiguration
-                                                                                      *config = [SCStreamConfiguration
-                                                                                          new];
-                                                                                  config
-                                                                                      .sourceRect = NSMakeRect(
-                                                                                      rect.origin
-                                                                                          .x,
-                                                                                      frame.size
-                                                                                              .height -
-                                                                                          NSMaxY(
-                                                                                              rect),
-                                                                                      rect.size
-                                                                                          .width,
-                                                                                      rect.size
-                                                                                          .height);
-                                                                                  config
-                                                                                      .width = qRound(
-                                                                                      rect.size
-                                                                                          .width *
-                                                                                      scale);
-                                                                                  config
-                                                                                      .height = qRound(
-                                                                                      rect.size
-                                                                                          .height *
-                                                                                      scale);
-                                                                                  config
-                                                                                      .minimumFrameInterval =
-                                                                                      CMTimeMake(
-                                                                                          1,
-                                                                                          60);
-                                                                                  config
-                                                                                      .pixelFormat =
-                                                                                      kCVPixelFormatType_32BGRA;
-                                                                                  config
-                                                                                      .showsCursor =
-                                                                                      NO;
-                                                                                  config
-                                                                                      .ignoreShadowsSingleWindow =
-                                                                                      YES;
-                                                                                  stream = [[SCStream
-                                                                                      alloc]
-                                                                                      initWithFilter:
-                                                                                          filter
-                                                                                       configuration:
-                                                                                           config
-                                                                                            delegate:
-                                                                                                nil];
-                                                                                  [stream
-                                                                                         addStreamOutput:
-                                                                                             collector
-                                                                                                    type:
-                                                                                                        SCStreamOutputTypeScreen
-                                                                                      sampleHandlerQueue:
-                                                                                          dispatch_queue_create(
-                                                                                              "render.probe",
-                                                                                              DISPATCH_QUEUE_SERIAL)
-                                                                                                   error:
-                                                                                                       &
-                                                                                                       captureError];
-                                                                                  [stream
-                                                                                      startCaptureWithCompletionHandler:^(
-                                                                                          NSError
-                                                                                              *error) {
-                                                                                        captureError =
-                                                                                            error;
-                                                                                        dispatch_async(dispatch_get_main_queue(), ^{
-                                                                                          if (!active
-                                                                                                   ->load()) {
-                                                                                              [stream
-                                                                                                  stopCaptureWithCompletionHandler:
-                                                                                                      nil];
-                                                                                              return;
-                                                                                          }
-                                                                                          if (error) {
-                                                                                              loop->quit();
-                                                                                              return;
-                                                                                          }
-                                                                                          scrollTimer = [NSTimer scheduledTimerWithTimeInterval:
-                                                                                                                     .2
-                                                                                                                                        repeats:
-                                                                                                                                            NO
-                                                                                                                                          block:^(
-                                                                                                                                              NSTimer
-                                                                                                                                                  *) {
-                                                                                                                                            if (!active
-                                                                                                                                                     ->load())
-                                                                                                                                                return;
-                                                                                                                                            scrollChanges
-                                                                                                                                                ->clear();
-                                                                                                                                            scrolledAt = CMTimeGetSeconds(
-                                                                                                                                                CMClockGetTime(
-                                                                                                                                                    CMClockGetHostTimeClock()));
-                                                                                                                                            NSPoint origin =
-                                                                                                                                                clip.bounds
-                                                                                                                                                    .origin;
-                                                                                                                                            origin
-                                                                                                                                                .y -=
-                                                                                                                                                850;
-                                                                                                                                            [clip
-                                                                                                                                                scrollToPoint:
-                                                                                                                                                    origin];
-                                                                                                                                          }];
-                                                                                          stopTimer = [NSTimer
-                                                                                              scheduledTimerWithTimeInterval:
-                                                                                                  1
-                                                                                                                     repeats:
-                                                                                                                         NO
-                                                                                                                       block:^(
-                                                                                                                           NSTimer
-                                                                                                                               *) {
-                                                                                                                         [stream stopCaptureWithCompletionHandler:^(
-                                                                                                                                     NSError
-                                                                                                                                         *error) {
-                                                                                                                           captureError =
-                                                                                                                               error;
-                                                                                                                           dispatch_async(
-                                                                                                                               dispatch_get_main_queue(),
-                                                                                                                               ^{
-                                                                                                                                 done->store(
-                                                                                                                                     true);
-                                                                                                                                 if (loop)
-                                                                                                                                     loop->quit();
-                                                                                                                               });
-                                                                                                                         }];
-                                                                                                                       }];
-                                                                                        });
-                                                                                      }];
-                                                                                  return;
-                                                                              }
-                                                                              dispatch_async(
-                                                                                  dispatch_get_main_queue(),
-                                                                                  ^{
-                                                                                    if (loop)
-                                                                                        loop->quit();
-                                                                                  });
-                                                                            }];
-                                                  }];
-            QTimer::singleShot(10000, &rendering, &QEventLoop::quit);
-            rendering.exec();
-            active->store(false);
-            [warmup invalidate];
-            [scrollTimer invalidate];
-            [stopTimer invalidate];
-            if (!done->load()) [stream stopCaptureWithCompletionHandler:nil];
-            QVERIFY2(done->load(), "Native capture did not complete");
-            QVERIFY2(!captureError, qPrintable(QString::fromNSString(
-                                        captureError.localizedDescription)));
-            QVERIFY(stream);
+            double __block scrolledAt = 0;
+            QString error;
+            auto captured = captureScroll(
+                pdf, 1, pdf.window.backingScaleFactor,
+                ^(int) {
+                  scrollChanges->clear();
+                  scrolledAt = CMTimeGetSeconds(
+                      CMClockGetTime(CMClockGetHostTimeClock()));
+                  NSPoint origin = clip.bounds.origin;
+                  origin.y -= 850;
+                  [clip scrollToPoint:origin];
+                },
+                error);
+            QVERIFY2(captured, qPrintable(error));
             QVERIFY2(!stateChanges.isEmpty(),
                      "Scrolling must still update the reader UI");
             std::lock_guard lock(captured->mutex);
@@ -839,6 +778,68 @@ class AdapterTest : public QObject {
             degraded |= intermediateError >= 1;
         }
         QVERIFY2(!degraded, "Scrolling exposes a transient degraded frame");
+    }
+    void fastInvertedScrolling() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (tab->view()->pageCount() < 750)
+            QSKIP("Fast scrolling needs an extended range of uncached pages");
+        activateNativeWindow(application_->windowFor(tab));
+        auto *pdf = native(tab->view());
+        tab->setAppearance(AppearanceMode::Inverted);
+        const int startPage = std::min(7296, tab->view()->pageCount() - 750);
+        bool flashed = false;
+        const double strides[] = {-380, -850, 2300, -380, -850, -2300};
+        for (int run = 0; run < 6; ++run) {
+            const int page = startPage + 125 * run;
+            const ZoomState zoom{ZoomMode::Manual, run < 3 ? 1.35 : .8};
+            QVERIFY(tab->navigate({{page, {0, .4}}, zoom}));
+            NSClipView *clip = pdf.documentView.enclosingScrollView.contentView;
+            double stride = strides[run];
+            constexpr int steps = 45;
+            QString error;
+            auto captured = captureScroll(
+                pdf, steps, 1,
+                ^(int) {
+                  NSPoint origin = clip.bounds.origin;
+                  origin.y += stride;
+                  [clip scrollToPoint:origin];
+                },
+                error);
+            QVERIFY2(captured, qPrintable(error));
+            QVERIFY(std::abs(tab->view()->captureState().anchor.page - page) >
+                    15);
+
+            std::lock_guard lock(captured->mutex);
+            const auto &frames = captured->frames;
+            QVERIFY2(frames.size() >= 20,
+                     "Expected a sequence of scrolling frames");
+            int longestBand = 0;
+            for (const auto &frame : frames) {
+                // Paper flashes occupy a wide, continuous band. White glyphs
+                // and the narrow gap between pages don't meet this threshold.
+                int band = 0;
+                for (int y = 0; y < frame.height(); y += 2) {
+                    int white = 0, samples = 0;
+                    for (int x = frame.width() / 4; x < 3 * frame.width() / 4;
+                         x += 4) {
+                        const auto pixel = frame.pixel(x, y);
+                        white += qRed(pixel) >= 249 && qGreen(pixel) >= 249 &&
+                                 qBlue(pixel) >= 249;
+                        ++samples;
+                    }
+                    band = white * 100 >= samples * 97 ? band + 2 : 0;
+                    longestBand = std::max(longestBand, band);
+                }
+            }
+            qInfo() << "Fast inverted scroll run/frames/white band (points)"
+                    << run << frames.size() << longestBand;
+            flashed |= longestBand >= 24;
+        }
+        QVERIFY2(!flashed, "Inverted scrolling exposes white paper");
     }
     void pageImageBudget() {
         QTemporaryDir temp;

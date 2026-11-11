@@ -27,7 +27,7 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-v1.1-rc")
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.1-rc3")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.1-rc4")
     parser.add_argument("--notice-sources", type=Path, required=True)
     parser.add_argument(
         "--manual", type=Path, required=True, help="Readable copy of the supplied ARM manual"
@@ -35,8 +35,8 @@ def main():
     parser.add_argument(
         "--qt-prefix", type=Path, help="CMAKE_PREFIX_PATH for the selected Qt toolchain"
     )
-    parser.add_argument("--version", default="v1.1-rc3")
-    parser.add_argument("--build-number", type=int, default=4)
+    parser.add_argument("--version", default="v1.1-rc4")
+    parser.add_argument("--build-number", type=int, default=5)
     args = parser.parse_args()
     if args.build_number < 1:
         parser.error("Build number must be positive")
@@ -89,6 +89,7 @@ def main():
             "largeDocumentAcceptance",
             "largeDocumentLifecycle",
             "scrollingPixels",
+            "fastInvertedScrolling",
         ],
     )
     if sha256(manual) != original_hash:
