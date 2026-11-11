@@ -1,6 +1,7 @@
 #include "app/application_controller.h"
 #include "main_window.h"
 #include "pdf_view.h"
+#include "platform/application_events.h"
 #include "ui/tab_controller.h"
 
 #include <QAction>
@@ -475,6 +476,7 @@ void MainWindow::rebuildWindowMenu() {
         });
     }
     move->setEnabled(activeTab() && !move->actions().isEmpty());
+#ifndef Q_OS_MACOS
     windowMenu_->addSeparator();
     for (auto *window : application_.windows()) {
         auto *action = windowMenu_->addAction(window->windowTitle());
@@ -489,6 +491,7 @@ void MainWindow::rebuildWindowMenu() {
             target->activateWindow();
         });
     }
+#endif
 }
 void MainWindow::closeEvent(QCloseEvent *event) {
     for (auto *tab : tabs())
@@ -501,8 +504,12 @@ bool MainWindow::event(QEvent *event) {
     if (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
         event->type() == QEvent::WindowStateChange)
         application_.stateChanged();
-    if (event->type() == QEvent::WindowActivate)
+    if (event->type() == QEvent::WindowActivate) {
+#ifdef Q_OS_MACOS
+        setNativeWindowMenu(windowMenu_);
+#endif
         application_.markActive(activeTab());
+    }
     return QMainWindow::event(event);
 }
 

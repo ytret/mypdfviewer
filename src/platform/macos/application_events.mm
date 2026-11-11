@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #include <QApplication>
 #include <QFontDatabase>
+#include <QMenu>
 #include <QPointer>
 #include <QTimer>
 #import <objc/runtime.h>
@@ -55,6 +56,30 @@ void configureApplicationUi() {
     // independent.
     font.setPointSizeF(NSFont.systemFontSize);
     QApplication::setFont(font);
+}
+
+void setNativeWindowMenu(QMenu *menu) {
+    NSMenu *nativeMenu = menu ? menu->toNSMenu() : nil;
+    const SEL minimizeAction = @selector(performMiniaturize:);
+    if (nativeMenu && [nativeMenu indexOfItemWithTarget:nil
+                                              andAction:minimizeAction] == -1) {
+        // AppKit augments these standard items with the system tiling commands.
+        auto *minimize = [[NSMenuItem alloc] initWithTitle:@"Minimize"
+                                                    action:minimizeAction
+                                             keyEquivalent:@"m"];
+        auto *zoom = [[NSMenuItem alloc] initWithTitle:@"Zoom"
+                                                action:@selector(performZoom:)
+                                         keyEquivalent:@""];
+        auto *front =
+            [[NSMenuItem alloc] initWithTitle:@"Bring All to Front"
+                                       action:@selector(arrangeInFront:)
+                                keyEquivalent:@""];
+        [nativeMenu insertItem:minimize atIndex:0];
+        [nativeMenu insertItem:zoom atIndex:1];
+        [nativeMenu insertItem:front atIndex:2];
+        [nativeMenu insertItem:NSMenuItem.separatorItem atIndex:3];
+    }
+    if (NSApp.windowsMenu != nativeMenu) NSApp.windowsMenu = nativeMenu;
 }
 
 std::unique_ptr<ApplicationEvents>

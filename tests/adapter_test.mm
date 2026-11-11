@@ -735,6 +735,15 @@ class AdapterTest : public QObject {
                     QTRY_VERIFY([NSApp.mainMenu itemWithTitle:title] != nil);
                     QVERIFY(![NSApp.mainMenu itemWithTitle:title].hidden);
                 }
+                QTRY_VERIFY(NSApp.windowsMenu ==
+                            [NSApp.mainMenu itemWithTitle:@"Window"].submenu);
+                for (auto *listedTab : {first, second}) {
+                    NSWindow *listedWindow = native(listedTab->view()).window;
+                    const auto index = [NSApp.windowsMenu
+                        indexOfItemWithTarget:listedWindow
+                                    andAction:@selector(makeKeyAndOrderFront:)];
+                    QVERIFY(index >= 0);
+                }
                 tab->focusOutlineSearch();
                 QTest::qWait(10);
                 QVERIFY(![NSApp.mainMenu itemWithTitle:@"View"].hidden);
@@ -760,6 +769,46 @@ class AdapterTest : public QObject {
         second->view()->focusDocument();
         QTRY_VERIFY([NSApp.mainMenu itemWithTitle:@"View"] != nil);
         QVERIFY(![NSApp.mainMenu itemWithTitle:@"View"].hidden);
+
+        NSView *view = native(second->view());
+        NSWindow *reader = view.window;
+        NSMenu *menu = [NSApp.mainMenu itemWithTitle:@"Window"].submenu;
+        QVERIFY(menu && NSApp.windowsMenu == menu);
+        __block bool hasTilingCommands = false;
+        __block bool hasTabCommands = false;
+        auto *inspectMenu = [NSTimer
+            timerWithTimeInterval:0.15
+                          repeats:NO
+                            block:^(NSTimer *) {
+                              auto *tiling =
+                                  [menu itemWithTitle:@"Move & Resize"];
+                              hasTilingCommands =
+                                  tiling && !tiling.hidden &&
+                                  tiling.submenu.numberOfItems > 0;
+                              hasTabCommands =
+                                  [menu itemWithTitle:@"Select Next Tab"] !=
+                                  nil;
+                              [menu cancelTracking];
+                            }];
+        [NSRunLoop.currentRunLoop addTimer:inspectMenu
+                                   forMode:NSRunLoopCommonModes];
+        [menu popUpMenuPositioningItem:nil
+                            atLocation:NSMakePoint(20, 20)
+                                inView:view];
+        QVERIFY(hasTilingCommands);
+        QVERIFY(hasTabCommands);
+
+        sendKey(native(second->view()), @"m", @"m", 46,
+                NSEventModifierFlagCommand);
+        QTRY_VERIFY(reader.miniaturized);
+        NSMenu *restoreMenu = [NSApp.mainMenu itemWithTitle:@"Window"].submenu;
+        QVERIFY(restoreMenu && NSApp.windowsMenu == restoreMenu);
+        const auto restoreIndex = [restoreMenu
+            indexOfItemWithTarget:reader
+                        andAction:@selector(makeKeyAndOrderFront:)];
+        QVERIFY(restoreIndex >= 0);
+        [restoreMenu performActionForItemAtIndex:restoreIndex];
+        QTRY_VERIFY(!reader.miniaturized);
     }
     void scrollingPixels() {
         auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");

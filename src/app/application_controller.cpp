@@ -34,6 +34,10 @@ ApplicationController::ApplicationController(QObject *parent)
     quit->setShortcut(QKeySequence::Quit);
     quit->setMenuRole(QAction::QuitRole);
     connect(quit, &QAction::triggered, qApp, &QApplication::quit);
+#ifdef Q_OS_MACOS
+    defaultWindowMenu_ = defaultMenu_->addMenu("Window");
+    setNativeWindowMenu(defaultWindowMenu_);
+#endif
     addAboutAction(defaultMenu_);
     saveTimer_.setSingleShot(true);
     saveTimer_.setInterval(600);
@@ -49,6 +53,9 @@ ApplicationController::~ApplicationController() {
     qApp->removeEventFilter(this);
     while (!windows_.isEmpty())
         delete windows_.last();
+#ifdef Q_OS_MACOS
+    setNativeWindowMenu(nullptr);
+#endif
     delete defaultMenu_;
 }
 
@@ -75,6 +82,9 @@ MainWindow *ApplicationController::createWindow() {
                 defaultMenu_->removeAction(action);
             for (auto *action : actions)
                 defaultMenu_->addAction(action);
+#ifdef Q_OS_MACOS
+            setNativeWindowMenu(defaultWindowMenu_);
+#endif
         });
     });
     window->show();

@@ -9,6 +9,7 @@
 
 class MainWindow;
 class TabController;
+class QMenu;
 class QMenuBar;
 class ApplicationEvents;
 
@@ -56,5 +57,8 @@ class ApplicationController final : public QObject {
     quint64 activity_ = 0;
     bool shuttingDown_ = false;
     QMenuBar *defaultMenu_;
+#ifdef Q_OS_MACOS
+    QMenu *defaultWindowMenu_;
+#endif
     std::unique_ptr<ApplicationEvents> events_;
 };
