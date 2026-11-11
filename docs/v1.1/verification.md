@@ -8,9 +8,10 @@ scrolling slowdown after switching appearances on that manual. Rc7 reduces
 frame delays during continuous scrolling on the 120 Hz display. Rc8 addresses
 white paper and smaller Normal-mode thumbnails seen during Inverted scrolling
 at 135% in the manual. Rc9 addresses stutter between swipes and repeated page
-lookups during scrolling.
-Deliver only a candidate whose complete release workflow passes; its generated
-logs and manifest identify the exact verified build.
+lookups during scrolling. Rc10 reduces visibility checks as the gap between
+pages scrolls into view. The developer reported occasional trackpad scrolling
+stutter and requested that v1.1 ship with that issue open. The release workflow
+generates logs and a manifest identifying the verified build.
 
 ## Findings and changes
 
@@ -216,12 +217,12 @@ actual AppKit and Qt activation checks. A fresh keyboard-only launch passed.
 The final release workflow reruns all seven CTest groups, large-manual
 acceptance/reload/lifecycle, the twelve-jump sharpness capture, and the
 six-burst inverted and sustained scrolling captures before packaging. Its logs are authoritative for
-the exact candidate, rather than the historical development runs.
+the packaged build.
 Commands and artifact descriptions are in the
-[release candidate guide](release-candidate.md). After a successful release run,
-the authoritative evidence is generated alongside the candidate:
+[release guide](release-candidate.md). The workflow writes the evidence
+alongside the app:
 
-- `build-release/v1.1-rc10/logs/tests.log` and `tests.xml` contain all seven CTest groups.
+- `build-release/v1.1/logs/tests.log` and `tests.xml` contain all seven CTest groups.
 - `logs/large-document.log`: supplied manual acceptance, lifecycle, sharpness, and inverted white-flash checks.
 - `logs/sustained-scroll.log`: sustained scrolling through the register tables in both appearances.
 - `logs/package.log`: dependency/notices and strict signature verification.
@@ -233,7 +234,7 @@ the authoritative evidence is generated alongside the candidate:
 The session schema remains version 1. Existing state/restoration tests cover
 round trips, missing documents, overrides, and duplicate resume ownership.
 Use a separate state directory for optional manual testing, as described in the
-guide. No final release tag is created until acceptance.
+guide.
 
 ## Developer acceptance record
 

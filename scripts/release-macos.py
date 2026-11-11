@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, test and archive a standalone macOS release candidate. Never tags Git."""
+"""Build, test and archive a standalone macOS release. Never tags Git."""
 
 import argparse
 import datetime
@@ -27,7 +27,7 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-v1.1-rc")
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.1-rc10")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "build-release/v1.1")
     parser.add_argument("--notice-sources", type=Path, required=True)
     parser.add_argument(
         "--manual", type=Path, required=True, help="Readable copy of the supplied ARM manual"
@@ -35,8 +35,8 @@ def main():
     parser.add_argument(
         "--qt-prefix", type=Path, help="CMAKE_PREFIX_PATH for the selected Qt toolchain"
     )
-    parser.add_argument("--version", default="v1.1-rc10")
-    parser.add_argument("--build-number", type=int, default=11)
+    parser.add_argument("--version", default="v1.1")
+    parser.add_argument("--build-number", type=int, default=12)
     args = parser.parse_args()
     if args.build_number < 1:
         parser.error("Build number must be positive")
@@ -158,7 +158,7 @@ def main():
     (output / "SHA256SUMS").write_text(
         f"{sha256(archive)}  {archive.name}\n{sha256(output / 'manifest.json')}  manifest.json\n"
     )
-    print(f"Release candidate ready for user testing: {bundle}\nArchive: {archive}")
+    print(f"Packaged app: {bundle}\nArchive: {archive}")
 
 
 if __name__ == "__main__":

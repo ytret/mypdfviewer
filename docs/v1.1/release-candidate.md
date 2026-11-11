@@ -1,10 +1,11 @@
-# macOS v1.1 release candidate
+# macOS v1.1 release
 
-The candidate is **v1.1-rc10**, a bugfix release for macOS 15 or later. The bundle
-version is 1.1, build 11. Rc10 lets prepared pages scroll through the gap up
-to the next page before PDFKit checks visibility again.
+**v1.1** is a bugfix release for macOS 15 or later. The bundle version is 1.1,
+build 12. It ships the rendering and interaction changes from v1.1-rc10.
+The developer reported occasional trackpad scrolling stutter in the large ARM
+manual and requested release with that issue open.
 
-## Changes to test
+## Changes
 
 1. Failed PDF updates show a compact banner above the retained document.
 2. Newly revealed pages use a display-density temporary image rendered by
@@ -53,9 +54,8 @@ PDF renderer remains native PDFKit and source documents remain read-only.
 ## Build and package
 
 Use Apple's Command Line Tools, CMake, Python 3, and a single Qt 6.8+ toolchain.
-The verified toolchain for the previous candidate, also used for this work, is
-Homebrew Qt 6.12.0 on Apple Silicon / macOS 15.7.9. Do not mix Qt installations in
-a build directory.
+Use Homebrew Qt 6.12.0 on Apple Silicon / macOS 15.7.9 to reproduce the release.
+Use a separate build directory for each Qt installation.
 
 With matching dependency notices already prepared:
 
@@ -64,10 +64,10 @@ MACDEPLOYQT=/opt/homebrew/bin/macdeployqt python3 scripts/release-macos.py \
   --qt-prefix /opt/homebrew/opt/qtbase \
   --notice-sources build-notice-sources \
   --manual 'build-native/Arm A-profile - Architecture Reference Manual - M.a.a - DDI0487.pdf' \
-  --output-dir build-release/v1.1-rc10
+  --output-dir build-release/v1.1
 ```
 
-The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc10/`. Supply a new
+The defaults use `build-v1.1-rc/` and `build-release/v1.1/`. Supply a new
 `--output-dir` for each additional run to preserve earlier packages and logs.
 The workflow builds Release, runs all
 seven CTest groups (including the new regression cases), runs large-manual
@@ -84,10 +84,10 @@ The ScreenCaptureKit dependency is used only by the regression test executable,
 which captures its own test windows; it is not linked into the shipped app.
 
 Outputs include `My PDF Viewer.app`,
-`MyPDFViewer-v1.1-rc10-macOS-arm64.zip` (architecture follows host),
+`MyPDFViewer-v1.1-macOS-arm64.zip` (architecture follows host),
 `manifest.json`, `SHA256SUMS`, `TESTING.md`, and `logs/`.
 
-## Final user checks
+## Manual regression checks
 
 Launch the packaged app with separate reading state if desired:
 
@@ -102,7 +102,7 @@ settings:
 - 27-inch 4K monitor, “Looks like” 2304 × 1296.
 - 15-inch MacBook Air M4 built-in display, “Looks like” 1440 × 932.
 
-Check all nine reports.
+Use these steps to reproduce the reported issues.
 
 - Trigger an invalid update on a copy of a PDF. The banner should be compact,
   the previous PDF should stay readable, and Retry/Locate should work. Restore a
@@ -134,9 +134,5 @@ Check all nine reports.
   confirm that selection/copying and reading positions survive the changes.
 
 Also reopen an existing v1 session and exercise normal navigation, duplicates,
-reload, and quit/restart. Automated success does not replace these physical
-display, intermittent-menu, and Preview-comparison checks.
-
-Record acceptance or remaining defects against each bug in the
-[verification notes](verification.md). Do not call the final v1.1 release accepted
-until the developer has completed the visual checks.
+reload, and quit/restart. See the [verification notes](verification.md) for
+automated evidence and physical display, menu, and Preview comparisons.

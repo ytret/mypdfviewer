@@ -5,16 +5,15 @@ The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds a
 actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
 application shell, reading/navigation, appearance/persistence, and file lifecycle
 from [SPEC-v1.md](docs/v1/SPEC-v1.md) §10.1–6 are implemented, including
-automated packaging and acceptance checks. The v1.1 candidate covers the seven
-[reported bugs](docs/v1/BUGS-IN-v1.md), including the latest Fit Width resize fix.
-Visual review of the resize fix is pending.
+automated packaging and acceptance checks. v1.1 is a bugfix release with changes
+to scrolling, Fit Width resizing, Inverted rendering, and the macOS interface.
 See the [adapter notes](docs/v1/adapter-foundation.md),
 [application-shell notes](docs/v1/application-shell.md),
 [reading/navigation notes](docs/v1/reading-navigation.md),
 [appearance/persistence notes](docs/v1/appearance-persistence.md), and
 [file lifecycle notes](docs/v1/file-lifecycle.md) for architecture and verification.
-See the [v1.1 release candidate guide](docs/v1.1/release-candidate.md) for
-packaging, bugfix verification, and remaining visual checks.
+See the [v1.1 release guide](docs/v1.1/release-candidate.md) for packaging,
+verification, and the known scrolling issue.
 The Linux adapter remains deferred.
 
 ## Development with Nix
@@ -80,12 +79,10 @@ environment's Qt installation, not standalone distributable bundles.
   Invalid or incomplete updates keep the previous version visible with **Retry** and **Locate…**.
   Shortened documents clamp the position and remove history entries for missing pages.
 
-Normal mode uses PDFKit's default text rendering with no PDF bitmap intermediate.
-Inversion applies a display-scale-aware Core Image filter chain in sRGB to the
-native document view's displayed contents; turning it off removes the filters.
-It does not change the document or rerender
-it using another PDF engine. Compare physical page size manually with Preview;
-zoom percentage labels need not correspond between applications.
+PDFKit draws pages in both modes. Inversion applies inside the native page
+drawing context. Newly visible pages can use a temporary PDFKit image while the
+native tiles arrive. Compare physical page size manually with Preview because
+zoom percentages can differ between applications.
 
 There is no save, annotation, or markup UI. Form widgets are made read-only in
 memory. Password-protected PDFs currently produce an explanatory error. The
