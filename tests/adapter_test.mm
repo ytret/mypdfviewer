@@ -34,6 +34,7 @@
 #include <atomic>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <vector>
 
 #import <AppKit/AppKit.h>
@@ -969,6 +970,8 @@ class AdapterTest : public QObject {
                     blankSince = 0;
             }
             QCOMPARE(handlerTimes.size(), size_t(steps));
+            const double totalHandlerTime =
+                std::accumulate(handlerTimes.begin(), handlerTimes.end(), 0.0);
             std::sort(handlerTimes.begin(), handlerTimes.end());
             const double median = handlerTimes[steps / 2];
             QVERIFY2(!frameGaps.empty(), "Capture must show changing content");
@@ -983,6 +986,8 @@ class AdapterTest : public QObject {
                 << frameGaps[frameGaps.size() / 2] * 1000
                 << frameGaps[frameGaps.size() * 9 / 10] * 1000
                 << frameGaps.back() * 1000 << visibilityUpdates;
+            qInfo() << "Sustained scroll run/total handler ms" << run
+                    << totalHandlerTime * 1000;
             QVERIFY2(movingFrames >= 40 &&
                          captured->times.back() >= eventTimes.back() - .15,
                      "Capture must cover the sustained scrolling sequence");
@@ -1048,6 +1053,84 @@ class AdapterTest : public QObject {
         QVERIFY(!clip.postsBoundsChangedNotifications);
         QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications, 500);
         QCOMPARE(tab->view()->captureState().anchor.page, page);
+    }
+
+    void preparedScrollPagePixels_data() {
+        QTest::addColumn<bool>("narrowWindow");
+        QTest::newRow("register-tables") << false;
+        QTest::newRow("72-percent") << true;
+    }
+    void preparedScrollPagePixels() {
+        QFETCH(bool, narrowWindow);
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (tab->view()->pageCount() < 14600)
+            QSKIP("Prepared page checks use the ARM manual's register tables");
+        auto *window = application_->windowFor(tab);
+        window->resize(narrowWindow ? QSize(655, 832) : QSize(1380, 980));
+        activateNativeWindow(window);
+        for (const bool inverted : {false, true}) {
+            tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                        : AppearanceMode::Normal);
+            PDFView *pdf = native(tab->view());
+            const int page = narrowWindow ? (inverted ? 8316 : 8282)
+                                          : (inverted ? 14566 : 14557);
+            const double zoom = narrowWindow ? .72 : 1.76;
+            const int delta = narrowWindow ? -55 : 115;
+            QVERIFY(tab->navigate(
+                {{page, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
+            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            QString error;
+            double __block installedAt = 0;
+            int __block remaining = narrowWindow ? 0 : 3;
+            auto captured = captureScroll(
+                pdf, 90, 1,
+                ^(int) {
+                  if (installedAt) return;
+                  CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                      nullptr, kCGScrollEventUnitPixel, 1, delta);
+                  [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                  CFRelease(wheel);
+                  for (CALayer *layer in pdf.documentView.layer.sublayers)
+                      if ([NSStringFromClass(layer.class)
+                              isEqualToString:@"PreparedScrollPage"] &&
+                          remaining-- == 0)
+                          installedAt = CMTimeGetSeconds(
+                              CMClockGetTime(CMClockGetHostTimeClock()));
+                },
+                error, 1.0 / 120.0);
+            QVERIFY2(captured, qPrintable(error));
+            QVERIFY(installedAt > 0);
+            std::lock_guard lock(captured->mutex);
+            QVERIFY(!captured->frames.empty());
+            const QImage &settled = captured->frames.back();
+            // The first presentation can still show the preceding wheel
+            // event. Use the last frame before the preview hands back to
+            // PDFKit.
+            const QImage *preview = nullptr;
+            for (size_t i = 0; i < captured->times.size(); ++i) {
+                const double delay = captured->times[i] - installedAt;
+                if (delay >= 0 && delay <= .13) preview = &captured->frames[i];
+            }
+            QVERIFY(preview);
+            // The scrollbars fade independently of the page after the gesture.
+            const int edge = std::ceil([NSScroller
+                scrollerWidthForControlSize:NSControlSizeRegular
+                              scrollerStyle:scroll.scrollerStyle]);
+            const int width = settled.width() - edge;
+            const int height = settled.height() - edge;
+            double pixelError = 0;
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                    pixelError += std::abs(qGray(preview->pixel(x, y)) -
+                                           qGray(settled.pixel(x, y)));
+            pixelError /= width * height;
+            qInfo() << "Prepared page mode/error" << inverted << pixelError;
+            QVERIFY(pixelError < 1);
+        }
     }
 
     void scrollingAcrossPageGap() {
@@ -1176,7 +1259,13 @@ class AdapterTest : public QObject {
             longestBand < visibleWhitePaper,
             "Inverted page transitions expose white paper or a white image");
     }
-    void invertedLateThumbnail() {
+    void lateThumbnail_data() {
+        QTest::addColumn<bool>("inverted");
+        QTest::newRow("normal") << false;
+        QTest::newRow("inverted") << true;
+    }
+    void lateThumbnail() {
+        QFETCH(bool, inverted);
         QTemporaryDir temp;
         const auto path = temp.filePath("late-thumbnail.pdf");
         QFile file(path);
@@ -1189,9 +1278,9 @@ class AdapterTest : public QObject {
         window->resize(1095, 923);
         activateNativeWindow(window);
         QTRY_VERIFY(tab->view()->isReady());
-        tab->setAppearance(AppearanceMode::Inverted);
-        QVERIFY(
-            tab->navigate({{0, {0, 0}}, ZoomState{ZoomMode::Manual, 1.35}}));
+        tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                    : AppearanceMode::Normal);
+        QVERIFY(tab->navigate({{0, {0, 0}}, ZoomState{ZoomMode::Manual, .72}}));
         PDFView *pdf = native(tab->view());
         const auto findPaper = [pdf]() -> CALayer * {
             PDFPage *page = [pdf.document pageAtIndex:0];
@@ -1214,7 +1303,7 @@ class AdapterTest : public QObject {
         CALayer *paper = findPaper();
         CALayer *thumbnail = [CALayer layer];
         QImage raw(320, 800, QImage::Format_ARGB32);
-        raw.fill(Qt::white);
+        raw.fill(Qt::magenta);
         id rawPixels = CFBridgingRelease(raw.toCGImage());
         QString error;
         auto captured = captureScroll(
@@ -1224,10 +1313,14 @@ class AdapterTest : public QObject {
               // smaller, normal-color bitmap after entering the layer tree.
               [CATransaction begin];
               [CATransaction setDisableActions:YES];
-              thumbnail.frame = paper.frame;
+              NSRect frame = paper.frame;
+              frame.size.width *= .6;
+              frame.size.height *= .6;
+              thumbnail.frame = frame;
+              thumbnail.zPosition = 10;
+              [paper.superlayer addSublayer:thumbnail];
               thumbnail.backgroundColor =
                   CGColorGetConstantColor(kCGColorWhite);
-              [paper.superlayer addSublayer:thumbnail];
               thumbnail.contentsScale = 1;
               thumbnail.contentsGravity = kCAGravityTopLeft;
               thumbnail.contents = rawPixels;
@@ -1237,13 +1330,24 @@ class AdapterTest : public QObject {
             error);
         QVERIFY2(captured, qPrintable(error));
         QVERIFY(thumbnail.contents == rawPixels);
+        QCOMPARE(thumbnail.opacity, 0.0f);
         std::lock_guard lock(captured->mutex);
         QVERIFY(captured->frames.size() >= 2);
-        int longestBand = 0;
-        for (const auto &frame : captured->frames)
-            longestBand = std::max(longestBand, whitePaperBand(frame, .08, .3));
-        QVERIFY2(longestBand < visibleWhitePaper,
-                 "A late native thumbnail overlays the inverted page");
+        for (const auto &frame : captured->frames) {
+            int thumbnailPixels = 0;
+            for (int y = 0; y < frame.height(); y += 4)
+                for (int x = 0; x < frame.width(); x += 4) {
+                    const auto pixel = frame.pixel(x, y);
+                    thumbnailPixels += qRed(pixel) > 230 &&
+                                       qBlue(pixel) > 230 && qGreen(pixel) < 25;
+                }
+            QVERIFY2(
+                thumbnailPixels == 0,
+                "A late native thumbnail overlays the page at its old size");
+            if (inverted)
+                QVERIFY2(whitePaperBand(frame, .25, .4) < visibleWhitePaper,
+                         "A late native thumbnail exposes white paper");
+        }
     }
     void pageImageBudget() {
         QTemporaryDir temp;
