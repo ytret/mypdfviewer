@@ -15,26 +15,37 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
 
-if(NOT APPLE)
-    message(FATAL_ERROR "This rendering experiment requires macOS and PDFKit. The Linux adapter is not implemented yet.")
+if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+    set(PLATFORM_SOURCES src/platform/macos/pdf_view.mm)
+    set(APPLICATION_EVENTS src/platform/macos/application_events.mm)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
+    set(PLATFORM_SOURCES src/platform/linux/pdf_view.cpp)
+    set(APPLICATION_EVENTS src/platform/linux/application_events.cpp)
+else()
+    message(FATAL_ERROR "Supported platforms are macOS and Linux")
 endif()
-
-enable_language(OBJCXX)
-set(CMAKE_OBJCXX_STANDARD 20)
-set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 
 set(CMAKE_AUTOMOC ON)
 add_library(pdf_adapter STATIC
     src/pdf_view.h
     src/documents/file_snapshot.cpp src/documents/file_snapshot.h
     src/documents/pdf_document.h
-    src/platform/macos/pdf_view.mm
+    ${PLATFORM_SOURCES}
 )
 target_include_directories(pdf_adapter PUBLIC src)
 target_compile_options(pdf_adapter PRIVATE -Wall -Wextra -Wpedantic
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
-target_link_libraries(pdf_adapter PUBLIC Qt6::Widgets
-    "-framework AppKit" "-framework PDFKit" "-framework QuartzCore")
+target_link_libraries(pdf_adapter PUBLIC Qt6::Widgets)
+if(APPLE)
+    target_link_libraries(pdf_adapter PUBLIC
+        "-framework AppKit" "-framework PDFKit" "-framework QuartzCore")
+else()
+    target_link_libraries(pdf_adapter PUBLIC Qt6::Pdf)
+endif()
 
 add_library(reader_shell STATIC
     src/app/application_controller.cpp src/app/application_controller.h
@@ -43,7 +54,7 @@ add_library(reader_shell STATIC
     src/state/state_store.cpp src/state/state_store.h
     src/ui/tab_controller.cpp src/ui/tab_controller.h
     src/main_window.cpp src/main_window.h
-    src/platform/macos/application_events.mm
+    ${APPLICATION_EVENTS}
 )
 target_link_libraries(reader_shell PUBLIC pdf_adapter)
 target_compile_options(reader_shell PRIVATE -Wall -Wextra -Wpedantic
@@ -64,7 +75,12 @@ set_target_properties(mypdfviewer PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/Info.plist.in"
 )
 
-install(TARGETS mypdfviewer BUNDLE DESTINATION .)
+include(GNUInstallDirs)
+install(TARGETS mypdfviewer BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(FILES resources/dev.ytret.mypdfviewer.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -75,13 +91,20 @@ if(BUILD_TESTING)
     qt_add_executable(navigation_test tests/navigation_test.cpp)
     target_link_libraries(navigation_test PRIVATE reader_shell Qt6::Test)
     add_test(NAME navigation_logic COMMAND navigation_test)
-    qt_add_executable(adapter_test tests/adapter_test.mm)
-    target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
-    target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test "-framework ScreenCaptureKit" "-framework CoreMedia" "-framework CoreVideo")
-    add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor liveResizeFitWidth renderingPixels pageImageBudget invertedLateThumbnail)
-    add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle nativeMenuActivation)
-    add_test(NAME reading_navigation COMMAND adapter_test readingNavigation)
-    add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery)
-    add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
-    set_tests_properties(file_lifecycle adapter_foundation application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    if(APPLE)
+        qt_add_executable(adapter_test tests/adapter_test.mm)
+        target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
+        target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test "-framework ScreenCaptureKit" "-framework CoreMedia" "-framework CoreVideo")
+        add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor liveResizeFitWidth renderingPixels pageImageBudget invertedLateThumbnail)
+        add_test(NAME application_shell COMMAND adapter_test applicationShell failedOpenAndLifecycle nativeMenuActivation)
+        add_test(NAME reading_navigation COMMAND adapter_test readingNavigation)
+        add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery)
+        add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
+        set_tests_properties(file_lifecycle adapter_foundation application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    else()
+        qt_add_executable(linux_adapter_test tests/linux_adapter_test.cpp)
+        target_link_libraries(linux_adapter_test PRIVATE reader_shell Qt6::Test)
+        add_test(NAME linux_adapter COMMAND linux_adapter_test)
+        set_tests_properties(linux_adapter PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    endif()
 endif()

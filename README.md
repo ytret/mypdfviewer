@@ -1,8 +1,9 @@
 # My PDF Viewer
 
-A macOS 15+ read-only PDF viewer under development.
-The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds an
-actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
+A read-only PDF viewer for macOS 15+ and Arch Linux, under development.
+The shared shell is C++20 / Qt 6 Widgets. The macOS adapter embeds Apple's
+PDFKit `PDFView`; the Linux adapter renders with Qt PDF (PDFium).
+The macOS adapter foundation,
 application shell, reading/navigation, appearance/persistence, and file lifecycle
 from [SPEC-v1.md](docs/v1/SPEC-v1.md) §10.1–6 are implemented, including
 automated packaging and acceptance checks. v1.1 is a bugfix release with changes
@@ -14,19 +15,25 @@ See the [adapter notes](docs/v1/adapter-foundation.md),
 [file lifecycle notes](docs/v1/file-lifecycle.md) for architecture and verification.
 See the [v1.1 release guide](docs/v1.1/release-candidate.md) for packaging,
 verification, and the known scrolling issue.
-The Linux adapter remains deferred.
+The Linux adapter supports continuous scrolling, page labels, bookmarks, internal
+links, text selection within a page, zoom, inversion, and the shared tab,
+persistence, and reload features. See the [Linux notes](docs/linux.md) for
+implementation details and limitations.
 
 ## Development with Nix
 
 The flake follows the development-shell pattern in `fcvm` and `kernel`, including
 four host systems and optional `flake.local.nix` additions. Its nixpkgs lock is
-the same as `fcvm`'s. The shell is available on Linux, but the current application
-requires macOS. Nix provides Qt, the compiler, build tools, and the macOS SDK.
+the same as `fcvm`'s. Nix provides Qt, the compiler, build tools, and either
+Qt PDF on Linux or the macOS SDK on macOS.
 
 ```sh
 nix develop
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
+# Linux:
+./build/mypdfviewer /path/to/document.pdf
+# macOS:
 ./build/mypdfviewer.app/Contents/MacOS/mypdfviewer /path/to/document.pdf
 ```
 
@@ -35,7 +42,31 @@ includes untracked sources. Do not mix Homebrew and Nix dependencies in one buil
 directory. For developer-specific tools, copy `flake.local.example.nix` to
 `flake.local.nix` (untracked); use `path:.` when using that untracked override.
 
-## Build without Nix
+## Arch Linux
+
+Install the build tools and Qt dependencies. Arch ships Qt PDF in
+[`qt6-webengine`](https://archlinux.org/packages/extra/x86_64/qt6-webengine/files/);
+the application links Qt PDF, without embedding a web browser.
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja qt6-base qt6-webengine
+cmake -S . -B build-arch -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build-arch
+ctest --test-dir build-arch --output-on-failure
+./build-arch/mypdfviewer /path/to/document.pdf
+```
+
+Optional system installation includes a desktop launcher and PDF file association:
+
+```sh
+sudo cmake --install build-arch
+```
+
+For a user-local installation, configure with `-DCMAKE_INSTALL_PREFIX="$HOME/.local"`
+and install without sudo. Ensure that `$HOME/.local/bin` is in `PATH`.
+Qt 6.8 or newer, including its PDF module, is required.
+
+## Build on macOS without Nix
 
 Full Xcode is not required. Apple's Command Line Tools include the SDK and clang
 needed to link the system PDFKit framework. With Qt 6.8+ and CMake installed:
@@ -52,8 +83,13 @@ environment's Qt installation, not standalone distributable bundles.
 
 ## Controls
 
+Shortcuts below use macOS names. On Linux, use **Ctrl** in place of **Cmd**
+and **Alt** in place of **Option**; **Ctrl+Tab** switches tabs. Closing the
+last Linux window quits the application. Open PDFs from a command-line path,
+the Open dialog, or your desktop's Open With menu.
+
 - Open a PDF with **Open…**, **Cmd+O**, a command-line path, or Finder's Open With.
-- Scroll and select/copy text with PDFKit's native interaction (**Cmd+C**).
+- Scroll and select/copy text (**Cmd+C**).
 - Open multiple PDFs in tabs; reopening an open PDF focuses its most recently
   active view across windows.
 - **Duplicate Tab** (**Cmd+Shift+D**) copies position, zoom, and inversion mode.
@@ -79,13 +115,13 @@ environment's Qt installation, not standalone distributable bundles.
   Invalid or incomplete updates keep the previous version visible with **Retry** and **Locate…**.
   Shortened documents clamp the position and remove history entries for missing pages.
 
-PDFKit draws pages in both modes. Inversion applies inside the native page
+On macOS, PDFKit draws pages in both modes. Inversion applies inside the native page
 drawing context. Newly visible pages can use a temporary PDFKit image while the
 native tiles arrive. Compare physical page size manually with Preview because
 zoom percentages can differ between applications.
 
-There is no save, annotation, or markup UI. Form widgets are made read-only in
-memory. Password-protected PDFs currently produce an explanatory error. The
+There is no save, annotation, or markup UI. On macOS, form widgets are made
+read-only in memory; on Linux, forms are rendered without interactive widgets. Password-protected PDFs currently produce an explanatory error. The
 original PDF is opened for reading only and is never written by the application.
 
 ## Verification
@@ -99,5 +135,13 @@ Verified on Apple Silicon, macOS 15.7.9:
   ARM manual. Checked page entry, navigation, scrolling, 100% / fit-width zoom,
   inversion, and restoration of normal colors in the live UI.
 
-Rendering equivalence with Preview remains for manual assessment. No Linux
-application build or Linux rendering comparison has been performed.
+Verified on x86_64 Arch Linux with GCC 16.2.1 and Qt 6.12.0:
+
+- CMake/Ninja application and test builds.
+- Storage, navigation, and Linux adapter tests using Qt's offscreen platform.
+- Linux adapter checks cover labels/bookmarks, failed revision attachment,
+  restoration/resizing, zoom, rendered inversion, internal links, selection/copy,
+  and recovery after an invalid external update.
+
+Rendering equivalence with Preview and interactive Wayland/X11 desktop behavior
+remain for manual assessment. The macOS build was not rerun for the Linux changes.

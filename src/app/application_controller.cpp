@@ -14,7 +14,11 @@
 ApplicationController::ApplicationController(QObject *parent)
     : QObject(parent), defaultMenu_(new QMenuBar) {
     configureApplicationUi();
+#ifdef Q_OS_MACOS
     qApp->setQuitOnLastWindowClosed(false);
+#else
+    qApp->setQuitOnLastWindowClosed(true);
+#endif
     qApp->installEventFilter(this);
     auto *file = defaultMenu_->addMenu("File");
     auto *newWindow = file->addAction("New Window");

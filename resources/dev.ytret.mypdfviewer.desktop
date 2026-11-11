@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=My PDF Viewer
+Comment=Read-only tabbed PDF viewer
+Exec=mypdfviewer %F
+Icon=application-pdf
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupNotify=true

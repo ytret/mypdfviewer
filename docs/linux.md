@@ -1,0 +1,57 @@
+# Linux adapter
+
+The Linux build uses Qt PDF, supplied by `qt6-webengine` on Arch Linux. CMake
+selects `src/platform/linux` and links `Qt6::Pdf`; Objective-C++, Apple frameworks,
+and the native macOS tests are selected only on macOS. The shared shell and
+state format are used on both platforms.
+
+Each revision is parsed from an immutable in-memory snapshot. The Qt PDF document
+retains its backing buffer for its entire lifetime. Metadata extraction includes
+page labels and a nested bookmark outline. A replacement is parsed before it is
+attached, so failed attachments and invalid reloads preserve the previous revision.
+No PDF bytes are written back to disk.
+
+The viewport lays out pages continuously in points, using 96/72 logical pixels
+per point at 100%. Only visible pages are rendered. A per-view image cache is
+limited to 64 MiB; each page render is limited to 4096 pixels on its longest edge.
+Manual zoom, fit width, and fit page restore the normalized reading anchor after
+layout changes. Rendering composites onto white before optional RGB inversion,
+which includes text, images, and diagrams. The shared shell resolves Follow
+System into the renderer's inversion flag.
+
+Mouse dragging selects text within one page. Copy uses the system clipboard.
+Internal PDF links pass their destination and keyboard modifiers to the shared
+navigation controller; Ctrl-click opens a destination in another tab. Bookmarks
+and page entry use the same destinations as the macOS adapter.
+
+Linux uses the desktop's Qt font and application menus. Ctrl shortcuts replace
+macOS Command shortcuts, and Ctrl+Tab cycles tabs. Closing the final window exits;
+per-document reading state remains available when reopening a PDF. The installed
+desktop entry accepts multiple local PDF paths and advertises `application/pdf`.
+It does not override the user's default PDF application.
+
+## Current limits
+
+- Rendering runs on the GUI thread. Complex pages may briefly block interaction
+  on their first render; cached pages avoid that work.
+- Very high zoom magnifies the bounded page image rather than rendering tiles.
+- Text selection stays within its starting page, without selection auto-scroll.
+- External URL links are ignored. Forms and annotations have no editing UI.
+- Password-protected PDFs remain unsupported, as on macOS.
+- Automated UI tests use the offscreen platform. Wayland/X11 behavior, desktop
+  file-manager integration, mixed-DPI displays, and large-document performance
+  still need interactive verification.
+
+## Verification
+
+```sh
+cmake -S . -B build-arch -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-arch
+ctest --test-dir build-arch --output-on-failure
+```
+
+`linux_adapter_test` creates an in-memory PDF fixture with labels, bookmarks,
+text, colored content, and an internal link. Tests exercise actual metadata,
+rendered pixels, selection/clipboard, normalized restoration and resizing,
+latest-request navigation, invalid revisions, and shell reload recovery. Existing
+storage and navigation suites also run on Linux. No macOS SDK is needed.

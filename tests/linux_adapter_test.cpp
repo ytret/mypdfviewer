@@ -1,0 +1,190 @@
+#include "app/application_controller.h"
+#include "documents/document_registry.h"
+#include "main_window.h"
+#include "pdf_view.h"
+#include "ui/tab_controller.h"
+#include <QAbstractScrollArea>
+#include <QClipboard>
+#include <QFile>
+#include <QScrollBar>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+namespace {
+QByteArray fixture() {
+    const QByteArray stream = "BT /F1 20 Tf 30 550 Td (Hello Arch Linux) Tj "
+                              "ET\n1 0 0 rg 30 450 100 50 re f\n";
+    const QList<QByteArray> objects = {
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 11 0 R /PageLabels 13 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Resources << "
+        "/Font << /F1 6 0 R >> >> /Contents 7 0 R /Annots [10 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Resources << "
+        "/Font << /F1 6 0 R >> >> /Contents 8 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Resources << "
+        "/Font << /F1 6 0 R >> >> /Contents 9 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" +
+            stream + "endstream",
+        "<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" +
+            stream + "endstream",
+        "<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" +
+            stream + "endstream",
+        "<< /Type /Annot /Subtype /Link /Rect [30 350 130 400] /Dest [5 0 R "
+        "/XYZ 0 450 0] >>",
+        "<< /Type /Outlines /First 12 0 R /Last 12 0 R /Count 1 >>",
+        "<< /Title (Chapter Three) /Parent 11 0 R /Dest [5 0 R /XYZ 0 450 0] "
+        ">>",
+        "<< /Nums [0 << /S /r >>] >>"};
+    QByteArray bytes = "%PDF-1.7\n";
+    QList<int> offsets;
+    for (int i = 0; i < objects.size(); ++i) {
+        offsets.append(bytes.size());
+        bytes +=
+            QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const int xref = bytes.size();
+    bytes += "xref\n0 " + QByteArray::number(objects.size() + 1) +
+             "\n0000000000 65535 f \n";
+    for (int offset : offsets)
+        bytes +=
+            QByteArray::number(offset).rightJustified(10, '0') + " 00000 n \n";
+    bytes += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) +
+             " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) +
+             "\n%%EOF\n";
+    return bytes;
+}
+bool writePdf(const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+}
+} // namespace
+
+class LinuxAdapterTest : public QObject {
+    Q_OBJECT
+  private slots:
+    void metadataAndFailure() {
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(), 42, error);
+        QVERIFY2(revision, qPrintable(error));
+        QCOMPARE(revision->revision(), 42u);
+        QCOMPARE(revision->pageCount(), 3);
+        QCOMPARE(revision->pageLabels(), (QVector<QString>{"i", "ii", "iii"}));
+        QCOMPARE(revision->outline().size(), 1);
+        const auto &chapter = revision->outline().first();
+        QCOMPARE(chapter.title, "Chapter Three");
+        QVERIFY(chapter.destination);
+        QCOMPARE(chapter.destination->anchor.page, 2);
+        QVERIFY(std::abs(chapter.destination->anchor.position.y() - .25) < .01);
+        QVERIFY(!preparePdfDocumentBytes("not a PDF", 43, error));
+        QVERIFY(!error.isEmpty());
+        auto view = createPdfView();
+        QVERIFY(view->attachRevision(revision, error));
+        QVERIFY(error.isEmpty());
+        QVERIFY(!view->attachRevision({}, error));
+        QCOMPARE(view->revision(), revision);
+        auto broken = std::make_shared<PdfDocument>(44, QByteArray("bad"),
+                                                    QVector<QString>{"1"},
+                                                    QVector<OutlineNode>{});
+        QVERIFY(!view->attachRevision(broken, error));
+        QCOMPARE(view->revision(), revision);
+        QVERIFY(!view->navigate({{3, {}}, {}}));
+        QVERIFY(!view->navigate({{-1, {}}, {}}));
+    }
+    void readingAndRendering() {
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(), 1, error);
+        auto view = createPdfView();
+        view->resize(640, 480);
+        QVERIFY(view->attachRevision(revision, error));
+        view->show();
+        auto *area = view->findChild<QAbstractScrollArea *>();
+        QVERIFY(area);
+        QTRY_VERIFY(area->verticalScrollBar()->maximum() > 1000);
+        view->restoreState({{1, {.1, .25}},
+                            {ZoomMode::Manual, 1.5},
+                            AppearanceMode::FollowSystem});
+        QTRY_COMPARE(view->captureState().anchor.page, 1);
+        QTRY_VERIFY(std::abs(view->captureState().anchor.position.y() - .25) <
+                    .01);
+        QCOMPARE(view->captureState().zoom.factor, 1.5);
+        view->resize(800, 600);
+        QTest::qWait(20);
+        QVERIFY(std::abs(view->captureState().anchor.position.y() - .25) < .01);
+        // The latest request wins, even if restoration has been queued.
+        view->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        QVERIFY(view->navigate({{1, {0, .2}}, {}}));
+        QTest::qWait(20);
+        QCOMPARE(view->captureState().anchor.page, 1);
+        QVERIFY(std::abs(view->captureState().anchor.position.y() - .2) < .01);
+        area->verticalScrollBar()->setValue(0);
+        view->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::FollowSystem});
+        QTest::qWait(20);
+        view->setInverted(false);
+        const auto normal = area->viewport()->grab().toImage();
+        view->setInverted(true);
+        const auto inverted = area->viewport()->grab().toImage();
+        QCOMPARE(view->captureState().appearance, AppearanceMode::FollowSystem);
+        // The center of page one is blank white; inversion must affect its
+        // pixels.
+        const int x = normal.width() / 2;
+        QVERIFY(normal.pixelColor(x, 250).lightness() > 240);
+        QVERIFY(inverted.pixelColor(x, 250).lightness() < 15);
+        view->setZoom({ZoomMode::FitWidth, 1});
+        QTest::qWait(20);
+        const auto oldZoom = view->captureState().zoom.factor;
+        view->resize(1000, 600);
+        QTRY_VERIFY(view->captureState().zoom.factor > oldZoom);
+        // Internal links preserve modifiers for the shell's duplicate-tab
+        // action.
+        view->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        QTest::qWait(20);
+        QSignalSpy links(view.get(), &PdfView::navigationRequested);
+        const int left = (area->viewport()->width() - 400) / 2;
+        QTest::mouseClick(area->viewport(), Qt::LeftButton, Qt::ControlModifier,
+                          QPoint(left + 80, 300));
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(qvariant_cast<Destination>(links[0][0]).anchor.page, 2);
+        QCOMPARE(qvariant_cast<Qt::KeyboardModifiers>(links[0][1]),
+                 Qt::ControlModifier);
+        // Drag over the text and exercise the shared Copy action.
+        QTest::mousePress(area->viewport(), Qt::LeftButton, {},
+                          QPoint(left + 44, 55));
+        QTest::mouseMove(area->viewport(), QPoint(left + 230, 55));
+        QTest::mouseRelease(area->viewport(), Qt::LeftButton, {},
+                            QPoint(left + 230, 55));
+        view->copySelection();
+        QVERIFY(QApplication::clipboard()->text().contains("Hello"));
+    }
+    void reloadAndShell() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("test.pdf");
+        const auto bytes = fixture();
+        QVERIFY(writePdf(path, bytes));
+        ApplicationController app;
+        app.startPersistence(temp.filePath("state"));
+        auto *tab = app.openFile(path);
+        QVERIFY(tab);
+        QVERIFY(tab->isLoaded());
+        QCOMPARE(tab->document()->revision->pageCount(), 3);
+        QVERIFY(app.checkpoint());
+        const auto old = tab->document()->revision;
+        QVERIFY(writePdf(path, "bad PDF"));
+        app.registry().reload(tab->document());
+        QTRY_VERIFY(!tab->document()->error.isEmpty());
+        QCOMPARE(tab->document()->revision, old);
+        QVERIFY(writePdf(path, bytes));
+        app.registry().reload(tab->document());
+        QTRY_VERIFY(tab->document()->error.isEmpty());
+        QVERIFY(tab->document()->revision != old);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), bytes);
+    }
+};
+QTEST_MAIN(LinuxAdapterTest)
+#include "linux_adapter_test.moc"

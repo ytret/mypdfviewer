@@ -283,12 +283,17 @@ MainWindow::MainWindow(ApplicationController &application)
 
     windowMenu_ = menuBar()->addMenu("Window");
     nextTab_ = new QAction("Select Next Tab", this);
+#ifdef Q_OS_MACOS
+    const QString tabModifier = "Meta";
+#else
+    const QString tabModifier = "Ctrl";
+#endif
     nextTab_->setShortcuts(
-        {QKeySequence("Ctrl+Shift+]"), QKeySequence("Meta+Tab")});
+        {QKeySequence("Ctrl+Shift+]"), QKeySequence(tabModifier + "+Tab")});
     connect(nextTab_, &QAction::triggered, this, [this] { cycleTab(1); });
     previousTab_ = new QAction("Select Previous Tab", this);
-    previousTab_->setShortcuts(
-        {QKeySequence("Ctrl+Shift+["), QKeySequence("Meta+Shift+Tab")});
+    previousTab_->setShortcuts({QKeySequence("Ctrl+Shift+["),
+                                QKeySequence(tabModifier + "+Shift+Tab")});
     connect(previousTab_, &QAction::triggered, this, [this] { cycleTab(-1); });
     // Persistent actions keep shortcuts working even before the menu is opened.
     addAction(nextTab_);

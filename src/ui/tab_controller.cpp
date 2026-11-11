@@ -337,9 +337,14 @@ void TabController::updateOutline() {
 bool TabController::eventFilter(QObject *watched, QEvent *event) {
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
+#ifdef Q_OS_MACOS
         // Qt maps the physical macOS Control key to MetaModifier.
+        constexpr auto controlModifier = Qt::MetaModifier;
+#else
+        constexpr auto controlModifier = Qt::ControlModifier;
+#endif
         if (watched == search_ && key->key() == Qt::Key_K &&
-            key->modifiers() == Qt::MetaModifier) {
+            key->modifiers() == controlModifier) {
             const int cursor = search_->cursorPosition();
             search_->setSelection(cursor, search_->text().size() - cursor);
             search_->del();

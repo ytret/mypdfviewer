@@ -38,15 +38,16 @@
               pkgs.qt6.wrapQtAppsHook
             ];
             buildInputs = [ pkgs.qt6.qtbase ]
-              ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk_15 ];
+              ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk_15 ]
+              ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.qt6.qtwebengine ];
             packages = [ pkgs.clang-tools ] ++ (localDevShell.packages or [ ]);
             dontWrapQtApps = true;
 
             shellHook = ''
-              echo "My PDF Viewer dev shell (the current experiment builds on macOS only)"
+              echo "My PDF Viewer dev shell"
               echo "  configure: cmake -S . -B build -G Ninja"
               echo "  build:     cmake --build build"
-              echo "  run:       ./build/mypdfviewer.app/Contents/MacOS/mypdfviewer [file.pdf]"
+              echo "  run:       ${if pkgs.stdenv.isDarwin then "./build/mypdfviewer.app/Contents/MacOS/mypdfviewer" else "./build/mypdfviewer"} [file.pdf]"
               ${localDevShell.shellHook or ""}
             '';
           };
