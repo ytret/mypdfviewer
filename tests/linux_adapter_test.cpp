@@ -5,17 +5,20 @@
 #include "ui/tab_controller.h"
 #include <QAbstractScrollArea>
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QSplitter>
 #include <QTemporaryDir>
 #include <QTest>
+#include <ctime>
 
 namespace {
-QByteArray fixture() {
+QByteArray fixture(bool mixedSizes = false) {
     const QByteArray stream = "BT /F1 20 Tf 30 550 Td (Hello Arch Linux) Tj "
                               "ET\n1 0 0 rg 30 450 100 50 re f\n";
-    const QList<QByteArray> objects = {
+    QList<QByteArray> objects = {
         "<< /Type /Catalog /Pages 2 0 R /Outlines 11 0 R /PageLabels 13 0 R >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Resources << "
@@ -37,6 +40,7 @@ QByteArray fixture() {
         "<< /Title (Chapter Three) /Parent 11 0 R /Dest [5 0 R /XYZ 0 450 0] "
         ">>",
         "<< /Nums [0 << /S /r >>] >>"};
+    if (mixedSizes) objects[3].replace("[0 0 300 600]", "[0 0 600 300]");
     QByteArray bytes = "%PDF-1.7\n";
     QList<int> offsets;
     for (int i = 0; i < objects.size(); ++i) {
@@ -159,6 +163,141 @@ class LinuxAdapterTest : public QObject {
                             QPoint(left + 230, 55));
         view->copySelection();
         QVERIFY(QApplication::clipboard()->text().contains("Hello"));
+    }
+    void resizePreviewAndRefinement() {
+        QString error;
+        const auto revision = preparePdfDocumentBytes(fixture(), 1, error);
+        QVERIFY(revision);
+        auto view = createPdfView();
+        view->resize(640, 480);
+        QVERIFY(view->attachRevision(revision, error));
+        view->show();
+        view->restoreState(
+            {{0, {}}, {ZoomMode::FitWidth, 1}, AppearanceMode::Normal});
+        auto *area = view->findChild<QAbstractScrollArea *>();
+        QTest::qWait(180);
+        const auto initial = area->viewport()->grab().toImage();
+        QVERIFY(initial.pixelColor(100, 250).red() > 240);
+        QVERIFY(initial.pixelColor(100, 250).green() < 15);
+        // Exercise a stream of live resize events, including height changes.
+        for (int i = 0; i < 12; ++i) {
+            view->resize(650 + i * 13, 480 + i % 3);
+            QCoreApplication::processEvents();
+            area->viewport()->grab();
+        }
+        QCoreApplication::processEvents();
+        const auto preview = area->viewport()->grab().toImage();
+        // Cached page content remains visible while the viewport is changing.
+        QVERIFY(preview.pixelColor(100, 300).red() > 240);
+        QVERIFY(preview.pixelColor(100, 300).green() < 15);
+        QCOMPARE(view->captureState().anchor.page, 0);
+        QVERIFY(std::abs(view->captureState().anchor.position.y()) < .01);
+        QTest::qWait(180);
+        const auto refined = area->viewport()->grab().toImage();
+        // Text is rerasterized after the drag, replacing the scaled preview.
+        QVERIFY(refined != preview);
+        auto reference = createPdfView();
+        reference->resize(view->size());
+        QVERIFY(reference->attachRevision(revision, error));
+        reference->show();
+        reference->restoreState(view->captureState());
+        QTest::qWait(180);
+        QCOMPARE(refined, reference->findChild<QAbstractScrollArea *>()
+                              ->viewport()
+                              ->grab()
+                              .toImage());
+        // An appearance change during the debounce must not reuse old colors.
+        view->resize(850, 500);
+        view->setInverted(true);
+        QTest::qWait(180);
+        const auto inverted = area->viewport()->grab().toImage();
+        QVERIFY(inverted.pixelColor(100, 350).red() < 15);
+        QVERIFY(inverted.pixelColor(100, 350).green() > 240);
+    }
+    void mixedPageGeometry_data() {
+        QTest::addColumn<ZoomMode>("mode");
+        QTest::newRow("manual") << ZoomMode::Manual;
+        QTest::newRow("fit-width") << ZoomMode::FitWidth;
+        QTest::newRow("fit-page") << ZoomMode::FitPage;
+    }
+    void mixedPageGeometry() {
+        QFETCH(ZoomMode, mode);
+        QString error;
+        auto view = createPdfView();
+        view->resize(640, 480);
+        QVERIFY(view->attachRevision(
+            preparePdfDocumentBytes(fixture(true), 1, error), error));
+        view->show();
+        for (int page : {1, 2, 0}) {
+            view->restoreState(
+                {{page, {0, .15}}, {mode, 1}, AppearanceMode::Normal});
+            QTest::qWait(20);
+            for (const QSize size :
+                 {QSize(700, 520), QSize(780, 510), QSize(640, 480)}) {
+                view->resize(size);
+                QTest::qWait(20);
+                QCOMPARE(view->captureState().anchor.page, page);
+                const auto y = view->captureState().anchor.position.y();
+                if (mode == ZoomMode::FitPage && page == 2) {
+                    // The scrollbar clamps at the document's end when the
+                    // entire final page fits; only its top margin is visible.
+                    QVERIFY(y >= -.05 && y <= .15);
+                } else
+                    QVERIFY(std::abs(y - .15) < .01);
+            }
+        }
+    }
+    void largeDocumentResizeBenchmark() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_PDF");
+        if (path.isEmpty())
+            QSKIP("Set MYPDFVIEWER_BENCHMARK_PDF for the optional "
+                  "real-document benchmark.");
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.filePath("state"));
+        auto *tab = app.openFile(path);
+        QVERIFY(tab && tab->isLoaded());
+        auto *window = app.windows().first();
+        window->resize(1200, 800);
+        auto *view = tab->findChild<PdfView *>();
+        QVERIFY(view);
+        QVERIFY(view->navigate(
+            {{std::min(5000, view->pageCount() - 1), {0, .2}}, {}}));
+        QTest::qWait(250);
+        auto *splitter = tab->findChild<QSplitter *>();
+        QVERIFY(splitter);
+        for (const bool toc : {false, true}) {
+            QElapsedTimer total;
+            total.start();
+            const auto cpuStart = std::clock();
+            qint64 worst = 0;
+            for (int i = 0; i < 24; ++i) {
+                QElapsedTimer frame;
+                frame.start();
+                if (toc)
+                    splitter->setSizes({200 + i * 7, 900 - i * 7});
+                else
+                    window->resize(1000 + i * 7, 800 + i % 3);
+                QCoreApplication::processEvents();
+                QCoreApplication::processEvents();
+                view->grab();
+                worst = std::max(worst, frame.elapsed());
+            }
+            const double cpuMs =
+                1000.0 * (std::clock() - cpuStart) / CLOCKS_PER_SEC;
+            qInfo() << (toc ? "TOC" : "window") << "pages" << view->pageCount()
+                    << "24 frames wall ms" << total.elapsed() << "CPU ms"
+                    << cpuMs << "worst frame ms" << worst;
+            const auto settleCpuStart = std::clock();
+            QTest::qWait(250);
+            qInfo() << (toc ? "TOC" : "window") << "idle refinement CPU ms"
+                    << 1000.0 * (std::clock() - settleCpuStart) /
+                           CLOCKS_PER_SEC;
+            QCOMPARE(view->captureState().anchor.page,
+                     std::min(5000, view->pageCount() - 1));
+            QVERIFY(std::abs(view->captureState().anchor.position.y() - .2) <
+                    .01);
+        }
     }
     void reloadAndShell() {
         QTemporaryDir temp;
