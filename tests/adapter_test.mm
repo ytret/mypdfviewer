@@ -30,6 +30,7 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <QtMath>
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <mutex>
@@ -578,11 +579,11 @@ class AdapterTest : public QObject {
         QVERIFY(view->attachRevision(revision, error));
         window.show();
         QTRY_VERIFY(view->isReady());
-        auto *pdf = native(view.get());
-        NSView *host = pdf.superview;
+        NSView *host = native(view.get()).superview;
         for (bool inverted : {false, true}) {
             window.resize(880, 580);
             view->setInverted(inverted);
+            auto *pdf = native(view.get());
             view->restoreState(
                 {{0, {0, .35}},
                  {ZoomMode::FitWidth, 1},
@@ -707,7 +708,6 @@ class AdapterTest : public QObject {
         auto *window = application_->windowFor(tab);
         QTRY_VERIFY(tab->view()->isReady());
         activateNativeWindow(window);
-        auto *pdf = native(tab->view());
         const int startPage = std::min(7296, tab->view()->pageCount() - 12);
         QVERIFY(startPage >= 0);
         bool degraded = false;
@@ -715,6 +715,7 @@ class AdapterTest : public QObject {
             const auto mode =
                 run < 6 ? AppearanceMode::Normal : AppearanceMode::Inverted;
             tab->setAppearance(mode);
+            auto *pdf = native(tab->view());
             const int page = startPage + run;
             QVERIFY(tab->navigate(
                 {{page, {0, .4}}, ZoomState{ZoomMode::Manual, 1.35}}));
@@ -795,8 +796,8 @@ class AdapterTest : public QObject {
         if (tab->view()->pageCount() < 750)
             QSKIP("Fast scrolling needs an extended range of uncached pages");
         activateNativeWindow(application_->windowFor(tab));
-        auto *pdf = native(tab->view());
         tab->setAppearance(AppearanceMode::Inverted);
+        auto *pdf = native(tab->view());
         const int startPage = std::min(7296, tab->view()->pageCount() - 750);
         bool flashed = false;
         const double strides[] = {-380, -850, 2300, -380, -850, -2300};
@@ -860,28 +861,34 @@ class AdapterTest : public QObject {
         auto *window = application_->windowFor(tab);
         window->resize(1450, 980);
         activateNativeWindow(window);
-        PDFView *pdf = native(tab->view());
+        double firstMedian[2]{};
         for (int run = 0; run < 4; ++run) {
-            const bool inverted = run >= 2;
+            const bool inverted = run % 2 != 0;
             tab->setAppearance(inverted ? AppearanceMode::Inverted
                                         : AppearanceMode::Normal);
+            PDFView *pdf = native(tab->view());
             const int start = 14557 + 9 * run;
             QVERIFY(tab->navigate(
                 {{start, {0, .25}}, ZoomState{ZoomMode::Manual, 1.76}}));
             NSScrollView *scroll = pdf.documentView.enclosingScrollView;
             constexpr int steps = 120;
             std::vector<double> eventTimes;
+            std::vector<double> handlerTimes;
             auto *times = &eventTimes;
+            auto *durations = &handlerTimes;
             QString error;
             auto captured = captureScroll(
                 pdf, steps, .5,
                 ^(int) {
-                  const int delta = (run % 2 ? -1 : 1) * 115;
+                  const int delta = (run < 2 ? 1 : -1) * 115;
                   CGEventRef wheel = CGEventCreateScrollWheelEvent(
                       nullptr, kCGScrollEventUnitPixel, 1, delta);
                   times->push_back(CMTimeGetSeconds(
                       CMClockGetTime(CMClockGetHostTimeClock())));
                   [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                  durations->push_back(CMTimeGetSeconds(CMClockGetTime(
+                                           CMClockGetHostTimeClock())) -
+                                       times->back());
                   CFRelease(wheel);
                 },
                 error, .012);
@@ -917,10 +924,13 @@ class AdapterTest : public QObject {
                 } else
                     blankSince = 0;
             }
-            qInfo()
-                << "Sustained scroll run/pages/frames/blank seconds/event gap"
-                << run << start + 1 << finalPage + 1 << movingFrames
-                << longestBlank << longestEventGap;
+            QCOMPARE(handlerTimes.size(), size_t(steps));
+            std::sort(handlerTimes.begin(), handlerTimes.end());
+            const double median = handlerTimes[steps / 2];
+            qInfo() << "Sustained scroll run/pages/frames/blank seconds/event "
+                       "gap/median handler ms"
+                    << run << start + 1 << finalPage + 1 << movingFrames
+                    << longestBlank << longestEventGap << median * 1000;
             QVERIFY2(movingFrames >= 40 &&
                          captured->times.back() >= eventTimes.back() - .15,
                      "Capture must cover the sustained scrolling sequence");
@@ -928,6 +938,13 @@ class AdapterTest : public QObject {
                      "Page content disappears during sustained scrolling");
             QVERIFY2(longestEventGap < .15,
                      "Page preparation stalls the scrolling event loop");
+            // Compare each mode with itself to allow for hardware and
+            // rendering costs that differ between appearances.
+            if (run < 2)
+                firstMedian[inverted] = median;
+            else
+                QVERIFY2(median <= firstMedian[inverted] * 1.5 + .004,
+                         "Switching appearance progressively slows scrolling");
         }
     }
     void pageImageBudget() {
@@ -940,13 +957,13 @@ class AdapterTest : public QObject {
         auto *tab = application_->openFile(path);
         QTRY_VERIFY(tab->view()->isReady());
         activateNativeWindow(application_->windowFor(tab));
-        auto *pdf = native(tab->view());
         // Repeated mode/zoom changes exercise replacement invalidation, layer
         // reuse and the high-zoom allocation bound on ordinary/rotated pages.
         for (int index : {0, 2, 0}) {
             for (auto mode :
                  {AppearanceMode::Normal, AppearanceMode::Inverted}) {
                 tab->setAppearance(mode);
+                auto *pdf = native(tab->view());
                 QVERIFY(tab->navigate(
                     {{index, {.5, .3}}, ZoomState{ZoomMode::Manual, 10}}));
                 QEventLoop loop;
@@ -1014,6 +1031,7 @@ class AdapterTest : public QObject {
         for (double zoom : {1.0, 1.35, 1.8}) {
             for (int index : {0, 2, 1, 3}) {
                 tab->setAppearance(AppearanceMode::Normal);
+                pdf = native(tab->view());
                 const QPointF anchor = index == 2   ? QPointF(.5, 0)
                                        : index == 1 ? QPointF(.25, .35)
                                        : index == 3 ? QPointF(0, .15)
@@ -1138,6 +1156,7 @@ class AdapterTest : public QObject {
                                          .intersected(region);
                 QVERIFY(!glyphs.isEmpty());
                 tab->setAppearance(AppearanceMode::Inverted);
+                pdf = native(tab->view());
                 settle();
                 QVERIFY(pdf.document == document);
                 QVERIFY([pdf.document pageAtIndex:index] == page);
@@ -1294,6 +1313,7 @@ class AdapterTest : public QObject {
                     QString::fromNSString(pdf.currentSelection.string);
                 QVERIFY(!selected.isEmpty());
                 tab->setAppearance(AppearanceMode::Normal);
+                pdf = native(tab->view());
                 QTest::qWait(50);
                 QCOMPARE(QString::fromNSString(pdf.currentSelection.string),
                          selected);
@@ -2480,6 +2500,7 @@ class AdapterTest : public QObject {
         auto captured = a->captureState();
         a->setInverted(true);
         a->setInverted(false);
+        na = native(a.get());
         QCOMPARE(a->captureState().anchor.position, captured.anchor.position);
         QCOMPARE(a->scaleFactor(), captured.zoom.factor);
         a->restoreState({{2, {0.2, 0.15}},

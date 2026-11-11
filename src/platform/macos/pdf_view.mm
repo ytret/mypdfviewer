@@ -695,19 +695,35 @@ class MacPdfView final : public PdfView {
   public:
     MacPdfView() {
         assertGuiThread();
+        setFocusPolicy(Qt::StrongFocus);
+        // Keep the Qt host window responsible for native focus and menus.
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setAttribute(Qt::WA_NoSystemBackground);
+        connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
+                [this] { updateChrome(); });
+        installNativeView();
+    }
+    ~MacPdfView() override {
+        assertGuiThread();
+        // Context-bound queued Qt callbacks are cancelled by QObject teardown.
+        removeNativeView();
+    }
+
+  private:
+    void installNativeView() {
         observers_ = [NSMutableArray new];
-        view_ =
-            [[ReadOnlyPDFView alloc] initWithFrame:NSMakeRect(0, 0, 1000, 800)];
+        NSView *host = (__bridge NSView *)(reinterpret_cast<void *>(winId()));
+        view_ = [[ReadOnlyPDFView alloc] initWithFrame:host.bounds];
         view_.pageLayers = [NativePageLayers new];
         view_.pageLayers.pdfView = view_;
+        view_.invertPageColors = inverted_;
+        [view_.pageLayers setInverted:inverted_];
         view_.displayMode = kPDFDisplaySinglePageContinuous;
         view_.displayDirection = kPDFDisplayDirectionVertical;
         view_.displayBox = kPDFDisplayBoxCropBox;
         view_.minScaleFactor = 0.1;
         view_.maxScaleFactor = 10.0;
         view_.autoScales = NO;
-        connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
-                [this] { updateChrome(); });
         updateChrome();
         view_.linkIntent =
             ^(PDFDestination *destination, NSEventModifierFlags flags) {
@@ -752,14 +768,6 @@ class MacPdfView final : public PdfView {
                  zoom_.mode == ZoomMode::FitWidth;
         };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
-        setFocusPolicy(Qt::StrongFocus);
-        // Host PDFKit directly in this widget's NSView. A foreign QWindow can
-        // become Qt's focus window without owning the reader's native menubar.
-        // Keep the real Qt host window responsible for activation and menus.
-        setAttribute(Qt::WA_OpaquePaintEvent);
-        setAttribute(Qt::WA_NoSystemBackground);
-        NSView *host = (__bridge NSView *)(reinterpret_cast<void *>(winId()));
-        view_.frame = host.bounds;
         view_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [host addSubview:view_];
         view_.focusIntent = ^{ focusDocument(); };
@@ -768,8 +776,7 @@ class MacPdfView final : public PdfView {
         observe(PDFViewDocumentChangedNotification, view_, true);
         observe(PDFViewVisiblePagesChangedNotification, view_, false);
     }
-    ~MacPdfView() override {
-        assertGuiThread();
+    void removeNativeView() {
         view_.linkIntent = nil;
         view_.geometryChanged = nil;
         view_.geometryWillChange = nil;
@@ -778,11 +785,15 @@ class MacPdfView final : public PdfView {
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
-        // Context-bound queued Qt callbacks are cancelled by QObject teardown.
+        observedClip_ = nil;
+        clipObserver_ = nil;
         [view_ finishResizePreview];
         [view_ removeFromSuperview];
         view_.document = nil;
+        view_ = nil;
     }
+
+  public:
     bool attachRevision(PdfRevision revision, QString &error) override {
         assertGuiThread();
         if (!revision || revision->pageCount() <= 0) {
@@ -919,22 +930,31 @@ class MacPdfView final : public PdfView {
         }];
     }
     void updateDocumentAppearance() {
-        const bool changed = view_.invertPageColors != inverted_;
-        if (changed) [view_ finishResizePreview];
+        if (view_.invertPageColors == inverted_) return;
+        [view_ finishResizePreview];
         auto document = view_.document;
+        if (!document) {
+            view_.invertPageColors = inverted_;
+            [view_.pageLayers setInverted:inverted_];
+            return;
+        }
+        // Reattaching the same document makes PDFKit spend progressively
+        // longer updating page visibility. A fresh view also draws all its
+        // tiles in the new appearance, while the PDFDocument and selection
+        // stay available.
         const auto state = captureState();
         auto selection = view_.currentSelection;
+        NSResponder *responder = view_.window.firstResponder;
+        const bool focused = [responder isKindOfClass:NSView.class] &&
+                             [(NSView *)responder isDescendantOf:view_];
         applying_ = true;
-        view_.invertPageColors = inverted_;
-        [view_.pageLayers setInverted:inverted_];
-        if (changed && document) {
-            view_.document = nil;
-            view_.document = document;
-            view_.currentSelection = selection;
-        }
+        removeNativeView();
+        installNativeView();
+        view_.document = document;
+        view_.currentSelection = selection;
+        if (focused) [view_.window makeFirstResponder:view_];
         applying_ = false;
-        [view_.pageLayers watchLayer:view_.documentView.layer];
-        if (changed && document) restoreState(state);
+        restoreState(state);
     }
 
     NSRect pageRect(PDFPage *page) const {

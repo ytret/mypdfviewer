@@ -3,7 +3,8 @@
 The developer confirmed that rc3 improved Fit Width resizing and reported
 white page flashes during fast scrolling in Inverted mode. Rc4 fixes the
 page background while PDFKit loads its content. Rc5 addresses delayed text
-on sustained scrolling through the ARM manual.
+on sustained scrolling through the ARM manual. Rc6 addresses the progressive
+scrolling slowdown after switching appearances on that manual.
 Deliver only a candidate whose complete release workflow passes; its generated
 logs and manifest identify the exact verified build.
 
@@ -115,6 +116,21 @@ samples both appearances and both directions, with limits on consecutive blank
 frames and event-loop delays. Developer acceptance includes continuous trackpad
 scrolling on both displays.
 
+In rc5, changing the appearance reused the native view and reattached the
+same PDF document to refresh its tiles. Near physical page 14567 at 176%,
+the median native wheel handler time rose from about 13 ms to 25 ms after one
+switch and 36 ms after two switches. Reversing the order of appearances showed
+that the number of switches accounted for the increase. Rc6 creates a fresh
+native view for the new appearance and restores the reading position, zoom,
+and selection using the existing PDF document. The toolbar also reads one
+view-state snapshot per refresh.
+
+The sustained scroll test now alternates appearances and compares the median
+native wheel handler time in each appearance before and after two more
+switches. It also checks the existing limits on blank intervals and event gaps.
+The synthetic wheel timings measure event handling on the test machine.
+Trackpad smoothness on each display remains a manual check.
+
 ## Automated runs and release evidence
 
 Development toolchain: Apple Clang 17, Homebrew Qt 6.12.0, Apple Silicon,
@@ -144,7 +160,7 @@ Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc5/logs/tests.log` and `tests.xml` contain all seven CTest groups.
+- `build-release/v1.1-rc6/logs/tests.log` and `tests.xml` contain all seven CTest groups.
 - `logs/large-document.log`: supplied manual acceptance, lifecycle, sharpness, and inverted white-flash checks.
 - `logs/sustained-scroll.log`: sustained scrolling through the register tables in both appearances.
 - `logs/package.log`: dependency/notices and strict signature verification.

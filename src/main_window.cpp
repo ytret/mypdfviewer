@@ -394,8 +394,9 @@ void MainWindow::cycleTab(int direction) {
 void MainWindow::refreshControls() {
     auto *tab = activeTab();
     auto *pdf = tab && tab->isLoaded() ? tab->view() : nullptr;
+    const auto state = tab ? tab->captureState() : ViewState{};
     const int count = pdf ? pdf->pageCount() : 0;
-    const int current = pdf ? pdf->currentPage() : 0;
+    const int current = count ? state.anchor.page + 1 : 0;
     const bool loaded = pdf != nullptr;
     const QSignalBlocker blockPage(page_), blockZoom(zoom_),
         blockInvert(invert_);
@@ -406,15 +407,14 @@ void MainWindow::refreshControls() {
     pageCount_->setText(QString(" (%1 / %2) ").arg(current).arg(count));
     zoom_->setEnabled(loaded);
     if (!zoom_->hasFocus())
-        zoom_->setValue(pdf ? pdf->scaleFactor() * 100.0 : 100);
+        zoom_->setValue(pdf ? state.zoom.factor * 100.0 : 100);
     previous_->setEnabled(current > 1);
     next_->setEnabled(loaded && current < count);
     for (auto *action :
          {fitWidth_, fitPage_, actualSize_, invert_, copy_, zoomIn_, zoomOut_,
           duplicate_, searchOutline_, sidebar_, goToPage_})
         action->setEnabled(loaded);
-    const auto mode =
-        tab ? tab->captureState().appearance : AppearanceMode::FollowSystem;
+    const auto mode = state.appearance;
     invert_->setChecked(mode == AppearanceMode::Inverted);
     for (int i = 0; i < appearance_.size(); ++i) {
         appearance_[i]->setEnabled(tab != nullptr);

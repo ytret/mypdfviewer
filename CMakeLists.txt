@@ -5,8 +5,8 @@ if(APPLE)
 endif()
 
 project(MyPdfViewer VERSION 1.1 LANGUAGES CXX)
-set(MYPDFVIEWER_VERSION "v1.1-rc5" CACHE STRING "User-visible release version")
-set(MYPDFVIEWER_BUILD_NUMBER "6" CACHE STRING "Numeric macOS bundle build number")
+set(MYPDFVIEWER_VERSION "v1.1-rc6" CACHE STRING "User-visible release version")
+set(MYPDFVIEWER_BUILD_NUMBER "7" CACHE STRING "Numeric macOS bundle build number")
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 20)
