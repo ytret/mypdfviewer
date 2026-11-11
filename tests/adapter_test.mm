@@ -120,6 +120,14 @@ QByteArray fixture(bool withOutline = true, int pages = 4,
     if (pages == 2) {
         objects[1] = "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>";
         objects[12].replace("6 0 R", "4 0 R");
+    } else if (pages > 4) {
+        QByteArray kids = "3 0 R 4 0 R 5 0 R 6 0 R";
+        for (int i = 4; i < pages; ++i) {
+            kids += ' ' + QByteArray::number(objects.size() + 1) + " 0 R";
+            objects.append(objects[5]);
+        }
+        objects[1] = "<< /Type /Pages /Count " + QByteArray::number(pages) +
+                     " /Kids [" + kids + "] >>";
     }
     if (!withOutline) objects[0].replace(" /Outlines 12 0 R", "");
     objects[3].replace("/Contents 8 0 R", "/Contents 8 0 R /Annots [11 0 R]");
@@ -1330,6 +1338,70 @@ class AdapterTest : public QObject {
             qInfo() << "Prepared page mode/error/vertical shift" << inverted
                     << pixelError << verticalShift;
             QVERIFY(pixelError < 1);
+        }
+    }
+
+    void highZoomScrollPreviews() {
+        QTemporaryDir temp;
+        QFile file(temp.filePath("large.pdf"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(fixture(false, 4000)) > 0);
+        file.close();
+        auto *tab = application_->openFile(file.fileName());
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(application_->windowFor(tab));
+        auto *center = NSNotificationCenter.defaultCenter;
+        constexpr int start = 1000;
+        for (bool inverted : {true, false}) {
+            tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                        : AppearanceMode::Normal);
+            PDFView *pdf = native(tab->view());
+            for (int target : {start + 1, start - 1}) {
+                QSignalSpy changed(tab->view(), &PdfView::stateChanged);
+                QVERIFY(tab->navigate(
+                    {{start, {0, .25}}, ZoomState{ZoomMode::Manual, 2.22}}));
+                QTRY_VERIFY(!changed.isEmpty());
+                QTRY_VERIFY(std::abs(pdf.scaleFactor - 2.22) < .001);
+                QCOMPARE(tab->view()->captureState().anchor.page, start);
+                NSView *document = pdf.documentView;
+                NSScrollView *scroll = document.enclosingScrollView;
+                NSClipView *clip = scroll.contentView;
+                PDFPage *page = [pdf.document pageAtIndex:target];
+                const auto bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
+                const NSRect rect =
+                    [document convertRect:[pdf convertRect:bounds fromPage:page]
+                                 fromView:pdf];
+                [center postNotificationName:
+                            NSScrollViewWillStartLiveScrollNotification
+                                      object:scroll];
+                QVERIFY(!clip.postsBoundsChangedNotifications);
+                NSPoint origin = clip.bounds.origin;
+                origin.y += NSMidY(rect) - NSMidY(clip.documentVisibleRect);
+                [clip scrollToPoint:origin];
+                CALayer *preview = nil;
+                auto fill = [&] {
+                    [center postNotificationName:
+                                NSScrollViewDidLiveScrollNotification
+                                          object:scroll];
+                    for (CALayer *layer in document.layer.sublayers) {
+                        if ([NSStringFromClass(layer.class)
+                                isEqualToString:@"PreparedScrollPage"] &&
+                            std::abs(NSMidY(layer.frame) - NSMidY(rect)) < 1 &&
+                            layer.contents) {
+                            preview = layer;
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                QTRY_VERIFY_WITH_TIMEOUT(fill(), 2000);
+                if (pdf.window.backingScaleFactor >= 2)
+                    QVERIFY([preview.contentsGravity isEqual:kCAGravityResize]);
+                QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications,
+                                         1000);
+                QCOMPARE(tab->view()->captureState().anchor.page, target);
+            }
         }
     }
 

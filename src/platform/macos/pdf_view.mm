@@ -40,6 +40,7 @@ static char pageLayerObservation;
 
 namespace {
 constexpr int largeDocumentPages = 4000;
+constexpr NSUInteger liveScrollLookahead = 1;
 constexpr NSUInteger defaultScrollLookahead = 2;
 constexpr NSUInteger wideScrollLookahead = 11;
 
@@ -53,6 +54,12 @@ NSRect pageRect(PDFView *view, PDFPage *page) {
         [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
                  fromPage:page];
     return [view.documentView convertRect:rect fromView:view];
+}
+
+bool supportsScrollRaster(PDFPage *page) {
+    return page && page.rotation % 360 == 0 &&
+           NSEqualPoints([page boundsForBox:kPDFDisplayBoxCropBox].origin,
+                         NSZeroPoint);
 }
 
 NSArray<PDFPage *> *pagesInViewport(PDFView *view, NSRect viewport) {
@@ -167,12 +174,11 @@ CGImageRef drawPageImage(NSSize size, double &scale, CGColorSpaceRef space,
     return pixels;
 }
 
-id drawScrollPageSurface(NSSize size, double scale, NSColorSpace *space,
+id drawScrollPageSurface(NSSize size, double &scale, NSColorSpace *space,
                          void (^draw)(CGContextRef)) {
-    double density = scale;
-    const auto [width, height] = pageBitmapSize(size, density);
+    const auto [width, height] = pageBitmapSize(size, scale);
     NSData *profile = space.ICCProfileData;
-    if (!width || !height || density != scale || !profile) return nil;
+    if (!width || !height || !profile) return nil;
     constexpr std::uint32_t bgra = 0x42475241;
     NSDictionary *properties = @{
         (__bridge NSString *)kIOSurfaceWidth : @(width),
@@ -255,6 +261,14 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 @property(nonatomic, strong) NativePageImage *raster;
 @end
 @implementation PreparedScrollPage
+- (void)setRaster:(NativePageImage *)raster {
+    _raster = raster;
+    self.contentsScale = raster.rasterScale;
+    self.contentsGravity = raster.rasterScale < raster.requestedScale
+                               ? kCAGravityResize
+                               : kCAGravityBottomLeft;
+    self.contents = raster.pixels;
+}
 @end
 
 // Only the worker queue opens and renders this copy of the document. It
@@ -284,28 +298,27 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                           inverted:(BOOL)inverted {
     if (!_document) _document = makeRasterDocument(_revision);
     PDFPage *page = [_document pageAtIndex:index];
-    if (!page || page.rotation % 360 != 0) return nil;
-    NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
-    if (!NSEqualPoints(bounds.origin, NSZeroPoint)) return nil;
+    if (!supportsScrollRaster(page)) return nil;
+    const NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
     auto draw = ^(CGContextRef context) {
       [page drawWithBox:kPDFDisplayBoxCropBox toContext:context];
       if (inverted) invertBitmap(context);
     };
     // Share the worker's pixel buffer with Core Animation so a newly visible
     // page does not need a full bitmap upload in the scroll frame.
-    id pixels = drawScrollPageSurface(bounds.size, scale, colorSpace, draw);
+    double density = scale;
+    id pixels = drawScrollPageSurface(bounds.size, density, colorSpace, draw);
     if (!pixels) {
-        double density = scale;
         CGImageRef image =
             drawPageImage(bounds.size, density, colorSpace.CGColorSpace, draw);
         pixels = CFBridgingRelease(image);
-        if (!pixels || density != scale) return nil;
+        if (!pixels) return nil;
     }
     NativePageImage *raster = [NativePageImage new];
     raster.pixels = pixels;
     raster.colorSpace = colorSpace;
     raster.requestedScale = scale;
-    raster.rasterScale = scale;
+    raster.rasterScale = density;
     raster.inverted = inverted;
     raster.bounds = bounds;
     return raster;
@@ -338,7 +351,8 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 - (void)prefetch:(PdfRevision)revision
         fromPage:(NSUInteger)first
           toPage:(NSUInteger)last
-     towardFirst:(BOOL)towardFirst;
+     towardFirst:(BOOL)towardFirst
+      liveScroll:(BOOL)liveScroll;
 - (void)resetRasterSource;
 - (BOOL)showScrollPreview:(NSUInteger)index inRect:(NSRect)rect;
 - (void)removeScrollPreviewAtIndex:(NSUInteger)index;
@@ -389,12 +403,17 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     NSUInteger last = [document indexForPage:visible.lastObject];
     if (first >= document.pageCount || last >= document.pageCount) return;
     if (first > last) std::swap(first, last);
-    [self prefetch:revision fromPage:first toPage:last towardFirst:towardFirst];
+    [self prefetch:revision
+           fromPage:first
+             toPage:last
+        towardFirst:towardFirst
+         liveScroll:NO];
 }
 - (void)prefetch:(PdfRevision)revision
         fromPage:(NSUInteger)first
           toPage:(NSUInteger)last
-     towardFirst:(BOOL)towardFirst {
+     towardFirst:(BOOL)towardFirst
+      liveScroll:(BOOL)liveScroll {
     ReadOnlyPDFView *view = self.pdfView;
     PDFDocument *document = view.document;
     const auto count = document.pageCount;
@@ -402,24 +421,21 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     NSColorSpace *colorSpace = view.window.colorSpace;
     if (!std::isfinite(scale) || scale <= 0 || !colorSpace) return;
     NSMutableArray<NSNumber *> *nearby = [NSMutableArray new];
-    // Fill visible blank paper before preparing more pages ahead.
+    // Prioritize visible previews. At rest, also prepare the current pages
+    // if a sideways move can expose areas PDFKit hasn't drawn yet.
+    const bool prepareForPan =
+        !liveScroll && NSWidth(view.documentView.bounds) >
+                           NSWidth(clipView(view).documentVisibleRect) + .00001;
     for (auto index = first; index <= last; ++index) {
-        PreparedScrollPage *preview = _scrollPreviews[@(index)];
-        if (preview && !preview.raster) [nearby addObject:@(index)];
+        NSNumber *key = @(index);
+        if (prepareForPan || _scrollPreviews[key]) [nearby addObject:key];
     }
-    // A sideways move can expose tiles PDFKit hasn't drawn on the current
-    // pages. Prepare full rasters for those pages when the viewport can pan.
-    if (NSWidth(view.documentView.bounds) >
-        NSWidth(clipView(view).documentVisibleRect) + .00001) {
-        for (auto index = first; index <= last; ++index) {
-            NSNumber *key = @(index);
-            if (![nearby containsObject:key]) [nearby addObject:key];
-        }
-    }
-    // Keep the usual two pages on each side, and limit the additional
-    // rasters that can be held for large scroll jumps at lower zoom.
+    // During a swipe, rasterize only the immediate neighbors. Prepare
+    // farther pages for jumps from a settled viewport within a byte budget.
+    const auto lookahead =
+        liveScroll ? liveScrollLookahead : wideScrollLookahead;
     size_t extraBytes = 96 * 1024 * 1024;
-    for (NSUInteger offset = 1; offset <= wideScrollLookahead; ++offset) {
+    for (NSUInteger offset = 1; offset <= lookahead; ++offset) {
         for (bool before : {bool(towardFirst), !towardFirst}) {
             if (before ? offset > first : offset >= count - last) continue;
             const auto index = before ? first - offset : last + offset;
@@ -515,8 +531,6 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                         [CATransaction begin];
                         [CATransaction setDisableActions:YES];
                         preview.raster = raster;
-                        preview.contentsScale = raster.rasterScale;
-                        preview.contents = raster.pixels;
                         [CATransaction commit];
                     }
                 }
@@ -556,14 +570,9 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     preview.frame = rect;
-    preview.raster = raster;
     preview.backgroundColor =
         CGColorGetConstantColor(_inverted ? kCGColorBlack : kCGColorWhite);
-    if (raster) {
-        preview.contents = raster.pixels;
-        preview.contentsScale = raster.rasterScale;
-    }
-    preview.contentsGravity = kCAGravityBottomLeft;
+    if (raster) preview.raster = raster;
     preview.masksToBounds = YES;
     _updating = YES;
     [root addSublayer:preview];
@@ -748,8 +757,11 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     target.contentsScale = cached.rasterScale;
-    // Keep the raster's exact pixel pitch and clip fractional edge padding.
-    target.contentsGravity = rotation == 90    ? kCAGravityBottomRight
+    // Fill the paper with capped rasters. At native density, keep exact
+    // pixel pitch and clip fractional edge padding.
+    target.contentsGravity = cached.rasterScale < cached.requestedScale
+                                 ? kCAGravityResize
+                             : rotation == 90  ? kCAGravityBottomRight
                              : rotation == 180 ? kCAGravityTopRight
                              : rotation == 270 ? kCAGravityTopLeft
                                                : kCAGravityBottomLeft;
@@ -1828,7 +1840,10 @@ class MacPdfView final : public PdfView {
         for (auto index = first; index <= last; ++index) {
             if (!lateral && index >= scrollFirst_ && index <= scrollLast_)
                 continue;
-            const NSRect rect = pageRect(view_, [document pageAtIndex:index]);
+            PDFPage *page = [document pageAtIndex:index];
+            // Hand back to PDFKit for pages the preview worker cannot draw.
+            if (!supportsScrollRaster(page)) return false;
+            const NSRect rect = pageRect(view_, page);
             if (![layers showScrollPreview:index inRect:rect]) return false;
         }
         for (auto index = scrollFirst_; index <= scrollLast_; ++index) {
@@ -1841,7 +1856,8 @@ class MacPdfView final : public PdfView {
         [layers prefetch:revision_
                 fromPage:first
                   toPage:last
-             towardFirst:scrollTowardFirst_];
+             towardFirst:scrollTowardFirst_
+              liveScroll:YES];
         updateScrollPosition(visible);
         return true;
     }
@@ -1918,10 +1934,10 @@ class MacPdfView final : public PdfView {
             // notifications. Refresh after it, so temporary images never keep
             // the previous zoom's pixel density until another scroll occurs.
             [view_.pageLayers watchLayer:view_.documentView.layer];
-            if (pageCount() >= largeDocumentPages) {
+            if (pageCount() >= largeDocumentPages && !scrollClip_) {
                 // The first live-scroll update may arrive without a start
                 // notification. Compare it with the last settled viewport.
-                if (!scrollClip_) scrollViewport_ = clip.documentVisibleRect;
+                scrollViewport_ = clip.documentVisibleRect;
                 [view_.pageLayers prefetchNearVisiblePages:revision_
                                                towardFirst:scrollTowardFirst_];
             }
