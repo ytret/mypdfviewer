@@ -5,9 +5,9 @@ The shared shell is C++20 / Qt 6 Widgets. A small Objective-C++ adapter embeds a
 actual Apple PDFKit `PDFView`; Qt does not render PDF pages. The adapter foundation,
 application shell, reading/navigation, appearance/persistence, and file lifecycle
 from [SPEC-v1.md](docs/v1/SPEC-v1.md) §10.1–6 are implemented, including
-automated packaging and acceptance checks. The v1.1 bugfixes include a rendering
-follow-up for the six [reported bugs](docs/v1/BUGS-IN-v1.md); final visual acceptance
-is pending.
+automated packaging and acceptance checks. The v1.1 candidate covers the seven
+[reported bugs](docs/v1/BUGS-IN-v1.md), including the latest Fit Width resize fix.
+Visual review of the resize fix is pending.
 See the [adapter notes](docs/v1/adapter-foundation.md),
 [application-shell notes](docs/v1/application-shell.md),
 [reading/navigation notes](docs/v1/reading-navigation.md),

@@ -17,3 +17,4 @@ Tested on macOS only.
 5. The UI text is too small. I think it doesn't scale on an external 4K
    monitor?
 6. In inverted mode, all text looks blurry and too bold. Maybe a limitation?
+7. Window resize is clunky.

@@ -1,11 +1,9 @@
 # macOS v1.1 release candidate
 
-The candidate is **v1.1-rc2**, a bugfix release for macOS 15 or later. The bundle
-version is 1.1, build 3. Final visual acceptance is pending; no release tag is
-created by the packaging workflow. This supersedes rc1 following the developer's
-report of etched inverted text and a recording of remaining Normal-mode scroll
-blur on November 10, 2026. Deliver only the output of a successful release
-workflow; check its manifest and logs.
+The candidate is **v1.1-rc3**, a bugfix release for macOS 15 or later. The bundle
+version is 1.1, build 4. The developer accepted rc2 and reported a new Fit Width
+resize defect. Rc3 adds the resize fix for visual review. The packaging workflow
+records its manifest and logs alongside the bundle.
 ## Changes to test
 
 1. Failed PDF updates show a compact banner above the retained document.
@@ -27,6 +25,9 @@ workflow; check its manifest and logs.
    page images use the same drawing. Small serif glyphs retain native weight
    and edge contrast in the automated comparisons. Appearance changes keep the
    same native document/pages, reading position, selection, and copying.
+7. Fit Width updates the visible page display for each window drag event and
+   preserves the reading position. PDFKit applies the final geometry when the
+   drag ends, avoiding repeated layout of the entire document during the drag.
 
 The temporary-image workaround uses public layer APIs but depends on PDFKit's
 observed image representation; OS updates require retesting. Temporary images
@@ -51,17 +52,12 @@ MACDEPLOYQT=/opt/homebrew/bin/macdeployqt python3 scripts/release-macos.py \
   --qt-prefix /opt/homebrew/opt/qtbase \
   --notice-sources build-notice-sources \
   --manual 'build-native/Arm A-profile - Architecture Reference Manual - M.a.a - DDI0487.pdf' \
-  --output-dir build-release/v1.1-rc2-final
+  --output-dir build-release/v1.1-rc3
 ```
 
-The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc2/`. Existing output
-directories are never overwritten. The first rc2 run failed its pixel check;
-its logs remain in the default output directory. A second run in
-`build-release/v1.1-rc2-verified/` passed rendering but failed keyboard activation.
-The test helper now retries the initial native activation request with the same
-activation assertions. The command above uses a new directory for the revised
-candidate. For a new run, supply another
-`--output-dir`; retain failed-run logs. The workflow builds Release, runs all
+The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc3/`. Supply a new
+`--output-dir` for each additional run to preserve earlier packages and logs.
+The workflow builds Release, runs all
 seven CTest groups (including the new regression cases), runs large-manual
 acceptance/lifecycle and temporal scrolling tests, packages dependencies/notices, signs and verifies
 the bundle, and launches a relocated copy with isolated state and a clean
@@ -76,7 +72,7 @@ The ScreenCaptureKit dependency is used only by the regression test executable,
 which captures its own test windows; it is not linked into the shipped app.
 
 Outputs include `My PDF Viewer.app`,
-`MyPDFViewer-v1.1-rc2-macOS-arm64.zip` (architecture follows host),
+`MyPDFViewer-v1.1-rc3-macOS-arm64.zip` (architecture follows host),
 `manifest.json`, `SHA256SUMS`, `TESTING.md`, and `logs/`.
 
 ## Final user checks
@@ -94,7 +90,7 @@ settings:
 - 27-inch 4K monitor, “Looks like” 2304 × 1296.
 - 15-inch MacBook Air M4 built-in display, “Looks like” 1440 × 932.
 
-Check all six reports:
+Check all seven reports:
 
 - Trigger an invalid update on a copy of a PDF. The banner should be compact,
   the previous PDF should stay readable, and Retry/Locate should work. Restore a
@@ -105,6 +101,9 @@ Check all six reports:
 - In fit width, repeatedly widen/narrow the window and resize the TOC sidebar.
   The same PDF location should remain at the top, except when document bounds
   require clamping.
+- Drag the window edge slowly in both directions, then make quick width
+  reversals on a large PDF. During the drag, check for transient side gaps, a
+  change in reading position, or two copies of a page at different scales.
 - Switch apps, windows, and tabs; focus the PDF and Qt fields; close the active
   window; close all windows and reopen from the Dock. Menus should remain visible
   and shortcuts should act on the intended document.

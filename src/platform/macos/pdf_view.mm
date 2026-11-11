@@ -16,6 +16,43 @@
 
 static char pageImageObservation;
 
+namespace {
+NSClipView *clipView(PDFView *view) {
+    return view.documentView.enclosingScrollView.contentView;
+}
+
+CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
+                         double &scale) CF_RETURNS_RETAINED {
+    const double w = size.width, h = size.height;
+    if (!std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0)
+        return nullptr;
+    constexpr double maxPixels = 8 * 1024 * 1024;
+    scale = std::min({scale, 4094.0 / w, 4094.0 / h,
+                      std::sqrt((maxPixels - 16384) / (w * h))});
+    // Avoid adding a pixel when multiplication only exceeds an integer by
+    // floating-point roundoff (for example 600 * 2.7).
+    const size_t width = std::ceil(w * scale - 1e-7);
+    const size_t height = std::ceil(h * scale - 1e-7);
+    if (!width || !height) return nullptr;
+    CGColorSpaceRef space = view.window.colorSpace.CGColorSpace;
+    const bool fallback = !space;
+    if (fallback) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(
+        nullptr, width, height, 8, width * 4, space,
+        static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
+            kCGBitmapByteOrder32Little);
+    if (fallback) CGColorSpaceRelease(space);
+    if (!context) return nullptr;
+    CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+    CGContextFillRect(context, CGRectMake(0, 0, width, height));
+    CGContextScaleCTM(context, scale, scale);
+    [view drawPage:page toContext:context];
+    CGImageRef pixels = CGBitmapContextCreateImage(context);
+    CGContextRelease(context);
+    return pixels;
+}
+} // namespace
+
 @interface NativePageImage : NSObject
 @property(nonatomic, strong) NSImage *source;
 @property(nonatomic, strong) id pixels;
@@ -87,11 +124,6 @@ static char pageImageObservation;
     if (std::abs(rect.size.width - expected.size.width) > .5 ||
         std::abs(rect.size.height - expected.size.height) > .5)
         return;
-    const double w = layer.bounds.size.width, h = layer.bounds.size.height;
-    if (!std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0) return;
-    constexpr double maxPixels = 8 * 1024 * 1024;
-    const double scale = std::min({requestedScale, 4094.0 / w, 4094.0 / h,
-                                   std::sqrt((maxPixels - 16384) / (w * h))});
     if (replacement && cached.page == page && cached.inverted == _inverted &&
         std::abs(cached.requestedScale - requestedScale) < .00001 &&
         CGRectEqualToRect(cached.bounds, layer.bounds) &&
@@ -99,30 +131,16 @@ static char pageImageObservation;
         return;
     const int rotation = ((page.rotation % 360) + 360) % 360;
     const bool quarterTurn = rotation == 90 || rotation == 270;
-    const double rw = (quarterTurn ? h : w) * scale;
-    const double rh = (quarterTurn ? w : h) * scale;
-    // Avoid adding a pixel when multiplication only exceeds an integer by
-    // floating-point roundoff (for example 600 * 2.7).
-    const size_t width = std::ceil(rw - 1e-7), height = std::ceil(rh - 1e-7);
-    if (!width || !height) return;
-    CGColorSpaceRef space = view.window.colorSpace.CGColorSpace;
-    const bool fallback = !space;
-    if (fallback) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef context = CGBitmapContextCreate(
-        nullptr, width, height, 8, width * 4, space,
-        static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
-            kCGBitmapByteOrder32Little);
-    if (fallback) CGColorSpaceRelease(space);
-    if (!context) return;
-    CGContextSetRGBFillColor(context, 1, 1, 1, 1);
-    CGContextFillRect(context, CGRectMake(0, 0, width, height));
-    CGContextScaleCTM(context, scale, scale);
-    [view drawPage:page toContext:context];
-    CGImageRef pixels = CGBitmapContextCreateImage(context);
-    CGContextRelease(context);
+    const NSSize size = layer.bounds.size;
+    double scale = requestedScale;
+    CGImageRef pixels = drawPageImage(
+        view, page, quarterTurn ? NSMakeSize(size.height, size.width) : size,
+        scale);
     if (pixels && rotation) {
         // Native tiles rasterize in the displayed orientation. Keep that glyph
         // hinting, then undo the fallback layer's rotation by rotating pixels.
+        const size_t width = CGImageGetWidth(pixels);
+        const size_t height = CGImageGetHeight(pixels);
         const size_t outputW = quarterTurn ? height : width;
         const size_t outputH = quarterTurn ? width : height;
         CGAffineTransform undo = CGAffineTransformIdentity;
@@ -132,7 +150,7 @@ static char pageImageObservation;
             undo = CGAffineTransformMake(-1, 0, 0, -1, width, height);
         if (rotation == 270)
             undo = CGAffineTransformMake(0, -1, 1, 0, 0, width);
-        context = CGBitmapContextCreate(
+        CGContextRef context = CGBitmapContextCreate(
             nullptr, outputW, outputH, 8, outputW * 4,
             CGImageGetColorSpace(pixels),
             static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
@@ -227,18 +245,149 @@ static char pageImageObservation;
 }
 @end
 
+// Relaying out every page in a large continuous document on each mouse event
+// blocks AppKit's resize loop. Keep the native layout frozen during the drag.
+// Compose the visible pages at the new size, then hand back to PDFKit once.
+@interface FitWidthResizePreview : NSView
+- (instancetype)initWithPDFView:(PDFView *)view;
+- (void)resizeTo:(NSSize)size;
+@end
+
+@implementation FitWidthResizePreview {
+    __weak PDFView *_pdf;
+    NSRect _viewport;
+    NSRect _document;
+    NSCache<NSNumber *, CALayer *> *_pages;
+    double _rasterScale;
+    double _initialScale;
+    NSEdgeInsets _insets;
+}
+- (instancetype)initWithPDFView:(PDFView *)view {
+    NSClipView *clip = clipView(view);
+    if (!view.document || !clip) return nil;
+    NSRect viewport = [view convertRect:clip.bounds fromView:clip];
+    if (viewport.size.width < 2 || viewport.size.height < 2 ||
+        view.scaleFactor <= 0)
+        return nil;
+    if ((self = [super initWithFrame:view.frame])) {
+        _pdf = view;
+        _viewport = viewport;
+        _document = [view convertRect:view.documentView.bounds
+                             fromView:view.documentView];
+        _initialScale = view.scaleFactor;
+        _insets.left = NSMinX(viewport) - NSMinX(view.bounds);
+        _insets.right = NSMaxX(view.bounds) - NSMaxX(viewport);
+        _insets.top = view.isFlipped ? NSMinY(viewport) - NSMinY(view.bounds)
+                                     : NSMaxY(view.bounds) - NSMaxY(viewport);
+        _insets.bottom =
+            view.bounds.size.height - viewport.size.height - _insets.top;
+        // Leave headroom for widening without rendering a full-screen bitmap
+        // on the first drag event of a small window.
+        const double maxWidth = view.window.screen.visibleFrame.size.width -
+                                _insets.left - _insets.right;
+        _rasterScale = view.window.backingScaleFactor * _initialScale *
+                       std::clamp(maxWidth / viewport.size.width, 1.0, 1.5);
+        _pages = [NSCache new];
+        _pages.totalCostLimit = 96 * 1024 * 1024;
+        self.wantsLayer = YES;
+        self.layer.masksToBounds = YES;
+        self.layer.backgroundColor = view.backgroundColor.CGColor;
+    }
+    return self;
+}
+- (NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+- (CALayer *)layerForPage:(PDFPage *)page index:(NSUInteger)index {
+    NSNumber *key = @(index);
+    CALayer *layer = [_pages objectForKey:key];
+    if (layer) return layer;
+    NSSize size = [page boundsForBox:kPDFDisplayBoxCropBox].size;
+    if (page.rotation % 180) std::swap(size.width, size.height);
+    double scale = _rasterScale;
+    CGImageRef image = drawPageImage(_pdf, page, size, scale);
+    if (!image) return nil;
+    layer = [CALayer layer];
+    const auto width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    const double usedHeight = size.height * scale / height;
+    layer.contentsRect =
+        CGRectMake(0, 1 - usedHeight, size.width * scale / width, usedHeight);
+    layer.contents = CFBridgingRelease(image);
+    [_pages setObject:layer forKey:key cost:width * height * 4];
+    return layer;
+}
+- (void)resizeTo:(NSSize)size {
+    [self setFrameSize:size];
+    PDFView *view = _pdf;
+    PDFDocument *document = view.document;
+    const double width =
+        std::max(1.0, size.width - _insets.left - _insets.right);
+    const double height =
+        std::max(1.0, size.height - _insets.top - _insets.bottom);
+    const double ratio =
+        std::clamp(_initialScale * width / _viewport.size.width,
+                   view.minScaleFactor, view.maxScaleFactor) /
+        _initialScale;
+    const bool flipped = view.isFlipped;
+    const double documentTop = flipped ? NSMinY(_document) : NSMaxY(_document);
+    const double viewportTop = flipped ? NSMinY(_viewport) : NSMaxY(_viewport);
+    const double direction = flipped ? 1.0 : -1.0;
+    // Keep the original top PDF coordinate under the viewport edge. The
+    // document ends constrain that anchor in the same way as the clip view.
+    const double offset =
+        std::clamp(direction * (viewportTop - documentTop) * ratio, 0.0,
+                   std::max(0.0, _document.size.height * ratio - height));
+    const NSPoint top = NSMakePoint(NSMidX(_viewport),
+                                    documentTop + direction * offset / ratio);
+    PDFPage *first = [view pageForPoint:top nearest:YES];
+    if (!first) return;
+    NSMutableArray<CALayer *> *visible = [NSMutableArray new];
+    const NSUInteger start = [document indexForPage:first];
+    const NSUInteger count = document.pageCount;
+    for (NSUInteger i = start; i < count; ++i) {
+        PDFPage *page = [document pageAtIndex:i];
+        const NSRect rect =
+            [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                     fromPage:page];
+        const double pageTop = flipped ? NSMinY(rect) : NSMaxY(rect);
+        const double y = direction * (pageTop - documentTop) * ratio - offset;
+        const double h = rect.size.height * ratio;
+        if (y >= height) break;
+        if (y + h <= 0) continue;
+        CALayer *layer = [self layerForPage:page index:i];
+        if (!layer) continue;
+        const double x = _insets.left + width / 2 +
+                         (NSMinX(rect) - NSMidX(_viewport)) * ratio;
+        layer.frame = CGRectMake(x, size.height - _insets.top - y - h,
+                                 rect.size.width * ratio, h);
+        [visible addObject:layer];
+    }
+    // Reuse the same layers and images as the width changes. Only the visible
+    // layers participate in compositing, even when the document has many pages.
+    if (![self.layer.sublayers isEqualToArray:visible])
+        self.layer.sublayers = visible;
+}
+@end
+
 @interface ReadOnlyPDFView : PDFView
 @property(nonatomic, copy) void (^linkIntent)
     (PDFDestination *, NSEventModifierFlags);
 @property(nonatomic, copy) void (^geometryChanged)(void);
 @property(nonatomic, copy) void (^geometryWillChange)(void);
+@property(nonatomic, copy) void (^frameSizeChanged)(void);
+@property(nonatomic, copy) BOOL (^canPreviewResize)(void);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
 @property(nonatomic, strong) NativePageImages *pageImages;
 @property(atomic) BOOL invertPageColors;
+- (void)finishResizePreview;
 @end
 
-@implementation ReadOnlyPDFView
+@implementation ReadOnlyPDFView {
+    FitWidthResizePreview *_resizePreview;
+    BOOL _liveResize;
+}
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     const BOOL inverted = self.invertPageColors;
     if (inverted) {
@@ -263,11 +412,55 @@ static char pageImageObservation;
     (void)event;
     return nil;
 }
-- (void)setFrameSize:(NSSize)size {
+- (void)setNativeFrameSize:(NSSize)size {
     if (NSEqualSizes(size, self.frame.size)) return;
     if (self.geometryWillChange) self.geometryWillChange();
     [super setFrameSize:size];
-    if (self.geometryChanged) self.geometryChanged();
+    if (self.frameSizeChanged) self.frameSizeChanged();
+}
+- (void)setFrameSize:(NSSize)size {
+    const BOOL previewing =
+        _liveResize &&
+        (_resizePreview || (self.canPreviewResize && self.canPreviewResize()));
+    // AppKit's autoresizing mask adds each host-size delta to our frame.
+    // During the drag that frame is frozen, so use the actual host bounds.
+    if (previewing) size = self.superview.bounds.size;
+    if (!_resizePreview && NSEqualSizes(size, self.frame.size)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (previewing && !_resizePreview) {
+        _resizePreview = [[FitWidthResizePreview alloc] initWithPDFView:self];
+        if (_resizePreview)
+            [self.superview addSubview:_resizePreview
+                            positioned:NSWindowAbove
+                            relativeTo:self];
+    }
+    if (_liveResize && _resizePreview) {
+        [_resizePreview resizeTo:size];
+    } else
+        [self setNativeFrameSize:size];
+    [CATransaction commit];
+}
+- (void)viewWillStartLiveResize {
+    [super viewWillStartLiveResize];
+    _liveResize = YES;
+}
+- (void)viewDidEndLiveResize {
+    _liveResize = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [super viewDidEndLiveResize];
+    [self finishResizePreview];
+    [CATransaction commit];
+}
+- (void)finishResizePreview {
+    if (!_resizePreview) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self setNativeFrameSize:_resizePreview.frame.size];
+    [_resizePreview removeFromSuperview];
+    _resizePreview = nil;
+    [CATransaction commit];
 }
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
@@ -398,9 +591,6 @@ ReadOnlyPDFDocument *makeDocument(const QByteArray &bytes) {
     return [[ReadOnlyPDFDocument alloc] initWithData:data];
 }
 
-NSClipView *clipView(PDFView *view) {
-    return (NSClipView *)[view.documentView enclosingScrollView].contentView;
-}
 Qt::KeyboardModifiers modifiers(NSEventModifierFlags flags) {
     Qt::KeyboardModifiers result;
     // Qt maps macOS Command to ControlModifier, Control to MetaModifier.
@@ -437,7 +627,7 @@ class MacPdfView final : public PdfView {
         view_.geometryWillChange = ^{
           // Preserve PDF coordinates before PDFKit changes its viewport/layout.
           // Keep the same intent through subsequent native layout callbacks.
-          if (ready_ && !applying_ && !pending_) {
+          if (ready_ && !applying_ && !pending_ && isVisible()) {
               auto state = captureState();
               // Native scroll origins are rounded to backing pixels. Reuse the
               // unrounded PDF anchor if the reader has not scrolled since our
@@ -445,8 +635,31 @@ class MacPdfView final : public PdfView {
               if (appliedAnchor_ && state.anchor.page == appliedAnchor_->page &&
                   state.anchor.position == appliedAnchor_->position)
                   state.anchor = requestedAnchor_;
+              resizeState_ = state;
+          }
+        };
+        view_.frameSizeChanged = ^{
+          if (resizeState_) {
+              const auto state = *resizeState_;
+              resizeState_.reset();
+              NSClipView *clip = clipView(view_);
+              if (clip.bounds.size.width >= 2 && clip.bounds.size.height >= 2) {
+                  // Fit and restore the anchor before AppKit presents the
+                  // resized window, including during its mouse tracking loop.
+                  apply(state, false);
+                  viewportSize_ = clip.bounds.size;
+                  geometryDirty_ = false;
+                  [view_.pageImages watchLayer:view_.documentView.layer];
+                  scheduleUpdate(false);
+                  return;
+              }
               pending_ = state;
           }
+          scheduleUpdate(true);
+        };
+        view_.canPreviewResize = ^BOOL {
+          return ready_ && !applying_ && !pending_ && isVisible() &&
+                 zoom_.mode == ZoomMode::FitWidth;
         };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
         setFocusPolicy(Qt::StrongFocus);
@@ -470,10 +683,13 @@ class MacPdfView final : public PdfView {
         view_.linkIntent = nil;
         view_.geometryChanged = nil;
         view_.geometryWillChange = nil;
+        view_.frameSizeChanged = nil;
+        view_.canPreviewResize = nil;
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
         // Context-bound queued Qt callbacks are cancelled by QObject teardown.
+        [view_ finishResizePreview];
         [view_ removeFromSuperview];
         view_.document = nil;
     }
@@ -492,6 +708,7 @@ class MacPdfView final : public PdfView {
             error = "PDFKit could not attach this revision.";
             return false;
         }
+        [view_ finishResizePreview];
         ready_ = false;
         appliedAnchor_.reset();
         revision_ = std::move(revision);
@@ -543,6 +760,7 @@ class MacPdfView final : public PdfView {
         return result;
     }
     void restoreState(const ViewState &state) override {
+        [view_ finishResizePreview];
         pending_ = state;
         scheduleUpdate(true);
     }
@@ -612,6 +830,7 @@ class MacPdfView final : public PdfView {
     }
     void updateDocumentAppearance() {
         const bool changed = view_.invertPageColors != inverted_;
+        if (changed) [view_ finishResizePreview];
         auto document = view_.document;
         const auto state = captureState();
         auto selection = view_.currentSelection;
@@ -645,7 +864,7 @@ class MacPdfView final : public PdfView {
                       // update can reapply the previous fit mode.
                       if ([name isEqualToString:
                                     PDFViewScaleChangedNotification] &&
-                          !applying_ && !pending_ && revision_)
+                          !applying_ && !pending_ && !resizeState_ && revision_)
                           zoom_ = {ZoomMode::Manual, view_.scaleFactor};
                       scheduleUpdate(geometry);
                     }];
@@ -670,7 +889,7 @@ class MacPdfView final : public PdfView {
         [observers_ addObject:clipObserver_];
     }
     void scheduleUpdate(bool geometry) {
-        if (applying_) return;
+        if (applying_ || resizeState_) return;
         // A scale gesture can resize the clip before PDFKit announces its new
         // scale. Let that layout settle before applying the saved zoom intent.
         NSClipView *clip = clipView(view_);
@@ -701,9 +920,10 @@ class MacPdfView final : public PdfView {
             const bool geometry =
                 std::exchange(geometryDirty_, false) || viewportChanged;
             if (pending_ || geometry) {
+                const bool navigate = pending_.has_value();
                 ViewState state = pending_.value_or(captureState());
                 pending_.reset();
-                apply(state);
+                apply(state, navigate);
                 viewportSize_ = clip.bounds.size;
             } else if (!applying_ &&
                        std::abs(view_.scaleFactor - zoom_.factor) > 0.00001) {
@@ -717,7 +937,7 @@ class MacPdfView final : public PdfView {
             emit stateChanged();
         });
     }
-    void apply(ViewState state) {
+    void apply(ViewState state, bool navigate) {
         applying_ = true;
         state.anchor.page = std::clamp(state.anchor.page, 0, pageCount() - 1);
         if (!std::isfinite(state.anchor.position.x()) ||
@@ -726,7 +946,7 @@ class MacPdfView final : public PdfView {
         appearance_ = state.appearance;
         zoom_ = state.zoom;
         PDFPage *page = [view_.document pageAtIndex:state.anchor.page];
-        [view_ goToPage:page];
+        if (navigate) [view_ goToPage:page];
         NSClipView *clip = clipView(view_);
         double factor = zoom_.factor;
         if (zoom_.mode == ZoomMode::FitWidth)
@@ -788,6 +1008,7 @@ class MacPdfView final : public PdfView {
     id __strong clipObserver_;
     PdfRevision revision_;
     std::optional<ViewState> pending_;
+    std::optional<ViewState> resizeState_;
     std::optional<Anchor> appliedAnchor_;
     Anchor requestedAnchor_;
     ZoomState zoom_;

@@ -1,7 +1,7 @@
 # v1.1 implementation and verification
 
-Status: rc2 rendering follow-up implemented; developer acceptance remains pending.
-The source bug list remains the acceptance checklist, not a list of closed bugs.
+Status: the developer accepted rc2 and reported clunky Fit Width resizing.
+The resize fix in rc3 is pending developer visual review.
 Deliver only a candidate whose complete release workflow passes; its generated
 logs and manifest identify the exact verified build.
 
@@ -20,6 +20,7 @@ The snapshot and temporal capture tests use only their own process's windows;
 they do not request access to other applications. The scrolling regression uses
 a real Qt/AppKit event loop and an AppKit timer to initiate scrolling, rather
 than QtTest's manual event pumping or a Qt timer initiating the native gesture.
+
 The settled pixel checks also drain native idle events before capturing.
 Mode changes can shift a capture by one physical pixel despite matching reported
 PDF geometry. Inversion comparisons register at most one integer pixel per axis,
@@ -66,6 +67,23 @@ not a proven complete explanation. Rendering and focus changes are in
 `src/platform/macos/pdf_view.mm`; layout is in `src/ui/tab_controller.cpp`; the
 application font is configured in `src/platform/macos/application_events.mm`.
 
+## Bug 7: live Fit Width resize
+
+The developer's November 11 recording (09:26:16, seconds 5–6) shows transient
+side gaps, vertical position changes, and overlapping renders at two scales.
+The native window resized before the queued fit and anchor restore ran.
+Moving the full relayout into every resize callback also felt stepped on
+the 16,825-page ARM manual, where a width change took about 150 ms.
+
+During a window drag the reader now fits and positions cached PDFKit page
+images against the current host bounds. It preserves the PDF point at the
+top, subject to clamping at the document ends, and lays out PDFKit once at
+the final size. `resizeReadingAnchor` now inspects actual page geometry before
+queued updates run. `liveResizeFitWidth` uses window captures to check page
+width, a single copy of a page marker, and vertical alignment across slow
+changes, fast reversals, and the handoff, in both appearances. Native window
+edge drags on the ARM manual also exercised the handoff.
+
 ## Automated runs and release evidence
 
 Development toolchain: Apple Clang 17, Homebrew Qt 6.12.0, Apple Silicon,
@@ -94,7 +112,7 @@ Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc2-final/logs/tests.log` and `tests.xml`: all seven CTest groups.
+- `build-release/v1.1-rc3/logs/tests.log` and `tests.xml`: all seven CTest groups.
 - `logs/large-document.log`: supplied manual acceptance/lifecycle, temporal scrolling and PDF hash checks.
 - `logs/package.log`: dependency/notices and strict signature verification.
 - `relocated-launch.json`: clean-environment launch and loaded bundle libraries.
@@ -109,10 +127,9 @@ guide. No final release tag is created until acceptance.
 
 ## Developer acceptance record
 
-On November 10, 2026, the developer reported that most bugs were fixed, but
-rejected rc1's etched inverted text and remaining scroll blur. This does not
-assign individual acceptance to the other four bugs. Rc2 needs another visual
-review, especially bugs 2 and 6. Test with the 27-inch 4K monitor at “Looks like”
-2304×1296 and the 15-inch MacBook Air M4 built-in display at 1440×932. Do not close bug 2 based only on a discrete-jump capture, or bug 4 based only on
-synthetic activation cycles. Record the tested candidate,
-PDF/page, display, steps, and result when the candidate is reviewed.
+On November 10, 2026, the developer reported etched inverted text and remaining
+scroll blur in rc1. On November 11, the developer reported that rc2 looked good
+and filed bug 7. Recheck the recorded Fit Width resize sequence in rc3 on the
+27-inch 4K monitor at “Looks like” 2304×1296 and the 15-inch MacBook Air M4
+built-in display at 1440×932. Record the candidate, PDF/page, display, steps,
+and result when the resize fix is reviewed.

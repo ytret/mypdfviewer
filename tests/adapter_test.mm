@@ -154,7 +154,7 @@ PDFView *native(PdfView *view) {
         (__bridge NSView *)(reinterpret_cast<void *>(view->window()->winId()));
     return findPdf(host);
 }
-QImage snapshot(PDFView *view) {
+QImage snapshot(NSView *view) {
     struct Capture {
         std::atomic_bool done = false;
         CGImageRef image = nullptr;
@@ -376,9 +376,36 @@ class AdapterTest : public QObject {
                                 AppearanceMode::Normal});
             QTest::qWait(50);
             const auto anchor = view->captureState().anchor;
+            PDFPage *nativePage = [pdf.document pageAtIndex:page];
+            NSView *document = pdf.documentView;
+            NSClipView *clip = document.enclosingScrollView.contentView;
+            const NSRect box = [nativePage boundsForBox:kPDFDisplayBoxCropBox];
+            const auto pageRect = [&] {
+                return [document convertRect:[pdf convertRect:box
+                                                     fromPage:nativePage]
+                                    fromView:pdf];
+            };
+            const double widthFraction =
+                pageRect().size.width / clip.bounds.size.width;
             for (int cycle = 0; cycle < 6; ++cycle) {
                 for (int width : {950, 850, 750, 920, 1100}) {
                     window.resize(width, 700);
+                    // Inspect PDFKit before Qt can deliver any queued
+                    // callbacks. The saved ViewState can hide intermediate
+                    // native geometry.
+                    const NSRect rect = pageRect();
+                    const NSRect visible = clip.documentVisibleRect;
+                    const double top = document.isFlipped
+                                           ? NSMinY(visible) - NSMinY(rect)
+                                           : NSMaxY(rect) - NSMaxY(visible);
+                    QVERIFY2(std::abs(rect.size.width -
+                                      widthFraction * clip.bounds.size.width) <
+                                 2,
+                             qPrintable(QString("Page width %1 at viewport %2")
+                                            .arg(rect.size.width)
+                                            .arg(clip.bounds.size.width)));
+                    QVERIFY(std::abs(top / rect.size.height -
+                                     anchor.position.y()) < .002);
                     QTest::qWait(20);
                     const auto actual = view->captureState();
                     QCOMPARE(actual.anchor.page, anchor.page);
@@ -395,6 +422,92 @@ class AdapterTest : public QObject {
                                 1);
                 }
             }
+        }
+    }
+    void liveResizeFitWidth() {
+        // A colored page gives us its edges and two reference marks in a
+        // real window capture, including any stale page drawn over it.
+        const auto drawing = "0.8 0.85 1 rg 0 0 600 800 re f\n"
+                             "0.1 0.8 0.1 rg 0 455 600 10 re f\n"
+                             "0.9 0.1 0.1 rg 70 0 18 800 re f\n";
+        QString error;
+        auto revision =
+            preparePdfDocumentBytes(fixture(false, 2, drawing), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 580);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        auto *pdf = native(view.get());
+        NSView *host = pdf.superview;
+        for (bool inverted : {false, true}) {
+            window.resize(880, 580);
+            view->setInverted(inverted);
+            view->restoreState(
+                {{0, {0, .35}},
+                 {ZoomMode::FitWidth, 1},
+                 inverted ? AppearanceMode::Inverted : AppearanceMode::Normal});
+            QTest::qWait(150);
+            const NSSize startSize = pdf.frame.size;
+            const auto anchor = view->captureState().anchor;
+            double topFraction = 0;
+            auto verifyImage = [&](bool baseline) {
+                const QImage image = snapshot(host);
+                QVERIFY(!image.isNull());
+                const auto pixel = [&](int x, int y) {
+                    return image.pixel(x, y) ^ (inverted ? 0xffffff : 0);
+                };
+                int left = image.width(), right = -1, redRuns = 0;
+                bool lastRed = false;
+                for (int x = 0; x < image.width(); ++x) {
+                    const QRgb color = pixel(x, 20);
+                    const bool red = qRed(color) - qBlue(color) > 80;
+                    if (red && !lastRed) ++redRuns;
+                    lastRed = red;
+                    if (red || qBlue(color) - qRed(color) > 25) {
+                        left = std::min(left, x);
+                        right = x;
+                    }
+                }
+                QCOMPARE(redRuns, 1);
+                const int pageWidth = right - left + 1;
+                const auto scale = pdf.window.backingScaleFactor;
+                QVERIFY2(pageWidth >= image.width() * .97 - 16 * scale,
+                         qPrintable(QString("Page width %1 in %2-pixel view")
+                                        .arg(pageWidth)
+                                        .arg(image.width())));
+                int greenTop = -1;
+                for (int y = 20; y < image.height(); ++y) {
+                    const QRgb color = pixel((left + right) / 2, y);
+                    if (qGreen(color) - qRed(color) > 80) {
+                        greenTop = y;
+                        break;
+                    }
+                }
+                QVERIFY(greenTop > 20);
+                if (baseline) topFraction = double(greenTop) / pageWidth;
+                QVERIFY2(std::abs(greenTop - topFraction * pageWidth) <= 3,
+                         qPrintable(QString("Marker %1 expected %2")
+                                        .arg(greenTop)
+                                        .arg(topFraction * pageWidth)));
+            };
+            verifyImage(true);
+            [pdf viewWillStartLiveResize];
+            for (int width : {883, 1050, 1047, 760, 880, 1020}) {
+                window.resize(width, 580);
+                QVERIFY(NSEqualSizes(pdf.frame.size, startSize));
+                verifyImage(false);
+            }
+            [pdf viewDidEndLiveResize];
+            QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
+            QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitWidth);
+            QVERIFY(std::abs(view->captureState().anchor.position.y() -
+                             anchor.position.y()) < .002);
+            verifyImage(false);
         }
     }
     void nativeMenuActivation() {
