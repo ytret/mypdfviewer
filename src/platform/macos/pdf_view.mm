@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 
 #import <AppKit/AppKit.h>
@@ -15,6 +16,23 @@
 #import <QuartzCore/QuartzCore.h>
 
 static char pageLayerObservation;
+
+@class NativePageLayers;
+
+@interface ReadOnlyPDFView : PDFView
+@property(nonatomic, copy) void (^linkIntent)
+    (PDFDestination *, NSEventModifierFlags);
+@property(nonatomic, copy) void (^geometryChanged)(void);
+@property(nonatomic, copy) void (^geometryWillChange)(void);
+@property(nonatomic, copy) void (^frameSizeChanged)(void);
+@property(nonatomic, copy) BOOL (^canPreviewResize)(void);
+@property(nonatomic, copy) void (^focusIntent)(void);
+@property(nonatomic) BOOL consumedLink;
+@property(nonatomic, strong) NativePageLayers *pageLayers;
+@property(atomic) BOOL invertPageColors;
+- (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
+- (void)finishResizePreview;
+@end
 
 namespace {
 NSClipView *clipView(PDFView *view) {
@@ -32,7 +50,7 @@ bool isPaperWhite(CGColorRef color) {
            components[1] == 1 && components[2] == 1;
 }
 
-CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
+CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
                          double &scale) CF_RETURNS_RETAINED {
     const double w = size.width, h = size.height;
     if (!std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0)
@@ -57,7 +75,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
     CGContextSetRGBFillColor(context, 1, 1, 1, 1);
     CGContextFillRect(context, CGRectMake(0, 0, width, height));
     CGContextScaleCTM(context, scale, scale);
-    [view drawPage:page toContext:context];
+    [view drawPage:page toBitmapContext:context];
     CGImageRef pixels = CGBitmapContextCreateImage(context);
     CGContextRelease(context);
     return pixels;
@@ -70,6 +88,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 @property(nonatomic, strong) NSColorSpace *colorSpace;
 @property(nonatomic, weak) PDFPage *page;
 @property(nonatomic) double requestedScale;
+@property(nonatomic) double rasterScale;
 @property(nonatomic) CGRect bounds;
 @property(nonatomic) BOOL inverted;
 @end
@@ -85,7 +104,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
     BOOL _inverted;
     BOOL _updating;
 }
-@property(nonatomic, weak) PDFView *pdfView;
+@property(nonatomic, weak) ReadOnlyPDFView *pdfView;
 - (void)watchLayer:(CALayer *)layer;
 - (void)setInverted:(BOOL)inverted;
 @end
@@ -110,10 +129,10 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 }
 - (void)refreshLayer:(CALayer *)layer {
     Q_ASSERT(NSThread.isMainThread);
-    PDFView *view = self.pdfView;
-    const double requestedScale =
-        view.scaleFactor * view.window.backingScaleFactor;
-    if (!view.window || !view.layer || !std::isfinite(requestedScale) ||
+    ReadOnlyPDFView *view = self.pdfView;
+    NSWindow *window = view.window;
+    const double requestedScale = view.scaleFactor * window.backingScaleFactor;
+    if (!window || !view.layer || !std::isfinite(requestedScale) ||
         requestedScale <= 0)
         return;
     id contents = layer.contents;
@@ -121,10 +140,23 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
     const bool replacement = cached && contents == cached.pixels;
     if (replacement) contents = cached.source;
     const bool hasImage = [contents isKindOfClass:NSImage.class];
-    if (cached && !hasImage) [_images removeObjectForKey:layer];
-    CGColorRef paper = _inverted ? layer.backgroundColor : nullptr;
-    const bool invertPaper = isPaperWhite(paper);
-    if (!hasImage && !invertPaper) return;
+    CGColorRef paper = layer.backgroundColor;
+    const bool whitePaper = isPaperWhite(paper);
+    const bool invertPaper = _inverted && whitePaper;
+    // The temporary image layer can be present with only its paper color
+    // during continuous scrolling. Match it to the underlying paper layer.
+    bool emptyImage = false;
+    if (!contents && (whitePaper || [_paperColors objectForKey:layer])) {
+        CALayer *paperLayer = layer.superlayer.sublayers.firstObject;
+        emptyImage = paperLayer && paperLayer != layer &&
+                     CGRectEqualToRect(layer.frame, paperLayer.frame) &&
+                     (isPaperWhite(paperLayer.backgroundColor) ||
+                      [_paperColors objectForKey:paperLayer]);
+    }
+    if (!hasImage && !invertPaper && !emptyImage) {
+        if (cached && !replacement) [_images removeObjectForKey:layer];
+        return;
+    }
     const CGRect rect = [view.layer convertRect:layer.bounds fromLayer:layer];
     PDFPage *page =
         [view pageForPoint:NSMakePoint(CGRectGetMidX(rect), CGRectGetMidY(rect))
@@ -145,15 +177,51 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
         layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
         [CATransaction commit];
     }
-    if (!hasImage) return;
-    if (replacement && cached.page == page && cached.inverted == _inverted &&
+    if (!hasImage && !(emptyImage && NSIntersectsRect(rect, view.bounds)))
+        return;
+    NSColorSpace *colorSpace = window.colorSpace;
+    // Reuse the raster when PDFKit delivers its first temporary image or
+    // clears it while changing between temporary images and tiles.
+    const bool reusable =
+        cached && (replacement || !contents || !cached.source) &&
+        cached.page == page && cached.inverted == _inverted &&
         std::abs(cached.requestedScale - requestedScale) < .00001 &&
         CGRectEqualToRect(cached.bounds, layer.bounds) &&
-        [cached.colorSpace isEqual:view.window.colorSpace])
-        return;
+        (cached.colorSpace == colorSpace || [cached.colorSpace
+                                                isEqual:colorSpace]);
+    if (replacement && reusable) return;
     const int rotation = ((page.rotation % 360) + 360) % 360;
+    if (!reusable) {
+        cached = [self renderPage:page
+                           bounds:layer.bounds
+                   requestedScale:requestedScale
+                         rotation:rotation];
+        if (!cached) return;
+        [_images setObject:cached forKey:layer];
+    }
+    cached.source = contents;
+    _updating = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.contentsScale = cached.rasterScale;
+    // Keep the raster's exact pixel pitch and clip fractional edge padding.
+    layer.contentsGravity = rotation == 90    ? kCAGravityBottomRight
+                            : rotation == 180 ? kCAGravityTopRight
+                            : rotation == 270 ? kCAGravityTopLeft
+                                              : kCAGravityBottomLeft;
+    layer.contentsRect = CGRectMake(0, 0, 1, 1);
+    layer.masksToBounds = YES;
+    layer.contents = cached.pixels;
+    [CATransaction commit];
+    _updating = NO;
+}
+- (NativePageImage *)renderPage:(PDFPage *)page
+                         bounds:(CGRect)bounds
+                 requestedScale:(double)requestedScale
+                       rotation:(int)rotation {
+    ReadOnlyPDFView *view = self.pdfView;
     const bool quarterTurn = rotation == 90 || rotation == 270;
-    const NSSize size = layer.bounds.size;
+    const NSSize size = bounds.size;
     double scale = requestedScale;
     CGImageRef pixels = drawPageImage(
         view, page, quarterTurn ? NSMakeSize(size.height, size.width) : size,
@@ -179,7 +247,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
                 kCGBitmapByteOrder32Little);
         if (!context) {
             CGImageRelease(pixels);
-            return;
+            return nil;
         }
         CGContextConcatCTM(context, undo);
         CGContextSetInterpolationQuality(context, kCGInterpolationNone);
@@ -188,28 +256,16 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
         pixels = CGBitmapContextCreateImage(context);
         CGContextRelease(context);
     }
-    if (!pixels) return;
+    if (!pixels) return nil;
     NativePageImage *image = [NativePageImage new];
-    image.source = contents;
     image.page = page;
     image.pixels = CFBridgingRelease(pixels);
     image.inverted = _inverted;
     image.requestedScale = requestedScale;
-    image.bounds = layer.bounds;
+    image.rasterScale = scale;
+    image.bounds = bounds;
     image.colorSpace = view.window.colorSpace;
-    [_images setObject:image forKey:layer];
-    _updating = YES;
-    layer.contentsScale = scale;
-    // Keep the raster's exact pixel pitch; clip the fractional edge rather
-    // than resampling it to fit rounded dimensions. Rotation moves that edge.
-    layer.contentsGravity = rotation == 90    ? kCAGravityBottomRight
-                            : rotation == 180 ? kCAGravityTopRight
-                            : rotation == 270 ? kCAGravityTopLeft
-                                              : kCAGravityBottomLeft;
-    layer.contentsRect = CGRectMake(0, 0, 1, 1);
-    layer.masksToBounds = YES;
-    layer.contents = image.pixels;
-    _updating = NO;
+    return image;
 }
 - (void)setInverted:(BOOL)inverted {
     Q_ASSERT(NSThread.isMainThread);
@@ -285,12 +341,12 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 // blocks AppKit's resize loop. Keep the native layout frozen during the drag.
 // Compose the visible pages at the new size, then hand back to PDFKit once.
 @interface FitWidthResizePreview : NSView
-- (instancetype)initWithPDFView:(PDFView *)view;
+- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view;
 - (void)resizeTo:(NSSize)size;
 @end
 
 @implementation FitWidthResizePreview {
-    __weak PDFView *_pdf;
+    __weak ReadOnlyPDFView *_pdf;
     NSRect _viewport;
     NSRect _document;
     NSCache<NSNumber *, CALayer *> *_pages;
@@ -298,7 +354,7 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
     double _initialScale;
     NSEdgeInsets _insets;
 }
-- (instancetype)initWithPDFView:(PDFView *)view {
+- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view {
     NSClipView *clip = clipView(view);
     if (!view.document || !clip) return nil;
     NSRect viewport = [view convertRect:clip.bounds fromView:clip];
@@ -406,20 +462,6 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
 }
 @end
 
-@interface ReadOnlyPDFView : PDFView
-@property(nonatomic, copy) void (^linkIntent)
-    (PDFDestination *, NSEventModifierFlags);
-@property(nonatomic, copy) void (^geometryChanged)(void);
-@property(nonatomic, copy) void (^geometryWillChange)(void);
-@property(nonatomic, copy) void (^frameSizeChanged)(void);
-@property(nonatomic, copy) BOOL (^canPreviewResize)(void);
-@property(nonatomic, copy) void (^focusIntent)(void);
-@property(nonatomic) BOOL consumedLink;
-@property(nonatomic, strong) NativePageLayers *pageLayers;
-@property(atomic) BOOL invertPageColors;
-- (void)finishResizePreview;
-@end
-
 @implementation ReadOnlyPDFView {
     FitWidthResizePreview *_resizePreview;
     BOOL _liveResize;
@@ -443,6 +485,18 @@ CGImageRef drawPageImage(PDFView *view, PDFPage *page, NSSize size,
         CGContextEndTransparencyLayer(context);
         CGContextRestoreGState(context);
     }
+}
+- (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context {
+    [super drawPage:page toContext:context];
+    if (!self.invertPageColors) return;
+    // The temporary bitmap is opaque, with tightly packed BGRA pixels.
+    // Invert the color bytes in place and keep the glyph coverage and alpha.
+    auto *pixels =
+        static_cast<std::uint32_t *>(CGBitmapContextGetData(context));
+    const size_t count =
+        CGBitmapContextGetWidth(context) * CGBitmapContextGetHeight(context);
+    for (size_t i = 0; i < count; ++i)
+        pixels[i] ^= 0x00ffffff;
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     (void)event;

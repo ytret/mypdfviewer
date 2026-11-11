@@ -1,9 +1,9 @@
 # macOS v1.1 release candidate
 
-The candidate is **v1.1-rc4**, a bugfix release for macOS 15 or later. The bundle
-version is 1.1, build 5. The developer confirmed that rc3 improved Fit Width
-resizing and reported white page flashes during fast Inverted scrolling.
-Rc4 corrects the color of the blank page PDFKit displays while its tiles load.
+The candidate is **v1.1-rc5**, a bugfix release for macOS 15 or later. The bundle
+version is 1.1, build 6. The developer reported that the ARM manual could
+scroll for over a second with no text in the page body. Rc5 renders the
+temporary page image when its layer enters the viewport.
 
 ## Changes to test
 
@@ -32,6 +32,9 @@ Rc4 corrects the color of the blank page PDFKit displays while its tiles load.
 8. Blank paper follows the document appearance while the page image and native
    tiles load. Scroll quickly through uncached pages in Inverted mode and check
    that neither an entire page nor part of one flashes white.
+9. Visible pages receive a display-density temporary image while PDFKit
+   prepares native tiles during sustained scrolling. Test around physical
+   page 14567 of the ARM manual at 176% in both appearances.
 
 The temporary-image workaround uses public layer APIs but depends on PDFKit's
 observed image representation; OS updates require retesting. Temporary images
@@ -56,10 +59,10 @@ MACDEPLOYQT=/opt/homebrew/bin/macdeployqt python3 scripts/release-macos.py \
   --qt-prefix /opt/homebrew/opt/qtbase \
   --notice-sources build-notice-sources \
   --manual 'build-native/Arm A-profile - Architecture Reference Manual - M.a.a - DDI0487.pdf' \
-  --output-dir build-release/v1.1-rc4
+  --output-dir build-release/v1.1-rc5
 ```
 
-The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc4/`. Supply a new
+The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc5/`. Supply a new
 `--output-dir` for each additional run to preserve earlier packages and logs.
 The workflow builds Release, runs all
 seven CTest groups (including the new regression cases), runs large-manual
@@ -76,7 +79,7 @@ The ScreenCaptureKit dependency is used only by the regression test executable,
 which captures its own test windows; it is not linked into the shipped app.
 
 Outputs include `My PDF Viewer.app`,
-`MyPDFViewer-v1.1-rc4-macOS-arm64.zip` (architecture follows host),
+`MyPDFViewer-v1.1-rc5-macOS-arm64.zip` (architecture follows host),
 `manifest.json`, `SHA256SUMS`, `TESTING.md`, and `logs/`.
 
 ## Final user checks
@@ -94,7 +97,7 @@ settings:
 - 27-inch 4K monitor, “Looks like” 2304 × 1296.
 - 15-inch MacBook Air M4 built-in display, “Looks like” 1440 × 932.
 
-Check all eight reports.
+Check all nine reports.
 
 - Trigger an invalid update on a copy of a PDF. The banner should be compact,
   the previous PDF should stay readable, and Retry/Locate should work. Restore a
@@ -104,6 +107,9 @@ Check all eight reports.
   transient blur. Check settled inverted text for excessive boldness as well.
 - Scroll quickly in both directions through new pages in Inverted mode.
   Check for white pages or horizontal flashes as the pages enter the viewport.
+- Sustain a scroll through the register tables around physical page 14567 of
+  the ARM manual at 176%. Check that text appears as pages enter the viewport
+  and that scrolling feels responsive in both appearances.
 - In fit width, repeatedly widen/narrow the window and resize the TOC sidebar.
   The same PDF location should remain at the top, except when document bounds
   require clamping.

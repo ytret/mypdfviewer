@@ -15,3 +15,4 @@ New features in v2
 8. Middle click on a TOC item should open it in a new tab. Right click for all
    available actions: open in this tab, open in a new tab, open in a new
    window. Same for links in the PDF itself.
+9. Dragging a file from Finder should open it in a new tab.

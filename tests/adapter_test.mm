@@ -156,10 +156,9 @@ PDFView *native(PdfView *view) {
 }
 // Keep AppKit running continuously through warmup, capture, and scrolling.
 // ScreenCaptureKit only records the test process's window.
-std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
-                                              double density,
-                                              void (^scroll)(int),
-                                              QString &error) {
+std::shared_ptr<CapturedFrames>
+captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
+              QString &error, double interval = .032) {
     FrameCollector *collector = [FrameCollector new];
     collector->captured = std::make_shared<CapturedFrames>();
     const auto windowId = pdf.window.windowNumber;
@@ -172,6 +171,7 @@ std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
     NSTimer *__block scrollTimer = nil;
     NSTimer *__block stopTimer = nil;
     QString __block failure;
+    const char *__block captureStage = "finding the test window";
     bool __block completed = false;
     auto finish = ^(NSError *captureError) {
       if (!loop) return;
@@ -181,6 +181,7 @@ std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
       loop->quit();
     };
     auto stop = ^(NSTimer *) {
+      captureStage = "stopping the stream";
       [stream stopCaptureWithCompletionHandler:^(NSError *captureError) {
         dispatch_async(dispatch_get_main_queue(), ^{ finish(captureError); });
       }];
@@ -195,7 +196,7 @@ std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
           return;
       }
       scrollTimer = [NSTimer
-          scheduledTimerWithTimeInterval:.032
+          scheduledTimerWithTimeInterval:interval
                                  repeats:YES
                                    block:^(NSTimer *timer) {
                                      scroll(++step);
@@ -208,6 +209,7 @@ std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
                                    }];
     };
     auto startCapture = ^(SCWindow *window) {
+      captureStage = "starting the stream";
       SCContentFilter *filter =
           [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
       SCStreamConfiguration *config = [SCStreamConfiguration new];
@@ -238,11 +240,13 @@ std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
           }
           if (startError)
               finish(startError);
-          else
+          else {
+              captureStage = "capturing the scroll";
               scrollTimer =
                   [NSTimer scheduledTimerWithTimeInterval:.2
                                                   repeats:NO
                                                     block:startScrolling];
+          }
         });
       }];
     };
@@ -269,14 +273,17 @@ std::shared_ptr<CapturedFrames> captureScroll(PDFView *pdf, int steps,
     NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.5
                                                       repeats:NO
                                                         block:requestWindow];
-    QTimer::singleShot(10000, &rendering, &QEventLoop::quit);
+    // WindowServer can take several seconds to start or stop a stream during
+    // the suite. Measure scroll event delays separately from that setup.
+    QTimer::singleShot(20000, &rendering, &QEventLoop::quit);
     rendering.exec();
     [warmup invalidate];
     [scrollTimer invalidate];
     [stopTimer invalidate];
     if (!completed) {
         [stream stopCaptureWithCompletionHandler:nil];
-        failure = QStringLiteral("Native capture timed out");
+        failure = QStringLiteral("Native capture timed out while %1")
+                      .arg(QString::fromLatin1(captureStage));
     }
     error = failure;
     if (!failure.isEmpty()) return {};
@@ -840,6 +847,88 @@ class AdapterTest : public QObject {
             flashed |= longestBand >= 24;
         }
         QVERIFY2(!flashed, "Inverted scrolling exposes white paper");
+    }
+    void sustainedScrolling() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (tab->view()->pageCount() < 14600)
+            QSKIP("Sustained scrolling needs the register tables in the ARM "
+                  "manual");
+        auto *window = application_->windowFor(tab);
+        window->resize(1450, 980);
+        activateNativeWindow(window);
+        PDFView *pdf = native(tab->view());
+        for (int run = 0; run < 4; ++run) {
+            const bool inverted = run >= 2;
+            tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                        : AppearanceMode::Normal);
+            const int start = 14557 + 9 * run;
+            QVERIFY(tab->navigate(
+                {{start, {0, .25}}, ZoomState{ZoomMode::Manual, 1.76}}));
+            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            constexpr int steps = 120;
+            std::vector<double> eventTimes;
+            auto *times = &eventTimes;
+            QString error;
+            auto captured = captureScroll(
+                pdf, steps, .5,
+                ^(int) {
+                  const int delta = (run % 2 ? -1 : 1) * 115;
+                  CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                      nullptr, kCGScrollEventUnitPixel, 1, delta);
+                  times->push_back(CMTimeGetSeconds(
+                      CMClockGetTime(CMClockGetHostTimeClock())));
+                  [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                  CFRelease(wheel);
+                },
+                error, .012);
+            QVERIFY2(captured, qPrintable(error));
+            const int finalPage = tab->view()->captureState().anchor.page;
+            QVERIFY2(std::abs(finalPage - start) >= 5,
+                     "The native gesture must scroll across uncached pages");
+            QCOMPARE(eventTimes.size(), size_t(steps));
+            std::lock_guard lock(captured->mutex);
+            double blankSince = 0, longestBlank = 0, longestEventGap = 0;
+            for (size_t i = 1; i < eventTimes.size(); ++i)
+                longestEventGap = std::max(longestEventGap,
+                                           eventTimes[i] - eventTimes[i - 1]);
+            int movingFrames = 0;
+            for (size_t i = 0; i < captured->frames.size(); ++i) {
+                const auto &frame = captured->frames[i];
+                const double time = captured->times[i];
+                if (time < eventTimes.front() || time > eventTimes.back() + .3)
+                    continue;
+                ++movingFrames;
+                // Sample the register-table body away from the page margins.
+                int ink = 0;
+                for (int y = frame.height() / 10; y < frame.height() * 9 / 10;
+                     y += 2)
+                    for (int x = frame.width() / 8; x < frame.width() * 7 / 8;
+                         x += 2) {
+                        const auto value = qGray(frame.pixel(x, y));
+                        ink += inverted ? value > 64 : value < 191;
+                    }
+                if (ink < 30) {
+                    if (blankSince == 0) blankSince = time;
+                    longestBlank = std::max(longestBlank, time - blankSince);
+                } else
+                    blankSince = 0;
+            }
+            qInfo()
+                << "Sustained scroll run/pages/frames/blank seconds/event gap"
+                << run << start + 1 << finalPage + 1 << movingFrames
+                << longestBlank << longestEventGap;
+            QVERIFY2(movingFrames >= 40 &&
+                         captured->times.back() >= eventTimes.back() - .15,
+                     "Capture must cover the sustained scrolling sequence");
+            QVERIFY2(longestBlank < .2,
+                     "Page content disappears during sustained scrolling");
+            QVERIFY2(longestEventGap < .15,
+                     "Page preparation stalls the scrolling event loop");
+        }
     }
     void pageImageBudget() {
         QTemporaryDir temp;

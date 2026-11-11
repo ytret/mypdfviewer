@@ -2,7 +2,8 @@
 
 The developer confirmed that rc3 improved Fit Width resizing and reported
 white page flashes during fast scrolling in Inverted mode. Rc4 fixes the
-page background while PDFKit loads its content.
+page background while PDFKit loads its content. Rc5 addresses delayed text
+on sustained scrolling through the ARM manual.
 Deliver only a candidate whose complete release workflow passes; its generated
 logs and manifest identify the exact verified build.
 
@@ -96,6 +97,24 @@ width, a single copy of a page marker, and vertical alignment across slow
 changes, fast reversals, and the handoff, in both appearances. Native window
 edge drags on the ARM manual also exercised the handoff.
 
+## Bug 9. Blank pages during sustained scrolling
+
+The November 11 recording at 10:16:17 shows the page body blank for about
+0.5 seconds near the 3-second mark and almost 1.8 seconds later. At 176%,
+continuous native wheel events near physical page 14567 reproduced a
+blank interval of about 1.6 seconds in Normal mode on rc4.
+
+During the gap PDFKit exposed its temporary image layer with an empty
+contents property while visible native tiles were still missing. The adapter
+now renders the existing display-density fallback as soon as that empty layer
+enters the viewport. The same bitmap can serve the first native temporary-image
+update. Inverted temporary images preserve glyph coverage by complementing the
+RGB bytes directly in the opaque bitmap. The page raster size limit also applies
+to these images. `sustainedScrolling` opens the manual in its own process and
+samples both appearances and both directions, with limits on consecutive blank
+frames and event-loop delays. Developer acceptance includes continuous trackpad
+scrolling on both displays.
+
 ## Automated runs and release evidence
 
 Development toolchain: Apple Clang 17, Homebrew Qt 6.12.0, Apple Silicon,
@@ -119,14 +138,15 @@ request from the native event loop for at most two seconds, retaining the
 actual AppKit and Qt activation checks. A fresh keyboard-only launch passed.
 The final release workflow reruns all seven CTest groups, large-manual
 acceptance/reload/lifecycle, the twelve-jump sharpness capture, and the
-six-burst inverted scrolling capture before packaging. Its logs are authoritative for
+six-burst inverted and sustained scrolling captures before packaging. Its logs are authoritative for
 the exact candidate, rather than the historical development runs.
 Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc4/logs/tests.log` and `tests.xml` contain all seven CTest groups.
-- `logs/large-document.log`: supplied manual acceptance/lifecycle, temporal scrolling and PDF hash checks.
+- `build-release/v1.1-rc5/logs/tests.log` and `tests.xml` contain all seven CTest groups.
+- `logs/large-document.log`: supplied manual acceptance, lifecycle, sharpness, and inverted white-flash checks.
+- `logs/sustained-scroll.log`: sustained scrolling through the register tables in both appearances.
 - `logs/package.log`: dependency/notices and strict signature verification.
 - `relocated-launch.json`: clean-environment launch and loaded bundle libraries.
 - `manifest.json`: exact source revision/status/hashes, bundle metadata/hashes,
