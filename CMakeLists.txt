@@ -89,11 +89,28 @@ set_target_properties(mypdfviewer PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/Info.plist.in"
 )
 
+if(APPLE)
+    set(APP_ICON resources/icons/app-icon.icns)
+    set_source_files_properties(${APP_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(mypdfviewer PRIVATE ${APP_ICON})
+    set_target_properties(mypdfviewer PROPERTIES MACOSX_BUNDLE_ICON_FILE app-icon.icns)
+endif()
+qt_add_resources(mypdfviewer "app_icon"
+    PREFIX "/"
+    BASE "resources/icons"
+    FILES resources/icons/app-icon-256.png
+)
+
 include(GNUInstallDirs)
 install(TARGETS mypdfviewer BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES resources/dev.ytret.mypdfviewer.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    foreach(size IN ITEMS 48 256)
+        install(FILES "resources/icons/app-icon-${size}.png"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps"
+            RENAME dev.ytret.mypdfviewer.png)
+    endforeach()
 endif()
 
 include(CTest)
