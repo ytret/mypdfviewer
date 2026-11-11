@@ -681,6 +681,71 @@ class AdapterTest : public QObject {
             verifyImage(false);
         }
     }
+    void liveResizeManualZoom() {
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(false, 4000), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 580);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        PDFView *pdf = native(view.get());
+        NSView *host = pdf.superview;
+        for (double scale : {.75, 2.22}) {
+            window.resize(880, 580);
+            QSignalSpy changed(view.get(), &PdfView::stateChanged);
+            constexpr int index = 1000;
+            view->restoreState({{index, {.3, .35}},
+                                {ZoomMode::Manual, scale},
+                                AppearanceMode::Normal});
+            QTRY_VERIFY(!changed.isEmpty());
+            QTRY_COMPARE(pdf.scaleFactor, scale);
+            const auto initialSize = pdf.frame.size;
+            const auto anchor = view->captureState().anchor;
+            QCOMPARE(anchor.page, index);
+            PDFPage *page = [pdf.document pageAtIndex:index];
+            const auto bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
+            const auto initialRect = [pdf convertRect:bounds fromPage:page];
+
+            [pdf viewWillStartLiveResize];
+            NSRect previewRect = NSZeroRect;
+            for (const auto size :
+                 {QSize(420, 510), QSize(930, 545), QSize(1050, 670)}) {
+                window.resize(size);
+                QVERIFY(NSEqualSizes(pdf.frame.size, initialSize));
+                QCOMPARE(pdf.scaleFactor, scale);
+                NSView *preview = host.subviews.lastObject;
+                QVERIFY(preview != pdf);
+                QVERIFY(NSEqualSizes(preview.frame.size, host.bounds.size));
+                CALayer *first = preview.layer.sublayers.firstObject;
+                QVERIFY(first.contents);
+                previewRect = first.frame;
+                QVERIFY(std::abs(NSWidth(previewRect) -
+                                 bounds.size.width * scale) < 1);
+                if (scale == 2.22 && size.width() == 420)
+                    QVERIFY(std::abs(NSMinX(previewRect) -
+                                     NSMinX(initialRect)) < 2);
+            }
+            [pdf viewDidEndLiveResize];
+            QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
+            QCOMPARE(pdf.scaleFactor, scale);
+            const auto state = view->captureState();
+            QCOMPARE(state.zoom.mode, ZoomMode::Manual);
+            QCOMPARE(state.anchor.page, index);
+            QVERIFY(std::abs(state.anchor.position.y() - anchor.position.y()) <
+                    .002);
+            const NSRect rect = [pdf convertRect:bounds fromPage:page];
+            const auto bottom = pdf.isFlipped
+                                    ? NSHeight(pdf.bounds) - NSMaxY(rect)
+                                    : NSMinY(rect);
+            QVERIFY(std::abs(NSMinX(previewRect) - NSMinX(rect)) < 2);
+            QVERIFY(std::abs(NSMinY(previewRect) - bottom) < 2);
+        }
+    }
     void aboutDialog() {
         const auto originalVersion = QApplication::applicationVersion();
         const auto restoreVersion = qScopeGuard(

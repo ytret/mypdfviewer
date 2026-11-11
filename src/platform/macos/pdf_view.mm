@@ -29,7 +29,7 @@ static char pageLayerObservation;
 @property(nonatomic, copy) void (^geometryChanged)(void);
 @property(nonatomic, copy) void (^geometryWillChange)(void);
 @property(nonatomic, copy) void (^frameSizeChanged)(void);
-@property(nonatomic, copy) BOOL (^canPreviewResize)(void);
+@property(nonatomic, copy) std::optional<ZoomMode> (^resizePreviewMode)(void);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
 @property(nonatomic, strong) NativePageLayers *pageLayers;
@@ -54,6 +54,24 @@ NSRect pageRect(PDFView *view, PDFPage *page) {
         [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
                  fromPage:page];
     return [view.documentView convertRect:rect fromView:view];
+}
+
+std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
+    PDFDocument *document = view.document;
+    const bool flipped = view.documentView.isFlipped;
+    NSUInteger lower = 0;
+    NSUInteger upper = document.pageCount;
+    while (lower < upper) {
+        const auto middle = lower + (upper - lower) / 2;
+        const NSRect rect = pageRect(view, [document pageAtIndex:middle]);
+        if (NSIsEmptyRect(rect)) return std::nullopt;
+        const bool before = flipped ? NSMaxY(rect) <= top : NSMinY(rect) >= top;
+        if (before)
+            lower = middle + 1;
+        else
+            upper = middle;
+    }
+    return lower;
 }
 
 bool supportsScrollRaster(PDFPage *page) {
@@ -982,12 +1000,12 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 // Relaying out every page in a large continuous document on each mouse event
 // blocks AppKit's resize loop. Keep the native layout frozen during the drag.
 // Compose the visible pages at the new size, then hand back to PDFKit once.
-@interface FitWidthResizePreview : NSView
-- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view;
+@interface ResizePreview : NSView
+- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view mode:(ZoomMode)mode;
 - (void)resizeTo:(NSSize)size;
 @end
 
-@implementation FitWidthResizePreview {
+@implementation ResizePreview {
     __weak ReadOnlyPDFView *_pdf;
     NSRect _viewport;
     NSRect _document;
@@ -995,8 +1013,11 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     double _rasterScale;
     double _initialScale;
     NSEdgeInsets _insets;
+    ZoomMode _mode;
+    std::optional<double> _pageLookupTop;
+    NSUInteger _firstPage;
 }
-- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view {
+- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view mode:(ZoomMode)mode {
     NSClipView *clip = clipView(view);
     if (!view.document || !clip) return nil;
     NSRect viewport = [view convertRect:clip.bounds fromView:clip];
@@ -1005,6 +1026,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
         return nil;
     if ((self = [super initWithFrame:view.frame])) {
         _pdf = view;
+        _mode = mode;
         _viewport = viewport;
         _document = [view convertRect:view.documentView.bounds
                              fromView:view.documentView];
@@ -1015,12 +1037,15 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                                      : NSMaxY(view.bounds) - NSMaxY(viewport);
         _insets.bottom =
             view.bounds.size.height - viewport.size.height - _insets.top;
-        // Leave headroom for widening without rendering a full-screen bitmap
-        // on the first drag event of a small window.
-        const double maxWidth = view.window.screen.visibleFrame.size.width -
-                                _insets.left - _insets.right;
-        _rasterScale = view.window.backingScaleFactor * _initialScale *
-                       std::clamp(maxWidth / viewport.size.width, 1.0, 1.5);
+        _rasterScale = view.window.backingScaleFactor * _initialScale;
+        if (mode == ZoomMode::FitWidth) {
+            // Leave headroom for widening without rendering a full-screen
+            // bitmap on the first drag event of a small window.
+            const double maxWidth = view.window.screen.visibleFrame.size.width -
+                                    _insets.left - _insets.right;
+            _rasterScale *=
+                std::clamp(maxWidth / viewport.size.width, 1.0, 1.5);
+        }
         _pages = [NSCache new];
         _pages.totalCostLimit = 96 * 1024 * 1024;
         self.wantsLayer = YES;
@@ -1059,10 +1084,12 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
         std::max(1.0, size.width - _insets.left - _insets.right);
     const double height =
         std::max(1.0, size.height - _insets.top - _insets.bottom);
+    const bool fitWidth = _mode == ZoomMode::FitWidth;
     const double ratio =
-        std::clamp(_initialScale * width / _viewport.size.width,
-                   view.minScaleFactor, view.maxScaleFactor) /
-        _initialScale;
+        fitWidth ? std::clamp(_initialScale * width / _viewport.size.width,
+                              view.minScaleFactor, view.maxScaleFactor) /
+                       _initialScale
+                 : 1.0;
     const bool flipped = view.isFlipped;
     const double documentTop = flipped ? NSMinY(_document) : NSMaxY(_document);
     const double viewportTop = flipped ? NSMinY(_viewport) : NSMaxY(_viewport);
@@ -1072,14 +1099,35 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     const double offset =
         std::clamp(direction * (viewportTop - documentTop) * ratio, 0.0,
                    std::max(0.0, _document.size.height * ratio - height));
-    const NSPoint top = NSMakePoint(NSMidX(_viewport),
-                                    documentTop + direction * offset / ratio);
-    PDFPage *first = [view pageForPoint:top nearest:YES];
-    if (!first) return;
+    const double top = documentTop + direction * offset / ratio;
+    if (_pageLookupTop != top) {
+        const auto viewPoint = NSMakePoint(NSMidX(_viewport), top);
+        const NSPoint point = [view.documentView convertPoint:viewPoint
+                                                     fromView:view];
+        const auto first = firstPageAtTop(view, point.y);
+        if (first) {
+            _firstPage = *first;
+        } else {
+            // PDFKit can still locate the page if some geometry is missing.
+            PDFPage *page = [view pageForPoint:viewPoint nearest:YES];
+            if (!page) return;
+            _firstPage = [document indexForPage:page];
+        }
+        _pageLookupTop = top;
+    }
+    double xOrigin = _insets.left + width / 2 - NSMidX(_viewport) * ratio;
+    if (!fitWidth) {
+        // At fixed zoom keep the left reading coordinate while there is room
+        // to pan. Center the document once it fits in the viewport.
+        const double extraWidth = width - NSWidth(_document);
+        const double scrollX = std::clamp(NSMinX(_viewport) - NSMinX(_document),
+                                          0.0, std::max(0.0, -extraWidth));
+        xOrigin = _insets.left + std::max(0.0, extraWidth / 2) - scrollX -
+                  NSMinX(_document);
+    }
     NSMutableArray<CALayer *> *visible = [NSMutableArray new];
-    const NSUInteger start = [document indexForPage:first];
     const NSUInteger count = document.pageCount;
-    for (NSUInteger i = start; i < count; ++i) {
+    for (NSUInteger i = _firstPage; i < count; ++i) {
         PDFPage *page = [document pageAtIndex:i];
         const NSRect rect =
             [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
@@ -1091,8 +1139,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
         if (y + h <= 0) continue;
         CALayer *layer = [self layerForPage:page index:i];
         if (!layer) continue;
-        const double x = _insets.left + width / 2 +
-                         (NSMinX(rect) - NSMidX(_viewport)) * ratio;
+        const double x = xOrigin + NSMinX(rect) * ratio;
         layer.frame = CGRectMake(x, size.height - _insets.top - y - h,
                                  rect.size.width * ratio, h);
         [visible addObject:layer];
@@ -1105,7 +1152,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 @end
 
 @implementation ReadOnlyPDFView {
-    FitWidthResizePreview *_resizePreview;
+    ResizePreview *_resizePreview;
     BOOL _liveResize;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
@@ -1143,17 +1190,19 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     if (self.frameSizeChanged) self.frameSizeChanged();
 }
 - (void)setFrameSize:(NSSize)size {
-    const BOOL previewing =
-        _liveResize &&
-        (_resizePreview || (self.canPreviewResize && self.canPreviewResize()));
+    std::optional<ZoomMode> mode;
+    if (_liveResize && !_resizePreview && self.resizePreviewMode)
+        mode = self.resizePreviewMode();
     // AppKit's autoresizing mask adds each host-size delta to our frame.
     // During the drag that frame is frozen, so use the actual host bounds.
-    if (previewing) size = self.superview.bounds.size;
+    if (_liveResize && (_resizePreview || mode))
+        size = self.superview.bounds.size;
     if (!_resizePreview && NSEqualSizes(size, self.frame.size)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (previewing && !_resizePreview) {
-        _resizePreview = [[FitWidthResizePreview alloc] initWithPDFView:self];
+    if (mode) {
+        _resizePreview = [[ResizePreview alloc] initWithPDFView:self
+                                                           mode:*mode];
         if (_resizePreview)
             [self.superview addSubview:_resizePreview
                             positioned:NSWindowAbove
@@ -1415,9 +1464,11 @@ class MacPdfView final : public PdfView {
           }
           scheduleUpdate(true);
         };
-        view_.canPreviewResize = ^BOOL {
-          return ready_ && !applying_ && !pending_ && isVisible() &&
-                 zoom_.mode == ZoomMode::FitWidth;
+        view_.resizePreviewMode = ^std::optional<ZoomMode> {
+            if (!ready_ || applying_ || pending_ || !isVisible() ||
+                zoom_.mode == ZoomMode::FitPage)
+                return std::nullopt;
+            return zoom_.mode;
         };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
         view_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -1436,7 +1487,7 @@ class MacPdfView final : public PdfView {
         view_.geometryChanged = nil;
         view_.geometryWillChange = nil;
         view_.frameSizeChanged = nil;
-        view_.canPreviewResize = nil;
+        view_.resizePreviewMode = nil;
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
@@ -1805,23 +1856,13 @@ class MacPdfView final : public PdfView {
         const bool flipped = view_.documentView.isFlipped;
         // Find the first visible page even when a swipe skips past the
         // prefetched range. Let the worker render any missing pages.
-        NSUInteger lower = 0;
-        NSUInteger upper = count;
-        while (lower < upper) {
-            const auto middle = lower + (upper - lower) / 2;
-            const NSRect rect = pageRect(view_, [document pageAtIndex:middle]);
-            if (NSIsEmptyRect(rect)) return false;
-            const bool before = flipped ? NSMaxY(rect) <= NSMinY(visible)
-                                        : NSMinY(rect) >= NSMaxY(visible);
-            if (before)
-                lower = middle + 1;
-            else
-                upper = middle;
-        }
+        const auto start =
+            firstPageAtTop(view_, flipped ? NSMinY(visible) : NSMaxY(visible));
+        if (!start) return false;
         NSUInteger first = count;
         NSUInteger last = 0;
         NSRect papers = NSZeroRect;
-        for (auto index = lower; index < count; ++index) {
+        for (auto index = *start; index < count; ++index) {
             const NSRect rect = pageRect(view_, [document pageAtIndex:index]);
             if (NSIsEmptyRect(rect)) return false;
             if (flipped ? NSMinY(rect) >= NSMaxY(visible)
