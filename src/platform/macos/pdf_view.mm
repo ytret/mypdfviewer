@@ -87,6 +87,7 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 @property(nonatomic, strong) id pixels;
 @property(nonatomic, strong) NSColorSpace *colorSpace;
 @property(nonatomic, weak) PDFPage *page;
+@property(nonatomic, weak) CALayer *targetLayer;
 @property(nonatomic) double requestedScale;
 @property(nonatomic) double rasterScale;
 @property(nonatomic) CGRect bounds;
@@ -95,12 +96,20 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 @implementation NativePageImage
 @end
 
+@interface InvertedPagePreview : CALayer
+@property(nonatomic, weak) CALayer *thumbnail;
+@property(nonatomic) float thumbnailOpacity;
+@end
+@implementation InvertedPagePreview
+@end
+
 // PDFKit shows a paper background and a temporary page image independently of
 // its tile drawing hook. Match these layers to PDF pages using their geometry.
 @interface NativePageLayers : NSObject {
     NSHashTable<CALayer *> *_layers;
     NSMapTable<CALayer *, NativePageImage *> *_images;
     NSMapTable<CALayer *, id> *_paperColors;
+    NSMapTable<CALayer *, InvertedPagePreview *> *_previews;
     BOOL _inverted;
     BOOL _updating;
 }
@@ -114,16 +123,26 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
         _layers = [NSHashTable weakObjectsHashTable];
         _images = [NSMapTable weakToStrongObjectsMapTable];
         _paperColors = [NSMapTable weakToStrongObjectsMapTable];
+        _previews = [NSMapTable weakToStrongObjectsMapTable];
     }
     return self;
 }
 - (void)dealloc {
+    for (CALayer *layer in _previews) {
+        for (NSString *key in @[ @"opacity", @"hidden" ])
+            [layer removeObserver:self
+                       forKeyPath:key
+                          context:&pageLayerObservation];
+    }
     for (CALayer *layer in _layers.allObjects) {
         [layer removeObserver:self
                    forKeyPath:@"contents"
                       context:&pageLayerObservation];
         [layer removeObserver:self
                    forKeyPath:@"sublayers"
+                      context:&pageLayerObservation];
+        [layer removeObserver:self
+                   forKeyPath:@"backgroundColor"
                       context:&pageLayerObservation];
     }
 }
@@ -145,19 +164,34 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     const bool invertPaper = _inverted && whitePaper;
     // The temporary image layer can be present with only its paper color
     // during continuous scrolling. Match it to the underlying paper layer.
-    bool emptyImage = false;
-    if (!contents && (whitePaper || [_paperColors objectForKey:layer])) {
-        CALayer *paperLayer = layer.superlayer.sublayers.firstObject;
-        emptyImage = paperLayer && paperLayer != layer &&
-                     CGRectEqualToRect(layer.frame, paperLayer.frame) &&
-                     (isPaperWhite(paperLayer.backgroundColor) ||
-                      [_paperColors objectForKey:paperLayer]);
+    CALayer *paperLayer = nil;
+    InvertedPagePreview *preview =
+        _inverted ? [_previews objectForKey:layer] : nil;
+    if (hasImage || preview ||
+        (!contents && (whitePaper || [_paperColors objectForKey:layer]))) {
+        CALayer *first = layer.superlayer.sublayers.firstObject;
+        if (first && first != layer &&
+            (CGRectEqualToRect(layer.frame, first.frame) ||
+             (_inverted && (hasImage || preview) &&
+              CGRectContainsRect(first.frame, layer.frame))) &&
+            (isPaperWhite(first.backgroundColor) ||
+             [_paperColors objectForKey:first]))
+            paperLayer = first;
     }
-    if (!hasImage && !invertPaper && !emptyImage) {
+    const bool emptyImage = !contents && paperLayer;
+    if (!hasImage && !invertPaper && !emptyImage && !preview) {
         if (cached && !replacement) [_images removeObjectForKey:layer];
         return;
     }
-    const CGRect rect = [view.layer convertRect:layer.bounds fromLayer:layer];
+    // A full-size thumbnail can have its own rotation transform. Use the
+    // paper geometry only when the native thumbnail covers a smaller area.
+    const bool smallerThumbnail =
+        _inverted && paperLayer &&
+        (layer.frame.size.width + .5 < paperLayer.frame.size.width ||
+         layer.frame.size.height + .5 < paperLayer.frame.size.height);
+    CALayer *geometry = smallerThumbnail ? paperLayer : layer;
+    const CGRect rect = [view.layer convertRect:geometry.bounds
+                                      fromLayer:geometry];
     PDFPage *page =
         [view pageForPoint:NSMakePoint(CGRectGetMidX(rect), CGRectGetMidY(rect))
                    nearest:NO];
@@ -172,46 +206,110 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
         [_paperColors setObject:(__bridge id)paper forKey:layer];
         // Color the blank paper before any tiles arrive, without animating
         // through intermediate shades as new pages enter the viewport.
+        _updating = YES;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
         [CATransaction commit];
+        _updating = NO;
     }
-    if (!hasImage && !(emptyImage && NSIntersectsRect(rect, view.bounds)))
+    CALayer *target = layer;
+    if (_inverted && paperLayer) {
+        // PDFKit can publish its own thumbnail after the layer is visible.
+        // Put the replacement beside that layer and follow its visibility.
+        // The native thumbnail stays transparent regardless of its contents.
+        if (!preview) {
+            preview = [InvertedPagePreview layer];
+            preview.thumbnail = layer;
+            preview.thumbnailOpacity = layer.opacity;
+            [_previews setObject:preview forKey:layer];
+            for (NSString *key in @[ @"opacity", @"hidden" ])
+                [layer addObserver:self
+                        forKeyPath:key
+                           options:0
+                           context:&pageLayerObservation];
+        }
+        [self hidePreview:layer];
+        [self placePreview:preview beside:layer matching:geometry];
+        target = preview;
+    }
+    if (!hasImage &&
+        !((emptyImage || preview) && NSIntersectsRect(rect, view.bounds)))
         return;
     NSColorSpace *colorSpace = window.colorSpace;
     // Reuse the raster when PDFKit delivers its first temporary image or
     // clears it while changing between temporary images and tiles.
     const bool reusable =
-        cached && (replacement || !contents || !cached.source) &&
+        cached &&
+        (target != layer || replacement || !contents || !cached.source) &&
         cached.page == page && cached.inverted == _inverted &&
+        cached.targetLayer == target &&
         std::abs(cached.requestedScale - requestedScale) < .00001 &&
-        CGRectEqualToRect(cached.bounds, layer.bounds) &&
+        CGRectEqualToRect(cached.bounds, target.bounds) &&
         (cached.colorSpace == colorSpace || [cached.colorSpace
                                                 isEqual:colorSpace]);
-    if (replacement && reusable) return;
+    if (reusable && target.contents == cached.pixels) return;
     const int rotation = ((page.rotation % 360) + 360) % 360;
     if (!reusable) {
         cached = [self renderPage:page
-                           bounds:layer.bounds
+                           bounds:target.bounds
                    requestedScale:requestedScale
                          rotation:rotation];
         if (!cached) return;
+        cached.targetLayer = target;
         [_images setObject:cached forKey:layer];
     }
     cached.source = contents;
     _updating = YES;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    layer.contentsScale = cached.rasterScale;
+    target.contentsScale = cached.rasterScale;
     // Keep the raster's exact pixel pitch and clip fractional edge padding.
-    layer.contentsGravity = rotation == 90    ? kCAGravityBottomRight
-                            : rotation == 180 ? kCAGravityTopRight
-                            : rotation == 270 ? kCAGravityTopLeft
-                                              : kCAGravityBottomLeft;
-    layer.contentsRect = CGRectMake(0, 0, 1, 1);
-    layer.masksToBounds = YES;
-    layer.contents = cached.pixels;
+    target.contentsGravity = rotation == 90    ? kCAGravityBottomRight
+                             : rotation == 180 ? kCAGravityTopRight
+                             : rotation == 270 ? kCAGravityTopLeft
+                                               : kCAGravityBottomLeft;
+    target.contentsRect = CGRectMake(0, 0, 1, 1);
+    target.masksToBounds = YES;
+    target.contents = cached.pixels;
+    [CATransaction commit];
+    _updating = NO;
+}
+- (void)hidePreview:(CALayer *)layer {
+    if (layer.opacity == 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.opacity = 0;
+    [CATransaction commit];
+}
+- (void)placePreview:(InvertedPagePreview *)preview
+              beside:(CALayer *)layer
+            matching:(CALayer *)geometry {
+    CALayer *parent = layer.superlayer;
+    const auto anchor = geometry.anchorPoint;
+    const auto position = geometry.position;
+    const auto bounds = geometry.bounds;
+    const auto transform = geometry.transform;
+    const auto depth = layer.zPosition;
+    const bool hidden = layer.hidden;
+    if (preview.superlayer == parent &&
+        CGPointEqualToPoint(preview.anchorPoint, anchor) &&
+        CGPointEqualToPoint(preview.position, position) &&
+        CGRectEqualToRect(preview.bounds, bounds) &&
+        CATransform3DEqualToTransform(preview.transform, transform) &&
+        preview.hidden == hidden && preview.zPosition == depth)
+        return;
+    _updating = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    preview.anchorPoint = anchor;
+    preview.position = position;
+    preview.bounds = bounds;
+    preview.transform = transform;
+    preview.zPosition = depth;
+    preview.hidden = hidden;
+    if (preview.superlayer != parent)
+        [parent insertSublayer:preview below:layer];
     [CATransaction commit];
     _updating = NO;
 }
@@ -272,8 +370,20 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     const bool restorePaper = _inverted && !inverted;
     _inverted = inverted;
     if (restorePaper) {
+        _updating = YES;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        for (CALayer *thumbnail in _previews) {
+            InvertedPagePreview *preview = [_previews objectForKey:thumbnail];
+            for (NSString *key in @[ @"opacity", @"hidden" ])
+                [thumbnail removeObserver:self
+                               forKeyPath:key
+                                  context:&pageLayerObservation];
+            thumbnail.opacity = preview.thumbnailOpacity;
+            [preview removeFromSuperlayer];
+            [_images removeObjectForKey:thumbnail];
+        }
+        [_previews removeAllObjects];
         for (CALayer *layer in _paperColors) {
             CGColorRef color = layer.backgroundColor;
             if (color && CGColorEqualToColor(
@@ -283,6 +393,7 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
         }
         [_paperColors removeAllObjects];
         [CATransaction commit];
+        _updating = NO;
     }
     for (CALayer *layer in _layers.allObjects)
         [self refreshLayer:layer];
@@ -290,6 +401,15 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 - (void)watchLayer:(CALayer *)layer {
     Q_ASSERT(NSThread.isMainThread);
     if (!layer) return;
+    if ([layer isKindOfClass:InvertedPagePreview.class]) {
+        auto *preview = (InvertedPagePreview *)layer;
+        if (preview.superlayer != preview.thumbnail.superlayer) {
+            _updating = YES;
+            [preview removeFromSuperlayer];
+            _updating = NO;
+        }
+        return;
+    }
     if (![_layers containsObject:layer]) {
         [_layers addObject:layer];
         [layer addObserver:self
@@ -298,6 +418,10 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
                    context:&pageLayerObservation];
         [layer addObserver:self
                 forKeyPath:@"sublayers"
+                   options:0
+                   context:&pageLayerObservation];
+        [layer addObserver:self
+                forKeyPath:@"backgroundColor"
                    options:0
                    context:&pageLayerObservation];
     }
@@ -317,6 +441,12 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
         return;
     }
     CALayer *layer = object;
+    if ([key isEqualToString:@"opacity"]) {
+        // Only recognized preview layers have this observer. Do not let an
+        // asynchronous fade expose their native contents.
+        [self hidePreview:layer];
+        return;
+    }
     if (!NSThread.isMainThread) {
         // Tile backing-store updates can arrive off the main thread. They
         // expose no image contents. Never call AppKit or wait for its thread
@@ -329,6 +459,15 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
         return;
     }
     if (_updating) return;
+    if ([key isEqualToString:@"backgroundColor"] && !_inverted) return;
+    if ([key isEqualToString:@"hidden"]) {
+        InvertedPagePreview *preview = [_previews objectForKey:layer];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        preview.hidden = layer.hidden;
+        [CATransaction commit];
+        return;
+    }
     if ([key isEqualToString:@"sublayers"])
         for (CALayer *child in layer.sublayers)
             [self watchLayer:child];
@@ -701,6 +840,10 @@ class MacPdfView final : public PdfView {
         setAttribute(Qt::WA_NoSystemBackground);
         connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
                 [this] { updateChrome(); });
+        scrollIdle_.setSingleShot(true);
+        scrollIdle_.setInterval(80);
+        connect(&scrollIdle_, &QTimer::timeout, this,
+                [this] { finishScroll(); });
         installNativeView();
     }
     ~MacPdfView() override {
@@ -731,6 +874,7 @@ class MacPdfView final : public PdfView {
                   emit navigationRequested(*target, modifiers(flags));
             };
         view_.geometryWillChange = ^{
+          finishScroll();
           // Preserve PDF coordinates before PDFKit changes its viewport/layout.
           // Keep the same intent through subsequent native layout callbacks.
           if (ready_ && !applying_ && !pending_ && isVisible()) {
@@ -785,8 +929,11 @@ class MacPdfView final : public PdfView {
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
+        finishScroll();
         observedClip_ = nil;
         clipObserver_ = nil;
+        liveScrollObserver_ = nil;
+        endScrollObserver_ = nil;
         [view_ finishResizePreview];
         [view_ removeFromSuperview];
         view_.document = nil;
@@ -810,6 +957,7 @@ class MacPdfView final : public PdfView {
             return false;
         }
         [view_ finishResizePreview];
+        finishScroll();
         ready_ = false;
         appliedAnchor_.reset();
         revision_ = std::move(revision);
@@ -862,6 +1010,7 @@ class MacPdfView final : public PdfView {
     }
     void restoreState(const ViewState &state) override {
         [view_ finishResizePreview];
+        finishScroll();
         pending_ = state;
         scheduleUpdate(true);
     }
@@ -908,6 +1057,10 @@ class MacPdfView final : public PdfView {
     void showEvent(QShowEvent *event) override {
         PdfView::showEvent(event);
         scheduleUpdate(true);
+    }
+    void hideEvent(QHideEvent *event) override {
+        finishScroll();
+        PdfView::hideEvent(event);
     }
 
   private:
@@ -983,11 +1136,16 @@ class MacPdfView final : public PdfView {
     void observeClip() {
         NSClipView *clip = clipView(view_);
         if (clip == observedClip_) return;
-        if (clipObserver_) {
-            [[NSNotificationCenter defaultCenter] removeObserver:clipObserver_];
-            [observers_ removeObject:clipObserver_];
-            clipObserver_ = nil;
+        finishScroll();
+        for (id token :
+             {clipObserver_, liveScrollObserver_, endScrollObserver_}) {
+            if (!token) continue;
+            [NSNotificationCenter.defaultCenter removeObserver:token];
+            [observers_ removeObject:token];
         }
+        clipObserver_ = nil;
+        liveScrollObserver_ = nil;
+        endScrollObserver_ = nil;
         observedClip_ = clip;
         if (!clip) return;
         clip.postsBoundsChangedNotifications = YES;
@@ -997,6 +1155,75 @@ class MacPdfView final : public PdfView {
                          queue:nil
                     usingBlock:^(NSNotification *) { scheduleUpdate(false); }];
         [observers_ addObject:clipObserver_];
+
+        auto *center = NSNotificationCenter.defaultCenter;
+        NSScrollView *scroll = view_.documentView.enclosingScrollView;
+        liveScrollObserver_ =
+            [center addObserverForName:NSScrollViewDidLiveScrollNotification
+                                object:scroll
+                                 queue:nil
+                            usingBlock:^(NSNotification *) { liveScrolled(); }];
+        endScrollObserver_ =
+            [center addObserverForName:NSScrollViewDidEndLiveScrollNotification
+                                object:scroll
+                                 queue:nil
+                            usingBlock:^(NSNotification *) { finishScroll(); }];
+        [observers_ addObject:liveScrollObserver_];
+        [observers_ addObject:endScrollObserver_];
+    }
+    void finishScroll() {
+        scrollViewport_.reset();
+        NSClipView *clip = scrollClip_;
+        if (!clip) return;
+        scrollClip_ = nil;
+        scrollIdle_.stop();
+        // AppKit sends a bounds change for movement since notifications were
+        // paused, letting PDFKit catch up to the latest scroll position.
+        clip.postsBoundsChangedNotifications = YES;
+    }
+    void liveScrolled() {
+        // Visibility checks scale with the number of pages in PDFKit's
+        // continuous layout. Coalesce them only for very large documents.
+        constexpr int largeDocumentPages = 4000;
+        if (pageCount() < largeDocumentPages || applying_ || pending_ ||
+            resizeState_ || !isVisible())
+            return;
+        NSClipView *clip = observedClip_;
+        if (!clip) return;
+        const NSRect visible = clip.documentVisibleRect;
+        const bool vertical = scrollViewport_ &&
+                              visible.origin.x == scrollViewport_->origin.x &&
+                              sameViewport(visible.size, scrollViewport_->size);
+        const double step =
+            vertical ? std::abs(NSMinY(visible) - NSMinY(*scrollViewport_)) : 0;
+        // Leave room for another movement in either direction. Large jumps
+        // use PDFKit's synchronous bounds updates for the whole burst.
+        const bool canCoalesce = vertical && step < visible.size.height / 4;
+        const auto withinPages = [visible, step](NSRect pages) {
+            return !NSIsEmptyRect(pages) &&
+                   NSMinY(visible) - step >= NSMinY(pages) &&
+                   NSMaxY(visible) + step <= NSMaxY(pages);
+        };
+        if (scrollClip_ == clip && canCoalesce && withinPages(scrollPages_)) {
+            scrollViewport_ = visible;
+            scrollIdle_.start();
+            return;
+        }
+        // Let PDFKit prepare pages before the next movement can expose them.
+        finishScroll();
+        scrollViewport_ = visible;
+        if (!canCoalesce) return;
+        NSRect pages = NSZeroRect;
+        for (PDFPage *page in view_.visiblePages) {
+            const auto rect = pageRect(page);
+            if (NSIntersectsRect(rect, visible))
+                pages = NSUnionRect(pages, rect);
+        }
+        if (!withinPages(pages)) return;
+        scrollPages_ = pages;
+        scrollClip_ = clip;
+        clip.postsBoundsChangedNotifications = NO;
+        scrollIdle_.start();
     }
     void scheduleUpdate(bool geometry) {
         if (applying_ || resizeState_) return;
@@ -1005,6 +1232,7 @@ class MacPdfView final : public PdfView {
         NSClipView *clip = clipView(view_);
         if (clip && !sameViewport(clip.bounds.size, viewportSize_))
             geometry = true;
+        if (geometry) finishScroll();
         geometryDirty_ |= geometry;
         if (scheduled_) return;
         scheduled_ = true;
@@ -1116,6 +1344,12 @@ class MacPdfView final : public PdfView {
     NSView *__weak chromeDocument_;
     NSSize viewportSize_ = NSZeroSize;
     id __strong clipObserver_;
+    id __strong liveScrollObserver_;
+    id __strong endScrollObserver_;
+    NSClipView *__weak scrollClip_;
+    std::optional<NSRect> scrollViewport_;
+    NSRect scrollPages_ = NSZeroRect;
+    QTimer scrollIdle_;
     PdfRevision revision_;
     std::optional<ViewState> pending_;
     std::optional<ViewState> resizeState_;

@@ -155,11 +155,29 @@ PDFView *native(PdfView *view) {
         (__bridge NSView *)(reinterpret_cast<void *>(view->window()->winId()));
     return findPdf(host);
 }
+constexpr int visibleWhitePaper = 24;
+int whitePaperBand(const QImage &frame, double left = .25, double right = .75) {
+    // Paper flashes occupy a wide, continuous band across the viewport.
+    int band = 0;
+    int longest = 0;
+    for (int y = 0; y < frame.height(); y += 2) {
+        int white = 0, samples = 0;
+        for (int x = frame.width() * left; x < frame.width() * right; x += 4) {
+            const auto pixel = frame.pixel(x, y);
+            white += qRed(pixel) >= 249 && qGreen(pixel) >= 249 &&
+                     qBlue(pixel) >= 249;
+            ++samples;
+        }
+        band = white * 100 >= samples * 97 ? band + 2 : 0;
+        longest = std::max(longest, band);
+    }
+    return longest;
+}
 // Keep AppKit running continuously through warmup, capture, and scrolling.
 // ScreenCaptureKit only records the test process's window.
 std::shared_ptr<CapturedFrames>
 captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
-              QString &error, double interval = .032) {
+              QString &error, double interval = .032, int captureRate = 60) {
     FrameCollector *collector = [FrameCollector new];
     collector->captured = std::make_shared<CapturedFrames>();
     const auto windowId = pdf.window.windowNumber;
@@ -217,7 +235,7 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
       config.sourceRect = rect;
       config.width = qRound(rect.size.width * density);
       config.height = qRound(rect.size.height * density);
-      config.minimumFrameInterval = CMTimeMake(1, 60);
+      config.minimumFrameInterval = CMTimeMake(1, captureRate);
       config.pixelFormat = kCVPixelFormatType_32BGRA;
       config.showsCursor = NO;
       config.ignoreShadowsSingleWindow = YES;
@@ -800,21 +818,22 @@ class AdapterTest : public QObject {
         auto *pdf = native(tab->view());
         const int startPage = std::min(7296, tab->view()->pageCount() - 750);
         bool flashed = false;
-        const double strides[] = {-380, -850, 2300, -380, -850, -2300};
+        const int deltas[] = {380, 850, -2300, 380, 850, 2300};
         for (int run = 0; run < 6; ++run) {
             const int page = startPage + 125 * run;
             const ZoomState zoom{ZoomMode::Manual, run < 3 ? 1.35 : .8};
             QVERIFY(tab->navigate({{page, {0, .4}}, zoom}));
-            NSClipView *clip = pdf.documentView.enclosingScrollView.contentView;
-            double stride = strides[run];
+            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            const int delta = deltas[run];
             constexpr int steps = 45;
             QString error;
             auto captured = captureScroll(
                 pdf, steps, 1,
                 ^(int) {
-                  NSPoint origin = clip.bounds.origin;
-                  origin.y += stride;
-                  [clip scrollToPoint:origin];
+                  CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                      nullptr, kCGScrollEventUnitPixel, 1, delta);
+                  [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                  CFRelease(wheel);
                 },
                 error);
             QVERIFY2(captured, qPrintable(error));
@@ -826,26 +845,11 @@ class AdapterTest : public QObject {
             QVERIFY2(frames.size() >= 20,
                      "Expected a sequence of scrolling frames");
             int longestBand = 0;
-            for (const auto &frame : frames) {
-                // Paper flashes occupy a wide, continuous band. White glyphs
-                // and the narrow gap between pages don't meet this threshold.
-                int band = 0;
-                for (int y = 0; y < frame.height(); y += 2) {
-                    int white = 0, samples = 0;
-                    for (int x = frame.width() / 4; x < 3 * frame.width() / 4;
-                         x += 4) {
-                        const auto pixel = frame.pixel(x, y);
-                        white += qRed(pixel) >= 249 && qGreen(pixel) >= 249 &&
-                                 qBlue(pixel) >= 249;
-                        ++samples;
-                    }
-                    band = white * 100 >= samples * 97 ? band + 2 : 0;
-                    longestBand = std::max(longestBand, band);
-                }
-            }
+            for (const auto &frame : frames)
+                longestBand = std::max(longestBand, whitePaperBand(frame));
             qInfo() << "Fast inverted scroll run/frames/white band (points)"
                     << run << frames.size() << longestBand;
-            flashed |= longestBand >= 24;
+            flashed |= longestBand >= visibleWhitePaper;
         }
         QVERIFY2(!flashed, "Inverted scrolling exposes white paper");
     }
@@ -861,17 +865,23 @@ class AdapterTest : public QObject {
         auto *window = application_->windowFor(tab);
         window->resize(1450, 980);
         activateNativeWindow(window);
+        qInfo() << "Sustained scroll display maximum Hz"
+                << native(tab->view()).window.screen.maximumFramesPerSecond;
         double firstMedian[2]{};
-        for (int run = 0; run < 4; ++run) {
+        for (int run = 0; run < 6; ++run) {
             const bool inverted = run % 2 != 0;
+            const bool fast = run < 4;
             tab->setAppearance(inverted ? AppearanceMode::Inverted
                                         : AppearanceMode::Normal);
             PDFView *pdf = native(tab->view());
-            const int start = 14557 + 9 * run;
+            const int start = 14557 + 9 * (run % 4);
             QVERIFY(tab->navigate(
                 {{start, {0, .25}}, ZoomState{ZoomMode::Manual, 1.76}}));
             NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            constexpr int inputRate = 120;
             constexpr int steps = 120;
+            const int delta =
+                fast ? (run < 2 ? 115 : -115) : (inverted ? -24 : 24);
             std::vector<double> eventTimes;
             std::vector<double> handlerTimes;
             auto *times = &eventTimes;
@@ -880,7 +890,6 @@ class AdapterTest : public QObject {
             auto captured = captureScroll(
                 pdf, steps, .5,
                 ^(int) {
-                  const int delta = (run < 2 ? 1 : -1) * 115;
                   CGEventRef wheel = CGEventCreateScrollWheelEvent(
                       nullptr, kCGScrollEventUnitPixel, 1, delta);
                   times->push_back(CMTimeGetSeconds(
@@ -891,10 +900,11 @@ class AdapterTest : public QObject {
                                        times->back());
                   CFRelease(wheel);
                 },
-                error, .012);
+                error, 1.0 / inputRate, inputRate);
             QVERIFY2(captured, qPrintable(error));
+            QVERIFY(scroll.contentView.postsBoundsChangedNotifications);
             const int finalPage = tab->view()->captureState().anchor.page;
-            QVERIFY2(std::abs(finalPage - start) >= 5,
+            QVERIFY2(std::abs(finalPage - start) >= (fast ? 5 : 1),
                      "The native gesture must scroll across uncached pages");
             QCOMPARE(eventTimes.size(), size_t(steps));
             std::lock_guard lock(captured->mutex);
@@ -903,12 +913,26 @@ class AdapterTest : public QObject {
                 longestEventGap = std::max(longestEventGap,
                                            eventTimes[i] - eventTimes[i - 1]);
             int movingFrames = 0;
+            int longestWhiteBand = 0;
+            const QImage *previousFrame = nullptr;
+            double previousFrameTime = 0;
+            std::vector<double> frameGaps;
             for (size_t i = 0; i < captured->frames.size(); ++i) {
                 const auto &frame = captured->frames[i];
                 const double time = captured->times[i];
                 if (time < eventTimes.front() || time > eventTimes.back() + .3)
                     continue;
                 ++movingFrames;
+                if (inverted)
+                    longestWhiteBand =
+                        std::max(longestWhiteBand, whitePaperBand(frame));
+                if (time <= eventTimes.back() &&
+                    (!previousFrame || frame != *previousFrame)) {
+                    if (previousFrame)
+                        frameGaps.push_back(time - previousFrameTime);
+                    previousFrame = &frame;
+                    previousFrameTime = time;
+                }
                 // Sample the register-table body away from the page margins.
                 int ink = 0;
                 for (int y = frame.height() / 10; y < frame.height() * 9 / 10;
@@ -927,17 +951,26 @@ class AdapterTest : public QObject {
             QCOMPARE(handlerTimes.size(), size_t(steps));
             std::sort(handlerTimes.begin(), handlerTimes.end());
             const double median = handlerTimes[steps / 2];
-            qInfo() << "Sustained scroll run/pages/frames/blank seconds/event "
-                       "gap/median handler ms"
-                    << run << start + 1 << finalPage + 1 << movingFrames
-                    << longestBlank << longestEventGap << median * 1000;
+            QVERIFY2(!frameGaps.empty(), "Capture must show changing content");
+            std::sort(frameGaps.begin(), frameGaps.end());
+            qInfo()
+                << "Sustained scroll run/delta/pages/frames/white band/blank "
+                   "seconds/event gap/median handler ms/frame gaps p50 p90 ms"
+                << run << delta << start + 1 << finalPage + 1 << movingFrames
+                << longestWhiteBand << longestBlank << longestEventGap
+                << median * 1000 << frameGaps[frameGaps.size() / 2] * 1000
+                << frameGaps[frameGaps.size() * 9 / 10] * 1000;
             QVERIFY2(movingFrames >= 40 &&
                          captured->times.back() >= eventTimes.back() - .15,
                      "Capture must cover the sustained scrolling sequence");
             QVERIFY2(longestBlank < .2,
                      "Page content disappears during sustained scrolling");
+            QVERIFY2(longestWhiteBand < visibleWhitePaper,
+                     "Inverted sustained scrolling exposes white paper");
             QVERIFY2(longestEventGap < .15,
                      "Page preparation stalls the scrolling event loop");
+            QVERIFY2(median < 1.0 / inputRate,
+                     "Median scroll handling exceeds the 120 Hz frame budget");
             // Compare each mode with itself to allow for hardware and
             // rendering costs that differ between appearances.
             if (run < 2)
@@ -946,6 +979,137 @@ class AdapterTest : public QObject {
                 QVERIFY2(median <= firstMedian[inverted] * 1.5 + .004,
                          "Switching appearance progressively slows scrolling");
         }
+    }
+    void invertedPageTransitions() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (tab->view()->pageCount() < 13100)
+            QSKIP("Page transitions need the contents and SIMD instruction "
+                  "descriptions");
+        auto *window = application_->windowFor(tab);
+        window->resize(1095, 923);
+        activateNativeWindow(window);
+        tab->setAppearance(AppearanceMode::Inverted);
+        auto *pdf = native(tab->view());
+        const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+        int longestBand = 0;
+        const int pages[] = {15, 20, 13009, 13020};
+        for (int run = 0; run < 4; ++run) {
+            const int page = pages[run];
+            QVERIFY(tab->navigate(
+                {{page, {0, .35}}, ZoomState{ZoomMode::Manual, 1.35}}));
+            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            QString error;
+            auto captured = captureScroll(
+                pdf, 100, 1,
+                ^(int step) {
+                  const int delta =
+                      (45 + (step % 50) * 3) * (run == 3 ? 1 : -1);
+                  CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                      nullptr, kCGScrollEventUnitPixel, 1, delta);
+                  [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                  CFRelease(wheel);
+                },
+                error, 1.0 / 120, 120);
+            QVERIFY2(captured, qPrintable(error));
+            QVERIFY(std::abs(tab->view()->captureState().anchor.page - page) >=
+                    5);
+            std::lock_guard lock(captured->mutex);
+            QVERIFY(captured->frames.size() >= 35);
+            int runBand = 0;
+            for (size_t i = 0; i < captured->frames.size(); ++i) {
+                const auto &frame = captured->frames[i];
+                // A smaller page image can cover the left half of a page.
+                const int band = std::max(whitePaperBand(frame),
+                                          whitePaperBand(frame, .04, .25));
+                runBand = std::max(runBand, band);
+                if (band >= visibleWhitePaper && !output.isEmpty()) {
+                    QDir().mkpath(output);
+                    frame.save(QString("%1/inverted-%2-%3.png")
+                                   .arg(output)
+                                   .arg(run)
+                                   .arg(i));
+                }
+            }
+            qInfo() << "Inverted transition start page/frames/white band"
+                    << page + 1 << captured->frames.size() << runBand;
+            longestBand = std::max(longestBand, runBand);
+        }
+        QVERIFY2(
+            longestBand < visibleWhitePaper,
+            "Inverted page transitions expose white paper or a white image");
+    }
+    void invertedLateThumbnail() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("late-thumbnail.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(fixture()) > 0);
+        file.close();
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        auto *window = application_->windowFor(tab);
+        window->resize(1095, 923);
+        activateNativeWindow(window);
+        QTRY_VERIFY(tab->view()->isReady());
+        tab->setAppearance(AppearanceMode::Inverted);
+        QVERIFY(
+            tab->navigate({{0, {0, 0}}, ZoomState{ZoomMode::Manual, 1.35}}));
+        PDFView *pdf = native(tab->view());
+        const auto findPaper = [pdf]() -> CALayer * {
+            PDFPage *page = [pdf.document pageAtIndex:0];
+            const NSRect expected =
+                [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                        fromPage:page];
+            for (CALayer *group in pdf.documentView.layer.sublayers) {
+                CALayer *paper = group.sublayers.firstObject;
+                if (!paper || !paper.backgroundColor) continue;
+                const CGRect rect = [pdf.layer convertRect:paper.bounds
+                                                 fromLayer:paper];
+                if (std::abs(rect.origin.y - expected.origin.y) < 1 &&
+                    std::abs(rect.size.height - expected.size.height) < 1 &&
+                    std::abs(rect.size.width - expected.size.width) < 1)
+                    return paper;
+            }
+            return nil;
+        };
+        QTRY_VERIFY(findPaper());
+        CALayer *paper = findPaper();
+        CALayer *thumbnail = [CALayer layer];
+        QImage raw(320, 800, QImage::Format_ARGB32);
+        raw.fill(Qt::white);
+        id rawPixels = CFBridgingRelease(raw.toCGImage());
+        QString error;
+        auto captured = captureScroll(
+            pdf, 1, 1,
+            ^(int) {
+              // Model a native preview that becomes visible and receives a
+              // smaller, normal-color bitmap after entering the layer tree.
+              [CATransaction begin];
+              [CATransaction setDisableActions:YES];
+              thumbnail.frame = paper.frame;
+              thumbnail.backgroundColor =
+                  CGColorGetConstantColor(kCGColorWhite);
+              [paper.superlayer addSublayer:thumbnail];
+              thumbnail.contentsScale = 1;
+              thumbnail.contentsGravity = kCAGravityTopLeft;
+              thumbnail.contents = rawPixels;
+              thumbnail.opacity = 1;
+              [CATransaction commit];
+            },
+            error);
+        QVERIFY2(captured, qPrintable(error));
+        QVERIFY(thumbnail.contents == rawPixels);
+        std::lock_guard lock(captured->mutex);
+        QVERIFY(captured->frames.size() >= 2);
+        int longestBand = 0;
+        for (const auto &frame : captured->frames)
+            longestBand = std::max(longestBand, whitePaperBand(frame, .08, .3));
+        QVERIFY2(longestBand < visibleWhitePaper,
+                 "A late native thumbnail overlays the inverted page");
     }
     void pageImageBudget() {
         QTemporaryDir temp;

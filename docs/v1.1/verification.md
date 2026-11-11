@@ -4,7 +4,10 @@ The developer confirmed that rc3 improved Fit Width resizing and reported
 white page flashes during fast scrolling in Inverted mode. Rc4 fixes the
 page background while PDFKit loads its content. Rc5 addresses delayed text
 on sustained scrolling through the ARM manual. Rc6 addresses the progressive
-scrolling slowdown after switching appearances on that manual.
+scrolling slowdown after switching appearances on that manual. Rc7 reduces
+frame delays during continuous scrolling on the 120 Hz display. Rc8 addresses
+white paper and smaller Normal-mode thumbnails seen during Inverted scrolling
+at 135% in the manual.
 Deliver only a candidate whose complete release workflow passes; its generated
 logs and manifest identify the exact verified build.
 
@@ -29,6 +32,15 @@ contiguous white bands in captured frames across three speeds, both directions,
 and two zoom levels. With rc3 the test found white bands in all six bursts,
 including frames that were white from top to bottom. The fixed development
 build showed no qualifying white bands across 489 captured frames.
+
+The rc7 test at 135% reproduced a 116-point white band near physical
+page 13014. Rc8 observes paper-color changes after PDFKit attaches a layer.
+It also keeps the native thumbnail transparent and places the display-density
+inverted image in its own layer at page size. The replacement follows the
+thumbnail's visibility while the native tiles load. `invertedPageTransitions`
+checks both the center and left side of frames near the reported pages.
+`invertedLateThumbnail` exercises a smaller bitmap supplied after attachment
+and verifies that the bitmap remains invisible in the window capture.
 
 The snapshot and temporal capture tests use only their own process's windows;
 they do not request access to other applications. The scrolling regression uses
@@ -131,6 +143,23 @@ switches. It also checks the existing limits on blank intervals and event gaps.
 The synthetic wheel timings measure event handling on the test machine.
 Trackpad smoothness on each display remains a manual check.
 
+At a nominal 120 wheel events per second, rc6 spent a median 12.9 ms in the
+native scroll handler and 26.9 ms between changed frames in the Normal-mode
+control run. Sampling showed that PDFKit checked page visibility synchronously
+after every clip bounds change. Rc7 coalesces these notifications during live
+vertical scrolling in documents with at least 4,000 pages. AppKit moves the
+prepared layers while the viewport has room for another scroll step within
+them. PDFKit receives bounds notifications near unprepared pages, during
+large jumps, and at the end of scrolling. Navigation, zoom, resize, and view
+changes restore normal notification delivery.
+
+The sustained scroll test drives native precise wheel events at two speeds and
+requests 120 Hz window capture. It checks the median 8.3 ms input budget and
+logs the median and 90th percentile gaps between changed frames. The rc6
+control fails the input budget. The capture uses synthetic wheel events,
+so the comparison with Preview using physical trackpad input is a separate
+acceptance check.
+
 ## Automated runs and release evidence
 
 Development toolchain: Apple Clang 17, Homebrew Qt 6.12.0, Apple Silicon,
@@ -160,7 +189,7 @@ Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc6/logs/tests.log` and `tests.xml` contain all seven CTest groups.
+- `build-release/v1.1-rc8/logs/tests.log` and `tests.xml` contain all seven CTest groups.
 - `logs/large-document.log`: supplied manual acceptance, lifecycle, sharpness, and inverted white-flash checks.
 - `logs/sustained-scroll.log`: sustained scrolling through the register tables in both appearances.
 - `logs/package.log`: dependency/notices and strict signature verification.
