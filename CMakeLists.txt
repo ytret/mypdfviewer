@@ -42,7 +42,8 @@ target_compile_options(pdf_adapter PRIVATE -Wall -Wextra -Wpedantic
 target_link_libraries(pdf_adapter PUBLIC Qt6::Widgets)
 if(APPLE)
     target_link_libraries(pdf_adapter PUBLIC
-        "-framework AppKit" "-framework PDFKit" "-framework QuartzCore")
+        "-framework AppKit" "-framework PDFKit" "-framework QuartzCore"
+        "-framework IOSurface")
 else()
     target_link_libraries(pdf_adapter PUBLIC Qt6::Pdf)
 endif()
