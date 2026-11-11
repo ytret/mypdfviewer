@@ -1213,29 +1213,60 @@ class MacPdfView final : public PdfView {
                               sameViewport(visible.size, scrollViewport_->size);
         const double step =
             vertical ? NSMinY(visible) - NSMinY(*scrollViewport_) : 0;
-        // Leave room ahead for the next movement. The trailing edge is
-        // moving away from unprepared pages and needs no lookahead.
         const bool canCoalesce =
             vertical && std::abs(step) < visible.size.height / 4;
-        const auto withinPages = [visible, step](NSRect pages) {
-            return !NSIsEmptyRect(pages) &&
-                   NSMinY(visible) + std::min(0.0, step) >= NSMinY(pages) &&
-                   NSMaxY(visible) + std::max(0.0, step) <= NSMaxY(pages);
+        const auto withinPages = [visible](NSRect pages) {
+            return !NSIsEmptyRect(pages) && NSMinY(visible) >= NSMinY(pages) &&
+                   NSMaxY(visible) <= NSMaxY(pages);
         };
         if (scrollClip_ == clip && canCoalesce && withinPages(scrollPages_)) {
             scrollViewport_ = visible;
             scrollIdle_.start();
             return;
         }
-        // Let PDFKit prepare pages before the next movement can expose them.
+        // Let AppKit move the prepared pages all the way to the next paper
+        // edge. Updating a step early can make PDFKit scan the whole document
+        // while the next page is still outside its viewport.
         finishScroll();
         scrollViewport_ = visible;
         if (!canCoalesce) return;
         NSRect pages = NSZeroRect;
+        PDFDocument *document = view_.document;
+        NSUInteger first = document.pageCount;
+        NSUInteger last = 0;
         for (PDFPage *page in view_.visiblePages) {
             const auto rect = pageRect(page);
-            if (NSIntersectsRect(rect, visible))
+            if (NSIntersectsRect(rect, visible)) {
                 pages = NSUnionRect(pages, rect);
+                const auto index = [document indexForPage:page];
+                first = std::min(first, index);
+                last = std::max(last, index);
+            }
+        }
+        if (NSIsEmptyRect(pages)) return;
+        // The gap around a prepared page can scroll into view without any
+        // drawing. Extend up to the next paper edge in each direction.
+        NSView *documentView = view_.documentView;
+        const bool flipped = documentView.isFlipped;
+        double start = NSMinY(documentView.bounds);
+        double end = NSMaxY(documentView.bounds);
+        if (first > 0) {
+            const auto previous = pageRect([document pageAtIndex:first - 1]);
+            if (flipped)
+                start = NSMaxY(previous);
+            else
+                end = NSMinY(previous);
+        }
+        if (last + 1 < document.pageCount) {
+            const auto next = pageRect([document pageAtIndex:last + 1]);
+            if (flipped)
+                end = NSMinY(next);
+            else
+                start = NSMaxY(next);
+        }
+        if (start <= NSMinY(pages) && end >= NSMaxY(pages)) {
+            pages.origin.y = start;
+            pages.size.height = end - start;
         }
         if (!withinPages(pages)) return;
         scrollPages_ = pages;

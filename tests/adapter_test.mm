@@ -868,7 +868,8 @@ class AdapterTest : public QObject {
         qInfo() << "Sustained scroll display maximum Hz"
                 << native(tab->view()).window.screen.maximumFramesPerSecond;
         double firstMedian[2]{};
-        for (int run = 0; run < 8; ++run) {
+        for (int run = 0; run < 10; ++run) {
+            const bool contents = run >= 8;
             const bool reportedSection = run >= 6;
             if (run == 6) window->resize(1380, 980);
             const bool inverted = run % 2 != 0;
@@ -876,16 +877,27 @@ class AdapterTest : public QObject {
             tab->setAppearance(inverted ? AppearanceMode::Inverted
                                         : AppearanceMode::Normal);
             PDFView *pdf = native(tab->view());
-            const int start = reportedSection ? 8342 : 14557 + 9 * (run % 4);
+            const int start = contents          ? 13
+                              : reportedSection ? 8342
+                                                : 14557 + 9 * (run % 4);
             const double zoom = reportedSection ? 1.82 : 1.76;
             QVERIFY(tab->navigate(
                 {{start, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
             NSScrollView *scroll = pdf.documentView.enclosingScrollView;
             constexpr int inputRate = 120;
             const int steps = reportedSection ? 150 : 120;
-            const int delta = reportedSection ? -48
-                              : fast          ? (run < 2 ? 115 : -115)
-                                              : (inverted ? -24 : 24);
+            const int delta = contents          ? -75
+                              : reportedSection ? -48
+                              : fast            ? (run < 2 ? 115 : -115)
+                                                : (inverted ? -24 : 24);
+            int __block visibilityUpdates = 0;
+            id boundsObserver = [NSNotificationCenter.defaultCenter
+                addObserverForName:NSViewBoundsDidChangeNotification
+                            object:scroll.contentView
+                             queue:nil
+                        usingBlock:^(NSNotification *) {
+                          ++visibilityUpdates;
+                        }];
             std::vector<double> eventTimes;
             std::vector<double> handlerTimes;
             auto *times = &eventTimes;
@@ -905,6 +917,7 @@ class AdapterTest : public QObject {
                   CFRelease(wheel);
                 },
                 error, 1.0 / inputRate, inputRate);
+            [NSNotificationCenter.defaultCenter removeObserver:boundsObserver];
             QVERIFY2(captured, qPrintable(error));
             QVERIFY(scroll.contentView.postsBoundsChangedNotifications);
             const int finalPage = tab->view()->captureState().anchor.page;
@@ -963,13 +976,13 @@ class AdapterTest : public QObject {
             qInfo()
                 << "Sustained scroll run/delta/pages/frames/white band/blank "
                    "seconds/event gap/handler p50 max ms/frame gaps p50 p90 "
-                   "max ms"
+                   "max ms/bounds notifications"
                 << run << delta << start + 1 << finalPage + 1 << movingFrames
                 << longestWhiteBand << longestBlank << longestEventGap
                 << median * 1000 << handlerTimes.back() * 1000
                 << frameGaps[frameGaps.size() / 2] * 1000
                 << frameGaps[frameGaps.size() * 9 / 10] * 1000
-                << frameGaps.back() * 1000;
+                << frameGaps.back() * 1000 << visibilityUpdates;
             QVERIFY2(movingFrames >= 40 &&
                          captured->times.back() >= eventTimes.back() - .15,
                      "Capture must cover the sustained scrolling sequence");
@@ -1035,6 +1048,70 @@ class AdapterTest : public QObject {
         QVERIFY(!clip.postsBoundsChangedNotifications);
         QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications, 500);
         QCOMPARE(tab->view()->captureState().anchor.page, page);
+    }
+
+    void scrollingAcrossPageGap() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (tab->view()->pageCount() < 4000)
+            QSKIP("Bounds coalescing is for large documents");
+        auto *window = application_->windowFor(tab);
+        window->resize(1380, 980);
+        activateNativeWindow(window);
+        tab->setAppearance(AppearanceMode::Inverted);
+        constexpr int page = 15;
+        QVERIFY(tab->navigate(
+            {{page, {0, .25}}, ZoomState{ZoomMode::Manual, 1.82}}));
+        PDFView *pdf = native(tab->view());
+        QTRY_COMPARE([pdf.document indexForPage:pdf.currentPage],
+                     NSUInteger(page));
+        QTRY_VERIFY(std::abs(pdf.scaleFactor - 1.82) < .001);
+        NSView *document = pdf.documentView;
+        NSScrollView *scroll = document.enclosingScrollView;
+        NSClipView *clip = scroll.contentView;
+        auto pageRect = [pdf, document](int index) {
+            PDFPage *nativePage = [pdf.document pageAtIndex:index];
+            const auto box = [nativePage boundsForBox:kPDFDisplayBoxCropBox];
+            return [document convertRect:[pdf convertRect:box
+                                                 fromPage:nativePage]
+                                fromView:pdf];
+        };
+        const auto current = pageRect(page);
+        const auto next = pageRect(page + 1);
+        const bool flipped = document.isFlipped;
+        const double gap = flipped ? NSMinY(next) - NSMaxY(current)
+                                   : NSMinY(current) - NSMaxY(next);
+        QVERIFY(gap > 6);
+        const double offset = 1 - (clip.documentVisibleRect.size.height + 20) /
+                                      current.size.height;
+        QVERIFY(tab->navigate({{page, {0, offset}}, std::nullopt}));
+        auto gapEntry = [clip, current, flipped] {
+            const auto visible = clip.documentVisibleRect;
+            return flipped ? NSMaxY(visible) - NSMaxY(current)
+                           : NSMinY(current) - NSMinY(visible);
+        };
+        QTRY_VERIFY(std::abs(gapEntry() + 20) < 1);
+
+        bool sawGap = false;
+        for (int step = 0; step < 12; ++step) {
+            CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, -6);
+            [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+            CFRelease(wheel);
+            QTest::qWait(3);
+            const double distance = gapEntry();
+            if (distance > 1 && distance < gap - 1) {
+                sawGap = true;
+                QVERIFY2(!clip.postsBoundsChangedNotifications,
+                         "The empty gap requires no PDFKit visibility check");
+                break;
+            }
+        }
+        QVERIFY(sawGap);
+        QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications, 500);
     }
 
     void invertedPageTransitions() {

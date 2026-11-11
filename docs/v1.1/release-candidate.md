@@ -1,8 +1,8 @@
 # macOS v1.1 release candidate
 
-The candidate is **v1.1-rc9**, a bugfix release for macOS 15 or later. The bundle
-version is 1.1, build 10. Rc9 keeps prepared pages ready across short pauses
-between swipes and reuses page lookups while scrolling.
+The candidate is **v1.1-rc10**, a bugfix release for macOS 15 or later. The bundle
+version is 1.1, build 11. Rc10 lets prepared pages scroll through the gap up
+to the next page before PDFKit checks visibility again.
 
 ## Changes to test
 
@@ -39,7 +39,7 @@ between swipes and reuses page lookups while scrolling.
    documents, AppKit can move prepared pages between PDFKit visibility checks.
    Test around physical page 14567 of the ARM manual at 176% in both appearances.
    Repeat consecutive swipes around physical page 8345 at 182% in Inverted
-   mode, where the developer reported stutter.
+   mode and through physical pages 14–22 in the contents.
 
 The temporary-image workaround uses public layer APIs but depends on PDFKit's
 observed image representation; OS updates require retesting. Temporary images
@@ -64,10 +64,10 @@ MACDEPLOYQT=/opt/homebrew/bin/macdeployqt python3 scripts/release-macos.py \
   --qt-prefix /opt/homebrew/opt/qtbase \
   --notice-sources build-notice-sources \
   --manual 'build-native/Arm A-profile - Architecture Reference Manual - M.a.a - DDI0487.pdf' \
-  --output-dir build-release/v1.1-rc9
+  --output-dir build-release/v1.1-rc10
 ```
 
-The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc9/`. Supply a new
+The defaults use `build-v1.1-rc/` and `build-release/v1.1-rc10/`. Supply a new
 `--output-dir` for each additional run to preserve earlier packages and logs.
 The workflow builds Release, runs all
 seven CTest groups (including the new regression cases), runs large-manual
@@ -84,7 +84,7 @@ The ScreenCaptureKit dependency is used only by the regression test executable,
 which captures its own test windows; it is not linked into the shipped app.
 
 Outputs include `My PDF Viewer.app`,
-`MyPDFViewer-v1.1-rc9-macOS-arm64.zip` (architecture follows host),
+`MyPDFViewer-v1.1-rc10-macOS-arm64.zip` (architecture follows host),
 `manifest.json`, `SHA256SUMS`, `TESTING.md`, and `logs/`.
 
 ## Final user checks
@@ -117,7 +117,8 @@ Check all nine reports.
   and compare slow trackpad movement, fast movement, and momentum with Preview
   on the 120 Hz display. Repeat after switching appearances several times.
   At 182% in Inverted mode, repeat the swipes through the tables around
-  physical page 8345 from the 15:00:59 recording.
+  physical page 8345 from the 15:00:59 recording and the contents near
+  physical page 17 from the 15:23:14 recording.
 - In fit width, repeatedly widen/narrow the window and resize the TOC sidebar.
   The same PDF location should remain at the top, except when document bounds
   require clamping.

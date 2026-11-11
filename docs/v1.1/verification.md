@@ -179,6 +179,19 @@ White-flash detection still includes frames after input stops. The automated
 checks use native precise wheel events. Repeat
 the recorded swipes on the physical trackpad for visual acceptance.
 
+The 15:23:14 recording shows another hitch in the contents at 182% in
+Inverted mode. The longest gap between changes near second 8 is 133 ms.
+The recording does not capture input events. Synthetic scrolling through
+physical pages 14–22 showed redundant synchronous visibility checks near
+page boundaries. Rc10 lets AppKit move prepared pages through the empty gap
+until the viewport reaches the next page. PDFKit still handles new pages and
+restores ordinary visibility checks after scrolling stops.
+
+`scrollingAcrossPageGap` checks that a wheel event that exposes only the gap
+does not resume bounds notifications. The sustained scroll capture now runs
+through the contents in both appearances and counts bounds notifications.
+Physical trackpad smoothness still requires the user's visual check.
+
 ## Automated runs and release evidence
 
 Development toolchain: Apple Clang 17, Homebrew Qt 6.12.0, Apple Silicon,
@@ -208,7 +221,7 @@ Commands and artifact descriptions are in the
 [release candidate guide](release-candidate.md). After a successful release run,
 the authoritative evidence is generated alongside the candidate:
 
-- `build-release/v1.1-rc9/logs/tests.log` and `tests.xml` contain all seven CTest groups.
+- `build-release/v1.1-rc10/logs/tests.log` and `tests.xml` contain all seven CTest groups.
 - `logs/large-document.log`: supplied manual acceptance, lifecycle, sharpness, and inverted white-flash checks.
 - `logs/sustained-scroll.log`: sustained scrolling through the register tables in both appearances.
 - `logs/package.log`: dependency/notices and strict signature verification.
