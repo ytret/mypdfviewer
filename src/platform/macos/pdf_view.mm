@@ -90,6 +90,11 @@ constexpr auto pageBitmapFormat =
 // at device resolution however far the reader zooms in.
 constexpr double rasterMaxSide = 4094.0;
 constexpr double rasterMaxPixels = 8 * 1024 * 1024;
+// Sharp crops are tiles, so scrolling renders only the newly exposed strips
+// and a late tile repairs a small patch instead of the whole viewport.
+constexpr double tilePixels = 1024;
+// Bounds the memory one page can claim while the viewport is very large.
+constexpr int tileBudgetPerPage = 24;
 
 bool rasterOverBudget(double width, double height) {
     return width > rasterMaxSide || height > rasterMaxSide ||
@@ -398,11 +403,15 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     size_t _bytes;
     NSMutableDictionary<NSNumber *, CALayer *> *_pages;
     // Sharp crops drawn over page rasters that had to be downscaled at high
-    // zoom. Keyed by page, with the key of the crop last requested.
-    NSMutableDictionary<NSNumber *, CALayer *> *_slices;
-    NSMutableDictionary<NSNumber *, NSString *> *_sliceKeys;
+    // zoom. Keyed by page and then by tile, which is anchored to a grid in
+    // page space. `_tileWanted` holds the tiles the current viewport needs, so
+    // a raster that arrives late is dropped instead of being installed.
+    NSMutableDictionary<NSNumber *,
+                        NSMutableDictionary<NSString *, CALayer *> *> *_tiles;
+    NSMutableDictionary<NSNumber *, NSMutableSet<NSString *> *> *_tileWanted;
     std::shared_ptr<std::atomic_bool> _cancel;
     std::uint64_t _generation, _request;
+    preview::Point _offset;
     NSUInteger _renderedCrops;
     BOOL _failed;
     dispatch_source_t _memoryPressure;
@@ -418,8 +427,8 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         _costs = [NSMutableDictionary new];
         _lru = [NSMutableArray new];
         _pages = [NSMutableDictionary new];
-        _slices = [NSMutableDictionary new];
-        _sliceKeys = [NSMutableDictionary new];
+        _tiles = [NSMutableDictionary new];
+        _tileWanted = [NSMutableDictionary new];
         _memoryPressure = dispatch_source_create(
             DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
             DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
@@ -459,10 +468,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     for (CALayer *page in _pages.allValues)
         [page removeFromSuperlayer];
     [_pages removeAllObjects];
-    for (CALayer *slice in _slices.allValues)
-        [slice removeFromSuperlayer];
-    [_slices removeAllObjects];
-    [_sliceKeys removeAllObjects];
+    for (NSNumber *index in _tiles.allKeys)
+        [self dropTilesForPage:index];
+    [_tiles removeAllObjects];
+    [_tileWanted removeAllObjects];
 }
 - (void)purgeRasterCache {
     [_cache removeAllObjects];
@@ -507,23 +516,36 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     [_lru addObject:key];
     _bytes += cost;
 }
-- (void)dropSliceForPage:(NSNumber *)index {
-    [_slices[index] removeFromSuperlayer];
-    [_slices removeObjectForKey:index];
-    [_sliceKeys removeObjectForKey:index];
-}
-- (void)installSlice:(NativePageImage *)raster
-                 key:(NSString *)key
-               index:(NSNumber *)index
-            pageRect:(CGRect)pageRect
-             backing:(double)backing {
-    if (!_pages[index]) return;
-    CALayer *layer = _slices[index];
-    if (!layer) {
-        layer = [CALayer layer];
-        _slices[index] = layer;
+- (NSMutableDictionary<NSString *, CALayer *> *)tilesForPage:(NSNumber *)index {
+    NSMutableDictionary<NSString *, CALayer *> *tiles = _tiles[index];
+    if (!tiles) {
+        tiles = [NSMutableDictionary new];
+        _tiles[index] = tiles;
     }
-    const CGRect covered = raster.covered;
+    return tiles;
+}
+- (void)dropTilesForPage:(NSNumber *)index {
+    for (CALayer *tile in _tiles[index].allValues)
+        [tile removeFromSuperlayer];
+    [_tiles removeObjectForKey:index];
+    [_tileWanted removeObjectForKey:index];
+}
+// Places a tile on the page as the reader sees it now. Tiles are anchored to
+// the page, so every scroll has to move them exactly like the page rasters; a
+// tile left at the offset it was requested at lags behind the page and spills
+// into the gap between pages.
+- (BOOL)placeTile:(CALayer *)layer
+          covered:(CGRect)covered
+             page:(NSNumber *)index {
+    const auto layout = std::find_if(
+        _layouts.begin(), _layouts.end(), [&](const preview::PageLayout &p) {
+            return p.index == index.unsignedIntegerValue;
+        });
+    if (layout == _layouts.end()) return NO;
+    const double backing = layout->backingScale;
+    const CGRect pageRect = CGRectMake(
+        layout->crop.origin.x - _offset.x, layout->crop.origin.y - _offset.y,
+        layout->crop.size.width, layout->crop.size.height);
     const auto origin = preview::aligned(
         {pageRect.origin.x + covered.origin.x * pageRect.size.width,
          pageRect.origin.y + covered.origin.y * pageRect.size.height},
@@ -534,31 +556,36 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                          backing);
     layer.frame = CGRectMake(origin.x, origin.y, size.x, size.y);
     layer.contentsScale = backing;
-    layer.name = key;
-    installPreviewRaster(layer, raster);
-    // Crops refine the page rasters, so they always sit above them.
-    [layer removeFromSuperlayer];
-    [self.layer addSublayer:layer];
+    return YES;
 }
-// Requests (or reuses) the device-resolution crop of one page. The page
-// raster behind it keeps the reader oriented while a crop is missing.
-- (void)applySlice:(NSString *)key
-             index:(NSNumber *)index
-           covered:(CGRect)covered
-          pageRect:(CGRect)pageRect
-           backing:(double)backing
-             scale:(double)scale
-        colorSpace:(NSColorSpace *)space
-          inverted:(BOOL)inverted {
-    if ([_sliceKeys[index] isEqual:key]) return;
-    _sliceKeys[index] = key;
+- (void)installTile:(NativePageImage *)raster
+                key:(NSString *)key
+              index:(NSNumber *)index {
+    if (!_pages[index]) return;
+    CALayer *layer = [self tilesForPage:index][key];
+    if (!layer) {
+        layer = [CALayer layer];
+        [self tilesForPage:index][key] = layer;
+        // Tiles refine the page rasters, which stay directly below them.
+        layer.zPosition = 1;
+        layer.name = key;
+        [self.layer addSublayer:layer];
+    }
+    if (![self placeTile:layer covered:raster.covered page:index]) return;
+    installPreviewRaster(layer, raster);
+}
+// Requests (or reuses) one device-resolution tile of a page. The page raster
+// behind the tiles keeps the reader oriented while a tile is missing.
+- (void)requestTile:(NSString *)key
+              index:(NSNumber *)index
+            covered:(CGRect)covered
+              scale:(double)scale
+         colorSpace:(NSColorSpace *)space
+           inverted:(BOOL)inverted {
+    if (_tiles[index][key]) return;
     NativePageImage *cached = [_cache objectForKey:key];
     if (cached) {
-        [self installSlice:cached
-                       key:key
-                     index:index
-                  pageRect:pageRect
-                   backing:backing];
+        [self installTile:cached key:key index:index];
         return;
     }
     const auto generation = _generation;
@@ -577,20 +604,111 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
           dispatch_async(dispatch_get_main_queue(), ^{
             PreviewHost *host = weakSelf;
             if (!host || host->_generation != generation ||
-                ![host->_sliceKeys[index] isEqual:key])
+                ![host->_tileWanted[index] containsObject:key])
                 return;
             [host rememberRaster:raster forKey:key];
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
-            [host installSlice:raster
-                           key:key
-                         index:index
-                      pageRect:pageRect
-                       backing:backing];
+            [host installTile:raster key:key index:index];
             [CATransaction commit];
           });
       }
     });
+}
+// Keeps device-resolution tiles over the part of an over-budget page the reader
+// can see, plus one tile of slack. Tiles are anchored to a grid in page space,
+// so scrolling renders only the newly exposed strips and the sharp area always
+// covers the viewport instead of trailing behind it.
+- (void)updateTilesForIndex:(NSNumber *)index
+                     layout:(const preview::PageLayout &)layout
+                     offset:(preview::Point)offset
+               viewportRect:(CGRect)viewport
+                      scale:(double)scale
+                 colorSpace:(NSColorSpace *)space
+                   inverted:(BOOL)inverted {
+    const CGRect pageRect = CGRectMake(
+        layout.crop.origin.x - offset.x, layout.crop.origin.y - offset.y,
+        layout.crop.size.width, layout.crop.size.height);
+    if (!rasterOverBudget(pageRect.size.width * layout.backingScale,
+                          pageRect.size.height * layout.backingScale)) {
+        [self dropTilesForPage:index];
+        return;
+    }
+    const double backing = layout.backingScale;
+    const double pageWidth = layout.crop.size.width * backing / scale;
+    const double pageHeight = layout.crop.size.height * backing / scale;
+    if (!(pageWidth > 0) || !(pageHeight > 0)) return;
+    CGRect seen = CGRectIntersection(pageRect, viewport);
+    // A sliver at a page break is not worth a full ring of tiles; the page
+    // raster already covers it and the page fills the viewport after one more
+    // scroll step.
+    const double tileOnScreen = tilePixels / layout.backingScale;
+    if (NSWidth(seen) < tileOnScreen || NSHeight(seen) < tileOnScreen) {
+        [self dropTilesForPage:index];
+        return;
+    }
+    // One tile of slack on the leading edge: the reader scrolls into sharp
+    // pixels instead of blur followed by a late repair.
+    const double tilePoints = tilePixels / scale;
+    const double nx = tilePoints / pageWidth;
+    const double ny = tilePoints / pageHeight;
+    seen = CGRectIntersection(CGRectInset(seen, -nx * pageRect.size.width,
+                                          -ny * pageRect.size.height),
+                              pageRect);
+    const int across = std::max(1, int(std::ceil(1 / nx - 1e-9)));
+    const int down = std::max(1, int(std::ceil(1 / ny - 1e-9)));
+    const auto tileX = [&](double x) {
+        return std::clamp(
+            int(std::floor((x - pageRect.origin.x) / pageRect.size.width / nx)),
+            0, across - 1);
+    };
+    const auto tileY = [&](double y) {
+        return std::clamp(int(std::floor((y - pageRect.origin.y) /
+                                         pageRect.size.height / ny)),
+                          0, down - 1);
+    };
+    const int x0 = tileX(NSMinX(seen)), x1 = tileX(NSMaxX(seen) - 0.5);
+    const int y0 = tileY(NSMinY(seen)), y1 = tileY(NSMaxY(seen) - 0.5);
+    const double centreX = NSMidX(viewport), centreY = NSMidY(viewport);
+    std::vector<std::pair<double, std::pair<int, int>>> order;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const double cx =
+                pageRect.origin.x + (x + .5) * nx * pageRect.size.width;
+            const double cy =
+                pageRect.origin.y + (y + .5) * ny * pageRect.size.height;
+            order.push_back({std::hypot(cx - centreX, cy - centreY), {x, y}});
+        }
+    std::sort(order.begin(), order.end());
+    NSMutableSet<NSString *> *wanted = [NSMutableSet new];
+    _tileWanted[index] = wanted;
+    if (int(order.size()) > tileBudgetPerPage) order.resize(tileBudgetPerPage);
+    for (const auto &[distance, at] : order) {
+        const auto [x, y] = at;
+        const double left = x * nx, top = y * ny;
+        const CGRect covered = CGRectMake(left, top, std::min(nx, 1 - left),
+                                          std::min(ny, 1 - top));
+        NSString *key =
+            [NSString stringWithFormat:@"T:%@:%a:%@:%d:%d:%d", index, scale,
+                                       space.ICCProfileData, inverted, x, y];
+        [wanted addObject:key];
+        CALayer *existing = [self tilesForPage:index][key];
+        if (existing) {
+            [self placeTile:existing covered:covered page:index];
+            continue;
+        }
+        [self requestTile:key
+                    index:index
+                  covered:covered
+                    scale:scale
+               colorSpace:space
+                 inverted:inverted];
+    }
+    for (NSString *key in [self tilesForPage:index].allKeys)
+        if (![wanted containsObject:key]) {
+            [[self tilesForPage:index][key] removeFromSuperlayer];
+            [[self tilesForPage:index] removeObjectForKey:key];
+        }
 }
 - (void)updateOffset:(preview::Point)offset
             viewport:(preview::Size)viewport
@@ -619,6 +737,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     const CGRect viewportRect =
         CGRectMake(0, 0, viewport.width, viewport.height);
     _generation = generation;
+    _offset = offset;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
@@ -643,68 +762,21 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         page.backgroundColor =
             (inverted ? NSColor.blackColor : NSColor.whiteColor).CGColor;
         [requests addObject:index];
-        if (!rasterOverBudget(pageRect.size.width * it->backingScale,
-                              pageRect.size.height * it->backingScale)) {
-            [self dropSliceForPage:index];
-            continue;
-        }
-        // Keep some slack around the viewport so small scrolls reuse the crop,
-        // but never ask for more pixels than the raster budget allows.
-        const double viewPixels =
-            std::max(viewport.width, viewport.height) * it->backingScale;
-        const double margin =
-            std::max(0.0, (std::sqrt(rasterMaxPixels) - viewPixels) / 2) /
-            it->backingScale;
-        CGRect wanted = CGRectIntersection(
-            CGRectInset(CGRectIntersection(pageRect, viewportRect), -margin,
-                        -margin),
-            pageRect);
-        if (CGRectIsEmpty(wanted)) {
-            [self dropSliceForPage:index];
-            continue;
-        }
-        // Snap in page space, not in the viewport: the crop then depends only
-        // on where the reader is inside the page, so moving within the margin
-        // reuses the raster instead of rendering a new one per scroll step.
-        // Half a margin keeps the rounded crop inside the area the raster
-        // budget paid for while still covering most of a margin of travel.
-        const double grid = std::max(64.0, margin / 2);
-        const double x0 = NSMinX(wanted) - pageRect.origin.x;
-        const double y0 = NSMinY(wanted) - pageRect.origin.y;
-        const double x1 = NSMaxX(wanted) - pageRect.origin.x;
-        const double y1 = NSMaxY(wanted) - pageRect.origin.y;
-        const double nx = std::clamp(
-            std::floor(x0 / grid) * grid / pageRect.size.width, 0.0, 1.0);
-        const double ny = std::clamp(
-            std::floor(y0 / grid) * grid / pageRect.size.height, 0.0, 1.0);
-        const double nx1 = std::clamp(
-            std::ceil(x1 / grid) * grid / pageRect.size.width, 0.0, 1.0);
-        const double ny1 = std::clamp(
-            std::ceil(y1 / grid) * grid / pageRect.size.height, 0.0, 1.0);
-        if (nx1 - nx < .001 || ny1 - ny < .001) {
-            [self dropSliceForPage:index];
-            continue;
-        }
-        NSString *sliceKey =
-            [NSString stringWithFormat:@"S:%@:%a:%@:%d:%.4f:%.4f:%.4f:%.4f",
-                                       index, scale, space.ICCProfileData,
-                                       inverted, nx, ny, nx1 - nx, ny1 - ny];
-        [self applySlice:sliceKey
-                   index:index
-                 covered:CGRectMake(nx, ny, nx1 - nx, ny1 - ny)
-                pageRect:pageRect
-                 backing:it->backingScale
-                   scale:scale
-              colorSpace:space
-                inverted:inverted];
+        [self updateTilesForIndex:index
+                           layout:*it
+                           offset:offset
+                     viewportRect:viewportRect
+                            scale:scale
+                       colorSpace:space
+                         inverted:inverted];
     }
     for (NSNumber *index in _pages.allKeys)
         if (![visible containsObject:index]) {
             [_pages[index] removeFromSuperlayer];
             [_pages removeObjectForKey:index];
         }
-    for (NSNumber *index in _slices.allKeys)
-        if (![visible containsObject:index]) [self dropSliceForPage:index];
+    for (NSNumber *index in _tiles.allKeys)
+        if (![visible containsObject:index]) [self dropTilesForPage:index];
     // Visible pages first, followed by two neighbors in the travel direction.
     for (int distance = 1; distance <= 2; ++distance) {
         for (bool before : {bool(towardFirst), !bool(towardFirst)}) {
@@ -2235,7 +2307,10 @@ class MacPdfView final : public PdfView {
         queuedClick_ = queuedRelease_ = nil;
         syncTimer_.stop();
         session_.input(session_.offset(), now());
-        refreshPreview();
+        // Every caller applies the new offset right after this; refreshing the
+        // old one here only doubled the layer work (and every other frame
+        // requested a second crop at the stale offset).
+        if (preview_) preview_.hidden = !session_.previewsVisible();
         scrollIdle_.start();
     }
     void overlayMoved() {

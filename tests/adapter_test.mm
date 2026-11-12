@@ -996,10 +996,11 @@ QImage snapshot(NSView *view) {
         qRound(rect.size.width * scale), qRound(rect.size.height * scale));
 }
 double byRound(double value) { return std::round(value * 100) / 100; }
+// Device-resolution tiles drawn above the bounded page rasters.
 NSArray<CALayer *> *sliceLayers(PreviewHost *host) {
     NSMutableArray<CALayer *> *slices = [NSMutableArray new];
     for (CALayer *layer in host.layer.sublayers)
-        if ([layer.name hasPrefix:@"S:"]) [slices addObject:layer];
+        if ([layer.name hasPrefix:@"T:"]) [slices addObject:layer];
     return slices;
 }
 size_t bitmapExtent(id pixels, bool width) {
@@ -2215,6 +2216,25 @@ class AdapterTest : public QObject {
             if (CGRectContainsPoint(viewport, middle)) coversViewport = true;
         }
         QVERIFY(coversViewport);
+        // Tiles are page anchored: none may spill into the gap between pages,
+        // which is what a tile placed with a stale scroll offset looks like.
+        bool foundPage = false;
+        CGFloat pageTop = 0, pageBottom = 0;
+        for (CALayer *layer in surface.layer.sublayers)
+            if (![layer.name hasPrefix:@"T:"]) {
+                pageTop = NSMinY(layer.frame);
+                pageBottom = NSMaxY(layer.frame);
+                foundPage = true;
+            }
+        QVERIFY2(foundPage, "no page layer found");
+        for (CALayer *tile in slices)
+            QVERIFY2(NSMinY(tile.frame) >= pageTop - 1 &&
+                         NSMaxY(tile.frame) <= pageBottom + 1,
+                     qPrintable(QString("tile at %1..%2 outside page %3..%4")
+                                    .arg(NSMinY(tile.frame))
+                                    .arg(NSMaxY(tile.frame))
+                                    .arg(pageTop)
+                                    .arg(pageBottom)));
 
         // The page raster underneath is still the bounded one.
         bool stretched = false;
@@ -3211,7 +3231,8 @@ class AdapterTest : public QObject {
                                           object:scroll];
                     for (CALayer *layer in previewSurface(pdf)
                              .layer.sublayers) {
-                        if (layer.contents) {
+                        // Page rasters, not the sharp tiles above them.
+                        if (layer.contents && ![layer.name hasPrefix:@"T:"]) {
                             preview = layer;
                             return true;
                         }
