@@ -995,6 +995,23 @@ QImage snapshot(NSView *view) {
         qRound((view.window.frame.size.height - NSMaxY(rect)) * scale),
         qRound(rect.size.width * scale), qRound(rect.size.height * scale));
 }
+NSArray<CALayer *> *sliceLayers(PreviewHost *host) {
+    NSMutableArray<CALayer *> *slices = [NSMutableArray new];
+    for (CALayer *layer in host.layer.sublayers)
+        if ([layer.name hasPrefix:@"S:"]) [slices addObject:layer];
+    return slices;
+}
+size_t bitmapExtent(id pixels, bool width) {
+    CFTypeRef ref = (__bridge CFTypeRef)pixels;
+    if (!ref) return 0;
+    if (CFGetTypeID(ref) == IOSurfaceGetTypeID())
+        return width ? IOSurfaceGetWidth((IOSurfaceRef)ref)
+                     : IOSurfaceGetHeight((IOSurfaceRef)ref);
+    if (CFGetTypeID(ref) == CGImageGetTypeID())
+        return width ? CGImageGetWidth((CGImageRef)ref)
+                     : CGImageGetHeight((CGImageRef)ref);
+    return 0;
+}
 NSScrollView *scrollSurface(PDFView *pdf) {
     for (NSView *view in pdf.superview.subviews)
         if ([NSStringFromClass(view.class)
@@ -2129,6 +2146,115 @@ class AdapterTest : public QObject {
                          handoff.position.y()) < .002);
         QVERIFY(std::abs(markerRow(snapshot(host)) -
                          (288.0 - handoff.position.y() * 800.0) * scale) <= 3);
+    }
+    void zoomedCropsStaySharp() {
+        // A whole page at high zoom cannot fit the raster budget, so previews
+        // refine the reading area with a device-resolution crop. It has to sit
+        // at the reading position and be drawn 1:1, not stretched.
+        const auto drawing = "0.1 0.8 0.1 rg 0 500 600 12 re f\n";
+        QString error;
+        auto revision =
+            preparePdfDocumentBytes(fixture(false, 6, drawing), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 700);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        QSignalSpy changed(view.get(), &PdfView::stateChanged);
+        view->restoreState(
+            {{0, {0, .3}}, {ZoomMode::Manual, 6.0}, AppearanceMode::Normal});
+        QTRY_VERIFY(!changed.isEmpty());
+        auto *pdf = native(view.get());
+        QVERIFY(pdf);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        NSView *host = pdf.superview;
+        NSScrollView *overlay = scrollSurface(pdf);
+        QVERIFY(overlay);
+        PreviewHost *surface = previewSurface(pdf);
+        const double backing = pdf.window.backingScaleFactor;
+
+        // Scroll a little so previews take over from PDFKit's own sharp tiles.
+        const NSPoint at = [overlay convertPoint:NSMakePoint(100, 100)
+                                          toView:nil];
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -40);
+        CGEventSetLocation(
+            wheel, NSPointToCGPoint([pdf.window convertPointToScreen:at]));
+        [overlay scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT(!surface.hidden, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(sliceLayers(surface).count > 0, 3000);
+        QTest::qWait(200);
+        QVERIFY(!surface.hidden);
+
+        const NSArray<CALayer *> *slices = sliceLayers(surface);
+        QVERIFY(slices.count > 0);
+        const CGRect viewport =
+            CGRectMake(0, 0, NSWidth(host.bounds), NSHeight(host.bounds));
+        bool coversViewport = false;
+        for (CALayer *slice in slices) {
+            // 1:1 with the frame, so bilinear placement cannot soften it.
+            QVERIFY2(std::abs(double(bitmapExtent(slice.contents, true)) -
+                              NSWidth(slice.frame) * backing) <= 2,
+                     qPrintable(QString("crop width %1 vs frame %2")
+                                    .arg(bitmapExtent(slice.contents, true))
+                                    .arg(NSWidth(slice.frame) * backing)));
+            QVERIFY2(std::abs(double(bitmapExtent(slice.contents, false)) -
+                              NSHeight(slice.frame) * backing) <= 2,
+                     qPrintable(QString("crop height %1 vs frame %2")
+                                    .arg(bitmapExtent(slice.contents, false))
+                                    .arg(NSHeight(slice.frame) * backing)));
+            const CGPoint middle = CGPointMake(CGRectGetMidX(slice.frame),
+                                               CGRectGetMidY(slice.frame));
+            if (CGRectContainsPoint(viewport, middle)) coversViewport = true;
+        }
+        QVERIFY(coversViewport);
+
+        // The page raster underneath is still the bounded one.
+        bool stretched = false;
+        for (CALayer *layer in surface.layer.sublayers)
+            if (layer.contents &&
+                [layer.contentsGravity isEqual:kCAGravityResize])
+                stretched = true;
+        QVERIFY(stretched);
+
+        // Position and edge sharpness of a known band.
+        auto markerRow = [](const QImage &image) {
+            const int x = image.width() / 2;
+            for (int y = 0; y < image.height(); ++y) {
+                const QRgb color = image.pixel(x, y);
+                if (qGreen(color) - qRed(color) > 80 &&
+                    qGreen(color) - qBlue(color) > 80)
+                    return y;
+            }
+            return -1;
+        };
+        const QImage image = snapshot(host);
+        QVERIFY(!image.isNull());
+        const auto anchor = view->captureState().anchor;
+        QCOMPARE(anchor.page, 0);
+        const double expected =
+            (288.0 - anchor.position.y() * 800.0) * 6.0 * backing;
+        const int row = markerRow(image);
+        QVERIFY2(row >= 0, "band is not on screen");
+        QVERIFY2(std::abs(row - expected) <= 3,
+                 qPrintable(
+                     QString("Band at %1 expected %2").arg(row).arg(expected)));
+        // A stretched crop smears the band edge over several rows.
+        const int x = image.width() / 2;
+        int soft = 0;
+        for (int y = std::max(0, row - 8); y < std::min(image.height(), row);
+             ++y) {
+            const QRgb color = image.pixel(x, y);
+            if (qRed(color) < 200 && qGreen(color) > 120) ++soft;
+        }
+        QVERIFY2(soft <= 2,
+                 qPrintable(QString("Edge smeared over %1 rows").arg(soft)));
     }
     void aboutDialog() {
         const auto originalVersion = QApplication::applicationVersion();

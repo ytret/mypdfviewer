@@ -50,7 +50,15 @@ clip, and the resize preview keeps following that anchor while the drag runs,
 so preview-idle PDFView cannot make them show an older reading position.
 Appearance changes update the worker requests without rebuilding PDFView during
 active scrolling; native drawing is refreshed under stationary previews when a
-handoff is demanded. Native selection remains
+handoff is demanded.
+
+Page rasters are bounded by a raster budget (8 Mpx, 4094 px per side); a whole
+page that would exceed it is drawn downscaled and stretched, which softens
+zoomed text. While previews are up, the reading area of such a page is refined
+by a second layer holding a device-resolution crop, positioned above the page
+raster. The crop covers the viewport plus a margin and is snapped to a
+device-pixel grid, so small scrolls reuse it and the page raster still covers
+everything outside it while a crop is pending. Native selection remains
 on the PDFDocument. Cache ownership is purged by AppKit memory-pressure events;
 visible layers retain their pixels. A worker retries failed rasters once and
 requests fallback synchronization after scrolling has stopped.

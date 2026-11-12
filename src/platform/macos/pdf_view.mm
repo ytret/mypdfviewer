@@ -85,14 +85,24 @@ constexpr auto pageBitmapFormat =
     static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
     kCGBitmapByteOrder32Little;
 
+// A whole page cannot spend more than this on one raster. Rasters that would
+// exceed it are rendered as a crop of the reading area instead, so text stays
+// at device resolution however far the reader zooms in.
+constexpr double rasterMaxSide = 4094.0;
+constexpr double rasterMaxPixels = 8 * 1024 * 1024;
+
+bool rasterOverBudget(double width, double height) {
+    return width > rasterMaxSide || height > rasterMaxSide ||
+           width * height > rasterMaxPixels - 16384;
+}
+
 std::pair<size_t, size_t> pageBitmapSize(NSSize size, double &scale) {
     const double w = size.width, h = size.height;
     if (!std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0 ||
         !std::isfinite(scale) || scale <= 0)
         return {};
-    constexpr double maxPixels = 8 * 1024 * 1024;
-    scale = std::min({scale, 4094.0 / w, 4094.0 / h,
-                      std::sqrt((maxPixels - 16384) / (w * h))});
+    scale = std::min({scale, rasterMaxSide / w, rasterMaxSide / h,
+                      std::sqrt((rasterMaxPixels - 16384) / (w * h))});
     // Avoid adding a pixel when multiplication only exceeds an integer by
     // floating-point roundoff (for example 600 * 2.7).
     return {static_cast<size_t>(std::ceil(w * scale - 1e-7)),
@@ -189,6 +199,9 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 @property(nonatomic) double requestedScale;
 @property(nonatomic) double rasterScale;
 @property(nonatomic) CGRect bounds;
+// Display rect this raster covers, normalized to the page with a top-left
+// origin. A whole page is {0, 0, 1, 1}; a sharp crop is smaller.
+@property(nonatomic) CGRect covered;
 @property(nonatomic) BOOL inverted;
 @end
 @implementation NativePageImage
@@ -203,6 +216,14 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                                     scale:(double)scale
                                colorSpace:(NSColorSpace *)colorSpace
                                  inverted:(BOOL)inverted;
+// Device-resolution crop of one page for the area the reader is looking at.
+// `covered` is normalized to the page with a top-left origin; the result
+// reports the rect it actually rendered after fitting the raster budget.
+- (NativePageImage *)previewSliceAtIndex:(NSUInteger)index
+                                   scale:(double)scale
+                          normalizedRect:(CGRect)covered
+                              colorSpace:(NSColorSpace *)colorSpace
+                                inverted:(BOOL)inverted;
 @end
 @implementation PageRasterSource {
     PdfRevision _revision;
@@ -244,6 +265,77 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     NativePageImage *raster = [NativePageImage new];
     raster.pixels = pixels;
     raster.bounds = CGRectMake(0, 0, size.width, size.height);
+    raster.covered = CGRectMake(0, 0, 1, 1);
+    raster.rasterScale = density;
+    raster.requestedScale = scale;
+    raster.colorSpace = space;
+    raster.inverted = inverted;
+    return raster;
+}
+- (NativePageImage *)previewSliceAtIndex:(NSUInteger)index
+                                   scale:(double)scale
+                          normalizedRect:(CGRect)covered
+                              colorSpace:(NSColorSpace *)space
+                                inverted:(BOOL)inverted {
+    if (!_document) _document = makeRasterDocument(_revision);
+    PDFPage *page = [_document pageAtIndex:index];
+    if (!page || !page.pageRef) return nil;
+    const NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
+    const int rotation = (page.rotation % 360 + 360) % 360;
+    if (rotation % 90) return nil;
+    NSSize size = bounds.size;
+    if (rotation == 90 || rotation == 270) std::swap(size.width, size.height);
+    if (size.width <= 0 || size.height <= 0) return nil;
+    const NSRect page_ = NSMakeRect(0, 0, size.width, size.height);
+    NSRect slice =
+        NSIntersectionRect(NSMakeRect(covered.origin.x * size.width,
+                                      covered.origin.y * size.height,
+                                      covered.size.width * size.width,
+                                      covered.size.height * size.height),
+                           page_);
+    if (NSWidth(slice) < 1 || NSHeight(slice) < 1) return nil;
+    // Keep the whole visible patch at the requested density and give up page
+    // area instead; shrinking the bitmap would blur exactly what the reader is
+    // looking at.
+    for (int i = 0; i < 12; ++i) {
+        const double px = std::ceil(NSWidth(slice) * scale);
+        const double py = std::ceil(NSHeight(slice) * scale);
+        if (!rasterOverBudget(px, py)) break;
+        const double shrink =
+            std::min({0.9, rasterMaxSide / px, rasterMaxSide / py,
+                      std::sqrt((rasterMaxPixels - 16384) / (px * py))});
+        slice = NSInsetRect(slice, NSWidth(slice) * (1 - shrink) / 2,
+                            NSHeight(slice) * (1 - shrink) / 2);
+        if (NSWidth(slice) < 8 || NSHeight(slice) < 8) return nil;
+    }
+    double density = scale;
+    // The display-oriented drawing keeps the top-left origin of `slice`; the
+    // bitmap origin is its bottom-left corner in PDF coordinates.
+    const double sliceTop = size.height - NSMaxY(slice);
+    auto draw = ^(CGContextRef context) {
+      CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(
+                                      page.pageRef, kCGPDFCropBox,
+                                      CGRectMake(0, 0, size.width, size.height),
+                                      0, true));
+      // Move the crop's bottom-left to the bitmap origin, then keep only it.
+      CGContextTranslateCTM(context, -NSMinX(slice), -sliceTop);
+      CGContextClipToRect(context, CGRectMake(NSMinX(slice), sliceTop,
+                                              NSWidth(slice), NSHeight(slice)));
+      CGContextDrawPDFPage(context, page.pageRef);
+      if (inverted) invertBitmap(context);
+    };
+    const NSSize sliceSize = NSMakeSize(NSWidth(slice), NSHeight(slice));
+    id pixels = drawScrollPageSurface(sliceSize, density, space, draw);
+    if (!pixels)
+        pixels = CFBridgingRelease(
+            drawPageImage(sliceSize, density, space.CGColorSpace, draw));
+    if (!pixels) return nil;
+    NativePageImage *raster = [NativePageImage new];
+    raster.pixels = pixels;
+    raster.bounds = CGRectMake(0, 0, sliceSize.width, sliceSize.height);
+    raster.covered =
+        CGRectMake(NSMinX(slice) / size.width, NSMinY(slice) / size.height,
+                   NSWidth(slice) / size.width, NSHeight(slice) / size.height);
     raster.rasterScale = density;
     raster.requestedScale = scale;
     raster.colorSpace = space;
@@ -305,6 +397,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     NSString *_signature;
     size_t _bytes;
     NSMutableDictionary<NSNumber *, CALayer *> *_pages;
+    // Sharp crops drawn over page rasters that had to be downscaled at high
+    // zoom. Keyed by page, with the key of the crop last requested.
+    NSMutableDictionary<NSNumber *, CALayer *> *_slices;
+    NSMutableDictionary<NSNumber *, NSString *> *_sliceKeys;
     std::shared_ptr<std::atomic_bool> _cancel;
     std::uint64_t _generation, _request;
     BOOL _failed;
@@ -321,6 +417,8 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         _costs = [NSMutableDictionary new];
         _lru = [NSMutableArray new];
         _pages = [NSMutableDictionary new];
+        _slices = [NSMutableDictionary new];
+        _sliceKeys = [NSMutableDictionary new];
         _memoryPressure = dispatch_source_create(
             DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
             DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
@@ -357,6 +455,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     for (CALayer *page in _pages.allValues)
         [page removeFromSuperlayer];
     [_pages removeAllObjects];
+    for (CALayer *slice in _slices.allValues)
+        [slice removeFromSuperlayer];
+    [_slices removeAllObjects];
+    [_sliceKeys removeAllObjects];
 }
 - (void)purgeRasterCache {
     [_cache removeAllObjects];
@@ -380,6 +482,111 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         }
     }
 }
+// Raster cache with a byte budget shared by page rasters and sharp crops.
+- (void)rememberRaster:(NativePageImage *)raster forKey:(NSString *)key {
+    CFTypeRef pixels = (__bridge CFTypeRef)raster.pixels;
+    const size_t cost = CFGetTypeID(pixels) == IOSurfaceGetTypeID()
+                            ? IOSurfaceGetAllocSize((IOSurfaceRef)pixels)
+                            : CGImageGetBytesPerRow((CGImageRef)pixels) *
+                                  CGImageGetHeight((CGImageRef)pixels);
+    constexpr size_t budget = 128 * 1024 * 1024;
+    while (_bytes + cost > budget && _lru.count) {
+        NSString *oldest = _lru.firstObject;
+        _bytes -= _costs[oldest].unsignedLongLongValue;
+        [_cache removeObjectForKey:oldest];
+        [_costs removeObjectForKey:oldest];
+        [_lru removeObjectAtIndex:0];
+    }
+    if (cost > budget) return;
+    _cache[key] = raster;
+    _costs[key] = @(cost);
+    [_lru addObject:key];
+    _bytes += cost;
+}
+- (void)dropSliceForPage:(NSNumber *)index {
+    [_slices[index] removeFromSuperlayer];
+    [_slices removeObjectForKey:index];
+    [_sliceKeys removeObjectForKey:index];
+}
+- (void)installSlice:(NativePageImage *)raster
+                 key:(NSString *)key
+               index:(NSNumber *)index
+            pageRect:(CGRect)pageRect
+             backing:(double)backing {
+    if (!_pages[index]) return;
+    CALayer *layer = _slices[index];
+    if (!layer) {
+        layer = [CALayer layer];
+        _slices[index] = layer;
+    }
+    const CGRect covered = raster.covered;
+    const auto origin = preview::aligned(
+        {pageRect.origin.x + covered.origin.x * pageRect.size.width,
+         pageRect.origin.y + covered.origin.y * pageRect.size.height},
+        backing);
+    const auto size =
+        preview::aligned({covered.size.width * pageRect.size.width,
+                          covered.size.height * pageRect.size.height},
+                         backing);
+    layer.frame = CGRectMake(origin.x, origin.y, size.x, size.y);
+    layer.contentsScale = backing;
+    layer.name = key;
+    installPreviewRaster(layer, raster);
+    // Crops refine the page rasters, so they always sit above them.
+    [layer removeFromSuperlayer];
+    [self.layer addSublayer:layer];
+}
+// Requests (or reuses) the device-resolution crop of one page. The page
+// raster behind it keeps the reader oriented while a crop is missing.
+- (void)applySlice:(NSString *)key
+             index:(NSNumber *)index
+           covered:(CGRect)covered
+          pageRect:(CGRect)pageRect
+           backing:(double)backing
+             scale:(double)scale
+        colorSpace:(NSColorSpace *)space
+          inverted:(BOOL)inverted {
+    if ([_sliceKeys[index] isEqual:key]) return;
+    _sliceKeys[index] = key;
+    NativePageImage *cached = [_cache objectForKey:key];
+    if (cached) {
+        [self installSlice:cached
+                       key:key
+                     index:index
+                  pageRect:pageRect
+                   backing:backing];
+        return;
+    }
+    const auto generation = _generation;
+    PageRasterSource *source = _source;
+    __weak PreviewHost *weakSelf = self;
+    dispatch_async(_queue, ^{
+      @autoreleasepool {
+          NativePageImage *raster =
+              [source previewSliceAtIndex:index.unsignedIntegerValue
+                                    scale:scale
+                           normalizedRect:covered
+                               colorSpace:space
+                                 inverted:inverted];
+          if (!raster) return;
+          dispatch_async(dispatch_get_main_queue(), ^{
+            PreviewHost *host = weakSelf;
+            if (!host || host->_generation != generation ||
+                ![host->_sliceKeys[index] isEqual:key])
+                return;
+            [host rememberRaster:raster forKey:key];
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [host installSlice:raster
+                           key:key
+                         index:index
+                      pageRect:pageRect
+                       backing:backing];
+            [CATransaction commit];
+          });
+      }
+    });
+}
 - (void)updateOffset:(preview::Point)offset
             viewport:(preview::Size)viewport
                scale:(double)scale
@@ -402,6 +609,11 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     NSMutableArray<NSNumber *> *requests = [NSMutableArray new];
     NSMutableDictionary<NSNumber *, NSString *> *keys =
         [NSMutableDictionary new];
+    // A crop of the reading area is what keeps zoomed text sharp: the page
+    // raster behind it is bounded by the shared budget and gets stretched.
+    const CGRect viewportRect =
+        CGRectMake(0, 0, viewport.width, viewport.height);
+    _generation = generation;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
@@ -414,22 +626,76 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
             _pages[index] = page;
             [self.layer addSublayer:page];
         }
-        const auto a = preview::aligned(
-            {it->crop.origin.x - offset.x, it->crop.origin.y - offset.y},
-            it->backingScale);
+        const CGRect pageRect = CGRectMake(
+            it->crop.origin.x - offset.x, it->crop.origin.y - offset.y,
+            it->crop.size.width, it->crop.size.height);
+        const auto a = preview::aligned({pageRect.origin.x, pageRect.origin.y},
+                                        it->backingScale);
         const auto size = preview::aligned(
-            {it->crop.size.width, it->crop.size.height}, it->backingScale);
+            {pageRect.size.width, pageRect.size.height}, it->backingScale);
         page.frame = CGRectMake(a.x, a.y, size.x, size.y);
         page.contentsScale = it->backingScale;
         page.backgroundColor =
             (inverted ? NSColor.blackColor : NSColor.whiteColor).CGColor;
         [requests addObject:index];
+        if (!rasterOverBudget(pageRect.size.width * it->backingScale,
+                              pageRect.size.height * it->backingScale)) {
+            [self dropSliceForPage:index];
+            continue;
+        }
+        // Keep some slack around the viewport so small scrolls reuse the crop,
+        // but never ask for more pixels than the raster budget allows.
+        const double viewPixels =
+            std::max(viewport.width, viewport.height) * it->backingScale;
+        const double margin =
+            std::max(0.0, (std::sqrt(rasterMaxPixels) - viewPixels) / 2) /
+            it->backingScale;
+        CGRect wanted = CGRectIntersection(
+            CGRectInset(CGRectIntersection(pageRect, viewportRect), -margin,
+                        -margin),
+            pageRect);
+        if (CGRectIsEmpty(wanted)) {
+            [self dropSliceForPage:index];
+            continue;
+        }
+        // Snap to a device-pixel grid so small scrolls reuse the same crop.
+        const double grid = 256.0 / it->backingScale;
+        const double x0 = std::floor(NSMinX(wanted) / grid) * grid;
+        const double y0 = std::floor(NSMinY(wanted) / grid) * grid;
+        const double x1 = std::ceil(NSMaxX(wanted) / grid) * grid;
+        const double y1 = std::ceil(NSMaxY(wanted) / grid) * grid;
+        const double nx = std::clamp(
+            (x0 - pageRect.origin.x) / pageRect.size.width, 0.0, 1.0);
+        const double ny = std::clamp(
+            (y0 - pageRect.origin.y) / pageRect.size.height, 0.0, 1.0);
+        const double nx1 = std::clamp(
+            (x1 - pageRect.origin.x) / pageRect.size.width, 0.0, 1.0);
+        const double ny1 = std::clamp(
+            (y1 - pageRect.origin.y) / pageRect.size.height, 0.0, 1.0);
+        if (nx1 - nx < .001 || ny1 - ny < .001) {
+            [self dropSliceForPage:index];
+            continue;
+        }
+        NSString *sliceKey =
+            [NSString stringWithFormat:@"S:%@:%a:%@:%d:%.4f:%.4f:%.4f:%.4f",
+                                       index, scale, space.ICCProfileData,
+                                       inverted, nx, ny, nx1 - nx, ny1 - ny];
+        [self applySlice:sliceKey
+                   index:index
+                 covered:CGRectMake(nx, ny, nx1 - nx, ny1 - ny)
+                pageRect:pageRect
+                 backing:it->backingScale
+                   scale:scale
+              colorSpace:space
+                inverted:inverted];
     }
     for (NSNumber *index in _pages.allKeys)
         if (![visible containsObject:index]) {
             [_pages[index] removeFromSuperlayer];
             [_pages removeObjectForKey:index];
         }
+    for (NSNumber *index in _slices.allKeys)
+        if (![visible containsObject:index]) [self dropSliceForPage:index];
     // Visible pages first, followed by two neighbors in the travel direction.
     for (int distance = 1; distance <= 2; ++distance) {
         for (bool before : {bool(towardFirst), !bool(towardFirst)}) {
@@ -502,26 +768,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                     host->_generation != generation ||
                     host->_request != request)
                     return;
-                CFTypeRef pixels = (__bridge CFTypeRef)raster.pixels;
-                const size_t cost =
-                    CFGetTypeID(pixels) == IOSurfaceGetTypeID()
-                        ? IOSurfaceGetAllocSize((IOSurfaceRef)pixels)
-                        : CGImageGetBytesPerRow((CGImageRef)pixels) *
-                              CGImageGetHeight((CGImageRef)pixels);
-                constexpr size_t budget = 128 * 1024 * 1024;
-                while (host->_bytes + cost > budget && host->_lru.count) {
-                    NSString *oldest = host->_lru.firstObject;
-                    host->_bytes -= host->_costs[oldest].unsignedLongLongValue;
-                    [host->_cache removeObjectForKey:oldest];
-                    [host->_costs removeObjectForKey:oldest];
-                    [host->_lru removeObjectAtIndex:0];
-                }
-                if (cost <= budget) {
-                    host->_cache[keys[index]] = raster;
-                    host->_costs[keys[index]] = @(cost);
-                    [host->_lru addObject:keys[index]];
-                    host->_bytes += cost;
-                }
+                [host rememberRaster:raster forKey:keys[index]];
                 [CATransaction begin];
                 [CATransaction setDisableActions:YES];
                 installPreviewRaster(host->_pages[index], raster);
@@ -784,8 +1031,6 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     }
     ratio = std::clamp(ratio, view.minScaleFactor / _initialScale,
                        view.maxScaleFactor / _initialScale);
-    const bool flipped = view.isFlipped;
-    const double direction = flipped ? 1.0 : -1.0;
     // Keep the original top PDF coordinate under the viewport edge. The
     // document ends constrain that anchor in the same way as the clip view.
     const double offset =
