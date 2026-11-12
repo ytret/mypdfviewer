@@ -1337,6 +1337,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     if (_pointerTool == tool) return;
     _pointerTool = tool;
     [self cancelPan];
+    [self.window invalidateCursorRectsForView:self];
     NSClipView *clip = clipView(self);
     NSWindow *window = self.window;
     const NSPoint mouse = window.mouseLocationOutsideOfEventStream;
@@ -1350,9 +1351,25 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (void)cancelPan {
     _panPress = nil;
 }
+// Browse shows an open hand and only closes it while the page is actually
+// being panned. Cursor rects own the state, so leaving the pane (or the window)
+// restores the arrow instead of leaving a grabbing hand behind.
+- (NSCursor *)browseCursor {
+    return _panPress ? NSCursor.closedHandCursor : NSCursor.openHandCursor;
+}
+- (void)updateBrowseCursor {
+    if (_pointerTool != PointerTool::Browse) return;
+    [self.window invalidateCursorRectsForView:self];
+    [self.browseCursor set];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (_pointerTool == PointerTool::Browse)
+        [self addCursorRect:self.visibleRect cursor:self.browseCursor];
+}
 - (void)setCursorForAreaOfInterest:(PDFAreaOfInterest)area {
     if (_pointerTool == PointerTool::Browse)
-        [NSCursor.closedHandCursor set];
+        [self updateBrowseCursor];
     else
         [super setCursorForAreaOfInterest:area];
 }
@@ -1382,7 +1399,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         _panOrigin = self.scrollSurface.contentView.bounds.origin;
         _panned = NO;
         [self clearSelection];
-        [NSCursor.closedHandCursor set];
+        [self updateBrowseCursor];
         return;
     }
     // Consume links before PDFKit can navigate the source view on Cmd-click.
@@ -1418,6 +1435,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         [self panToEvent:event];
         NSEvent *press = _panPress;
         [self cancelPan];
+        [self updateBrowseCursor];
         if (press && !_panned) {
             // While previews cover a frozen PDFView, a plain click is replayed
             // after a demand sync so links still resolve at the visible offset.

@@ -108,6 +108,12 @@ struct CapturedFrames {
 }
 @end
 
+// Browse pointer state lives on the AppKit view; the tests read which hand it
+// would show without waiting for AppKit to repaint the cursor.
+@interface PDFView (BrowsePointer)
+- (NSCursor *)browseCursor;
+@end
+
 namespace {
 QByteArray fixture(bool withOutline = true, int pages = 4,
                    const QByteArray &extra = {},
@@ -2360,6 +2366,9 @@ class AdapterTest : public QObject {
         QTest::qWait(200);
 
         view->setPointerTool(PointerTool::Browse);
+        // An open hand while hovering; the grabbing hand only for the pan.
+        QVERIFY2([pdf browseCursor] == NSCursor.openHandCursor,
+                 "Browse must hover with an open hand");
         NSClipView *clip = overlay.contentView;
         const NSRect before = clip.bounds;
         const NSPoint start =
@@ -2388,6 +2397,8 @@ class AdapterTest : public QObject {
         const auto anchorBefore = view->captureState().anchor;
         const NSUInteger cropsBefore = surface.renderedCrops;
         [pdf.window sendEvent:mouseEvent(NSEventTypeLeftMouseDown, start)];
+        QVERIFY2([pdf browseCursor] == NSCursor.closedHandCursor,
+                 "a pan press must grab the page");
 
         // Eight steps of 20 points: less than two crop cells of travel.
         for (int i = 1; i <= 8; ++i) {
@@ -2407,6 +2418,8 @@ class AdapterTest : public QObject {
         [pdf.window
             sendEvent:mouseEvent(NSEventTypeLeftMouseUp,
                                  NSMakePoint(start.x, start.y - 8 * 20))];
+        QVERIFY2([pdf browseCursor] == NSCursor.openHandCursor,
+                 "releasing the pan must reopen the hand");
         const double panned = byRound(before.origin.y - clip.bounds.origin.y);
         QCOMPARE(panned, 160.0);
         const NSUInteger crops = surface.renderedCrops - cropsBefore;
@@ -5267,13 +5280,19 @@ class AdapterTest : public QObject {
         QTest::qWait(50);
         [NSCursor.arrowCursor set];
         sendMouse(NSEventTypeMouseMoved, panStart);
-        QVERIFY(NSCursor.currentCursor == NSCursor.closedHandCursor);
+        // Browse hovers with an open hand and grabs only while panning.
+        QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
+                 "hovering the page must not show a grabbing hand");
         sendMouse(NSEventTypeLeftMouseDown, panStart);
+        QVERIFY2(NSCursor.currentCursor == NSCursor.closedHandCursor,
+                 "a pan press must grab the page");
         sendMouse(NSEventTypeLeftMouseDragged, panEnd);
         const NSPoint afterDrag = clip.bounds.origin;
         QCOMPARE(qRound((afterDrag.x - beforePan.origin.x)), 50);
         QCOMPARE(qRound(std::abs(afterDrag.y - beforePan.origin.y)), 65);
         sendMouse(NSEventTypeLeftMouseUp, panEnd);
+        QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
+                 "releasing a pan must reopen the hand");
         QVERIFY(NSEqualPoints(clip.bounds.origin, afterDrag));
         QVERIFY(!na.currentSelection.string.length);
         // PreviewIdle keeps previews visible after a Browse pan. The next
