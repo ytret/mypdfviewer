@@ -82,7 +82,7 @@ struct CapturedFrames {
                  CVPixelBufferGetBytesPerRow(pixels), QImage::Format_ARGB32);
     {
         std::lock_guard lock(captured->mutex);
-        if (captured->frames.size() < 180) {
+        if (captured->frames.size() < 300) {
             captured->frames.push_back(image.copy());
             captured->times.push_back(CMTimeGetSeconds(
                 CMSampleBufferGetPresentationTimeStamp(buffer)));
@@ -1220,6 +1220,7 @@ class AdapterTest : public QObject {
             if (run == 10) window->resize(655, 832);
             const bool inverted = run % 2 != 0;
             const bool fast = run < 4;
+            const bool slow = !fast && !reportedSection && !narrow;
             tab->setAppearance(inverted ? AppearanceMode::Inverted
                                         : AppearanceMode::Normal);
             PDFView *pdf = native(tab->view());
@@ -1232,7 +1233,10 @@ class AdapterTest : public QObject {
                 {{start, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
             NSScrollView *scroll = pdf.documentView.enclosingScrollView;
             constexpr int inputRate = 120;
-            const int steps = reportedSection ? 150 : 120;
+            // Slow runs use a small delta, so they need more events to cross
+            // several pages. 330 events at 24 px cover about 5.5 pages at
+            // 176%, which stays within the capture's bounded frame budget.
+            const int steps = reportedSection ? 150 : slow ? 330 : 120;
             const int delta = momentum          ? (towardEnd ? -240 : 240)
                               : narrow          ? (towardEnd ? -50 : 80)
                               : contents        ? -75
@@ -1287,9 +1291,9 @@ class AdapterTest : public QObject {
             QVERIFY(pausedAtGestureStart);
             QVERIFY(scroll.contentView.postsBoundsChangedNotifications);
             const int finalPage = tab->view()->captureState().anchor.page;
-            QVERIFY2(std::abs(finalPage - start) >=
-                         (fast || reportedSection ? 5 : 1),
-                     "The native gesture must scroll across uncached pages");
+            QVERIFY2(std::abs(finalPage - start) >= 5,
+                     "The native gesture must scroll across at least five "
+                     "uncached pages");
             QCOMPARE(eventTimes.size(), size_t(steps));
             std::lock_guard lock(captured->mutex);
             double blankSince = 0, longestBlank = 0, longestEventGap = 0;
