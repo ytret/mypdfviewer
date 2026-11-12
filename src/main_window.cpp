@@ -231,6 +231,23 @@ MainWindow::MainWindow(ApplicationController &application)
             tab->view()->copySelection();
     });
     auto *viewMenu = menuBar()->addMenu("View");
+    auto *tools = new QActionGroup(this);
+    browse_ = tools->addAction("Browse");
+    selectText_ = tools->addAction("Select Text");
+    browse_->setObjectName("browseTool");
+    selectText_->setObjectName("selectTextTool");
+    for (auto *action : tools->actions()) {
+        action->setCheckable(true);
+        toolbar->insertAction(invert_, action);
+        viewMenu->addAction(action);
+    }
+    toolbar->insertSeparator(invert_);
+    viewMenu->addSeparator();
+    browse_->setChecked(true);
+    browse_->setToolTip("Drag to move around the PDF");
+    selectText_->setToolTip("Drag to select PDF text");
+    connect(tools, &QActionGroup::triggered, this,
+            &MainWindow::refreshControls);
     zoomIn_ = viewMenu->addAction("Zoom in");
     zoomIn_->setShortcuts({QKeySequence::ZoomIn, QKeySequence("Ctrl+=")});
     connect(zoomIn_, &QAction::triggered, this, [this] {
@@ -444,6 +461,9 @@ void MainWindow::refreshControls() {
     const int count = pdf ? pdf->pageCount() : 0;
     const int current = count ? state.anchor.page + 1 : 0;
     const bool loaded = pdf != nullptr;
+    if (pdf)
+        pdf->setPointerTool(browse_->isChecked() ? PointerTool::Browse
+                                                 : PointerTool::SelectText);
     const QSignalBlocker blockPage(page_), blockZoom(zoom_),
         blockInvert(invert_);
     if (!page_->hasFocus())
@@ -456,9 +476,9 @@ void MainWindow::refreshControls() {
         zoom_->setValue(pdf ? state.zoom.factor * 100.0 : 100);
     previous_->setEnabled(current > 1);
     next_->setEnabled(loaded && current < count);
-    for (auto *action :
-         {fitWidth_, fitPage_, actualSize_, invert_, copy_, zoomIn_, zoomOut_,
-          duplicate_, searchOutline_, sidebar_, goToPage_})
+    for (auto *action : {fitWidth_, fitPage_, actualSize_, invert_, copy_,
+                         zoomIn_, zoomOut_, duplicate_, searchOutline_,
+                         sidebar_, goToPage_, browse_, selectText_})
         action->setEnabled(loaded);
     const auto mode = state.appearance;
     invert_->setChecked(mode == AppearanceMode::Inverted);

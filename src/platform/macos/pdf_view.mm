@@ -38,6 +38,8 @@ static char pageLayerObservation;
 @property(nonatomic, strong) NativePageLayers *pageLayers;
 @property(atomic) BOOL invertPageColors;
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
+- (void)setPointerTool:(PointerTool)tool;
+- (void)cancelPan;
 - (void)setPaneResizeActive:(BOOL)active;
 - (void)finishResizePreview;
 @end
@@ -1229,6 +1231,10 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     ResizePreview *_resizePreview;
     BOOL _liveResize;
     BOOL _paneResize;
+    PointerTool _pointerTool;
+    NSEvent *_panPress;
+    NSPoint _panOrigin;
+    BOOL _panned;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     const BOOL inverted = self.invertPageColors;
@@ -1319,17 +1325,36 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     [super viewDidChangeBackingProperties];
     if (self.geometryChanged) self.geometryChanged();
 }
-- (void)mouseDown:(NSEvent *)event {
-    if (self.focusIntent) self.focusIntent();
-    self.consumedLink = NO;
+- (void)setPointerTool:(PointerTool)tool {
+    if (_pointerTool == tool) return;
+    _pointerTool = tool;
+    [self cancelPan];
+    NSClipView *clip = clipView(self);
+    NSWindow *window = self.window;
+    const NSPoint mouse = window.mouseLocationOutsideOfEventStream;
+    if (window.isKeyWindow && clip &&
+        NSPointInRect([clip convertPoint:mouse fromView:nil],
+                      clip.visibleRect)) {
+        const NSPoint point = [self convertPoint:mouse fromView:nil];
+        [self setCursorForAreaOfInterest:[self areaOfInterestForPoint:point]];
+    }
+}
+- (void)cancelPan {
+    _panPress = nil;
+}
+- (void)setCursorForAreaOfInterest:(PDFAreaOfInterest)area {
+    if (_pointerTool == PointerTool::Browse)
+        [NSCursor.closedHandCursor set];
+    else
+        [super setCursorForAreaOfInterest:area];
+}
+- (BOOL)followLink:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     PDFPage *page = [self pageForPoint:point nearest:NO];
+    if (!page) return NO;
     PDFAnnotation *annotation =
         [page annotationAtPoint:[self convertPoint:point toPage:page]];
     if ([annotation.type isEqualToString:@"Link"]) {
-        // Consume before PDFKit sees the gesture, including destination-only
-        // links. Cmd-click must never first move the source view.
-        self.consumedLink = YES;
         PDFDestination *destination = annotation.destination;
         if ([annotation.action isKindOfClass:[PDFActionGoTo class]])
             destination = ((PDFActionGoTo *)annotation.action).destination;
@@ -1337,14 +1362,56 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
             self.linkIntent(destination, event.modifierFlags);
         else if ([annotation.action isKindOfClass:[PDFActionURL class]])
             [self performAction:annotation.action];
+        return YES;
+    }
+    return NO;
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (self.focusIntent) self.focusIntent();
+    self.consumedLink = NO;
+    if (_pointerTool == PointerTool::Browse) {
+        _panPress = event;
+        _panOrigin = clipView(self).bounds.origin;
+        _panned = NO;
+        [self clearSelection];
+        [NSCursor.closedHandCursor set];
         return;
     }
-    [super mouseDown:event];
+    // Consume links before PDFKit can navigate the source view on Cmd-click.
+    self.consumedLink = [self followLink:event];
+    if (!self.consumedLink) [super mouseDown:event];
+}
+- (void)panToEvent:(NSEvent *)event {
+    NSClipView *clip = clipView(self);
+    if (!_panPress || !clip) return;
+    const NSPoint start = _panPress.locationInWindow;
+    const NSPoint end = event.locationInWindow;
+    if (!_panned && std::abs(end.x - start.x) + std::abs(end.y - start.y) <
+                        QApplication::startDragDistance())
+        return;
+    _panned = YES;
+    const NSPoint clipStart = [clip convertPoint:start fromView:nil];
+    const NSPoint clipEnd = [clip convertPoint:end fromView:nil];
+    NSRect bounds = clip.bounds;
+    bounds.origin = NSMakePoint(_panOrigin.x + clipStart.x - clipEnd.x,
+                                _panOrigin.y + clipStart.y - clipEnd.y);
+    [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
+    [self.documentView.enclosingScrollView reflectScrolledClipView:clip];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (!self.consumedLink) [super mouseDragged:event];
+    if (_pointerTool == PointerTool::Browse)
+        [self panToEvent:event];
+    else if (!self.consumedLink)
+        [super mouseDragged:event];
 }
 - (void)mouseUp:(NSEvent *)event {
+    if (_pointerTool == PointerTool::Browse) {
+        [self panToEvent:event];
+        NSEvent *press = _panPress;
+        [self cancelPan];
+        if (press && !_panned) [self followLink:press];
+        return;
+    }
     if (self.consumedLink) {
         self.consumedLink = NO;
         return;
@@ -1629,6 +1696,7 @@ class MacPdfView final : public PdfView {
         view_.invertPageColors = inverted_;
         [view_.pageLayers setInverted:inverted_];
         view_.document = candidate;
+        [view_ cancelPan];
         observeClip();
         scheduleUpdate(true);
         return true;
@@ -1741,6 +1809,9 @@ class MacPdfView final : public PdfView {
         inverted_ = inverted;
         updateDocumentAppearance();
     }
+    void setPointerTool(PointerTool tool) override {
+        [view_ setPointerTool:tool];
+    }
     void setPaneResizeActive(bool active) override {
         [view_ setPaneResizeActive:active];
     }
@@ -1764,6 +1835,7 @@ class MacPdfView final : public PdfView {
         scheduleUpdate(true);
     }
     void hideEvent(QHideEvent *event) override {
+        [view_ cancelPan];
         finishScroll();
         PdfView::hideEvent(event);
     }

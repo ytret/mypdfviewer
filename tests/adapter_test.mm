@@ -2986,6 +2986,17 @@ class AdapterTest : public QObject {
         auto *source = app.openFile(firstPath, window);
         QVERIFY(source->isLoaded());
         QTRY_VERIFY(source->view()->isReady());
+        auto *browse = window->findChild<QAction *>("browseTool");
+        auto *selectText = window->findChild<QAction *>("selectTextTool");
+        QVERIFY(browse);
+        QVERIFY(selectText);
+        QVERIFY(browse->isChecked());
+        selectText->trigger();
+        QVERIFY(selectText->isChecked());
+        QVERIFY(!browse->isChecked());
+        browse->trigger();
+        QVERIFY(browse->isChecked());
+        QVERIFY(!selectText->isChecked());
         source->restoreState({{1, {0, 0.32}},
                               {ZoomMode::Manual, 1.7},
                               AppearanceMode::Inverted});
@@ -3569,9 +3580,79 @@ class AdapterTest : public QObject {
         QTRY_COMPARE(a->captureState().zoom.mode, ZoomMode::Manual);
         QCOMPARE(a->scaleFactor(), 1.25);
 
+        first.activateWindow();
+        first.raise();
+        activateNativeWindow(&first);
+        QTRY_VERIFY(first.isActiveWindow());
+        a->restoreState(
+            {{0, {.1, .2}}, {ZoomMode::Manual, 2}, AppearanceMode::Normal});
+        auto *clip = na.documentView.enclosingScrollView.contentView;
+        QTRY_VERIFY(std::abs(na.scaleFactor - 2) < .01);
+        QTRY_VERIFY(std::abs(a->captureState().anchor.position.y() - .2) < .01);
+        const NSRect beforePan = clip.bounds;
+        const NSPoint panStart =
+            [clip convertPoint:NSMakePoint(NSMidX(beforePan), NSMidY(beforePan))
+                        toView:nil];
+        const NSPoint panEnd = NSMakePoint(panStart.x - 50, panStart.y + 65);
+        auto mouseEvent = [&](NSEventType type, NSPoint point) {
+            const double time = NSProcessInfo.processInfo.systemUptime;
+            return [NSEvent mouseEventWithType:type
+                                      location:point
+                                 modifierFlags:0
+                                     timestamp:time
+                                  windowNumber:na.window.windowNumber
+                                       context:nil
+                                   eventNumber:1
+                                    clickCount:1
+                                      pressure:1];
+        };
+        auto sendMouse = [&](NSEventType type, NSPoint point) {
+            [na.window sendEvent:mouseEvent(type, point)];
+        };
+        [NSCursor.arrowCursor set];
+        sendMouse(NSEventTypeMouseMoved, panStart);
+        QVERIFY(NSCursor.currentCursor == NSCursor.closedHandCursor);
+        sendMouse(NSEventTypeLeftMouseDown, panStart);
+        sendMouse(NSEventTypeLeftMouseDragged, panEnd);
+        const NSPoint afterDrag = clip.bounds.origin;
+        QCOMPARE(qRound((afterDrag.x - beforePan.origin.x) * na.scaleFactor),
+                 50);
+        QCOMPARE(
+            qRound(std::abs(afterDrag.y - beforePan.origin.y) * na.scaleFactor),
+            65);
+        sendMouse(NSEventTypeLeftMouseUp, panEnd);
+        QVERIFY(NSEqualPoints(clip.bounds.origin, afterDrag));
+        QVERIFY(!na.currentSelection.string.length);
+
         a->restoreState(
             {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        QTRY_VERIFY(std::abs(na.scaleFactor - 1) < .01);
         QTRY_COMPARE(a->captureState().anchor.page, 0);
+        a->setPointerTool(PointerTool::SelectText);
+        PDFPage *firstPage = [na.document pageAtIndex:0];
+        const NSRect firstLetter = [firstPage characterBoundsAtIndex:0];
+        const NSRect lastLetter = [firstPage characterBoundsAtIndex:6];
+        auto textPoint = [&](NSPoint point) {
+            return [na convertPoint:[na convertPoint:point fromPage:firstPage]
+                             toView:nil];
+        };
+        const NSPoint selectStart = textPoint(
+            NSMakePoint(NSMinX(firstLetter) + 1, NSMidY(firstLetter)));
+        const NSPoint selectEnd =
+            textPoint(NSMakePoint(NSMaxX(lastLetter) - 1, NSMidY(lastLetter)));
+        sendMouse(NSEventTypeMouseMoved, selectStart);
+        QVERIFY(NSCursor.currentCursor == NSCursor.IBeamCursor);
+        const NSPoint beforeSelect = clip.bounds.origin;
+        // PDFKit tracks the selection inside mouseDown's event loop.
+        [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseDragged, selectEnd)
+                 atStart:NO];
+        [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseUp, selectEnd)
+                 atStart:NO];
+        sendMouse(NSEventTypeLeftMouseDown, selectStart);
+        QTRY_VERIFY([na.currentSelection.string containsString:@"Adapter"]);
+        QVERIFY(NSEqualPoints(clip.bounds.origin, beforeSelect));
+        a->setPointerTool(PointerTool::Browse);
+
         QSignalSpy links(a.get(), &PdfView::navigationRequested);
         Destination clicked;
         Qt::KeyboardModifiers flags;
@@ -3598,10 +3679,7 @@ class AdapterTest : public QObject {
 
         // Native text selection, responder focus, and Copy without
         // rasterization.
-        first.activateWindow();
-        first.raise();
-        activateNativeWindow(&first);
-        QTRY_VERIFY(first.isActiveWindow());
+        a->setPointerTool(PointerTool::SelectText);
         a->focusDocument();
         na.currentSelection =
             [[na.document pageAtIndex:3] selectionForRange:NSMakeRange(0, 7)];

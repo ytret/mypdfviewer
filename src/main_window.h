@@ -66,6 +66,8 @@ class MainWindow final : public QMainWindow {
     QAction *goToPage_;
     QAction *actualSize_;
     QAction *invert_;
+    QAction *browse_;
+    QAction *selectText_;
     QList<QAction *> appearance_;
     QLabel *persistenceWarning_;
     QAction *copy_;

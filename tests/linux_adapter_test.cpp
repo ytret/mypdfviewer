@@ -5,6 +5,7 @@
 #include "ui/tab_controller.h"
 #include <QAbstractScrollArea>
 #include <QClipboard>
+#include <QCursor>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QScrollBar>
@@ -155,7 +156,22 @@ class LinuxAdapterTest : public QObject {
         QCOMPARE(qvariant_cast<Destination>(links[0][0]).anchor.page, 2);
         QCOMPARE(qvariant_cast<Qt::KeyboardModifiers>(links[0][1]),
                  Qt::ControlModifier);
+        QCOMPARE(area->viewport()->cursor().shape(), Qt::ClosedHandCursor);
+        auto *vertical = area->verticalScrollBar();
+        const int beforePan = vertical->value();
+        // Dragging from a link pans the page without following the link.
+        QTest::mousePress(area->viewport(), Qt::LeftButton, {},
+                          QPoint(left + 80, 300));
+        QTest::mouseMove(area->viewport(), QPoint(left + 80, 220));
+        QTest::mouseRelease(area->viewport(), Qt::LeftButton, {},
+                            QPoint(left + 80, 220));
+        QCOMPARE(vertical->value(), beforePan + 80);
+        QCOMPARE(links.size(), 1);
+        vertical->setValue(beforePan);
+
         // Drag over the text and exercise the shared Copy action.
+        view->setPointerTool(PointerTool::SelectText);
+        QCOMPARE(area->viewport()->cursor().shape(), Qt::IBeamCursor);
         QTest::mousePress(area->viewport(), Qt::LeftButton, {},
                           QPoint(left + 44, 55));
         QTest::mouseMove(area->viewport(), QPoint(left + 230, 55));
@@ -163,6 +179,7 @@ class LinuxAdapterTest : public QObject {
                             QPoint(left + 230, 55));
         view->copySelection();
         QVERIFY(QApplication::clipboard()->text().contains("Hello"));
+        QCOMPARE(vertical->value(), beforePan);
     }
     void resizePreviewAndRefinement() {
         QString error;

@@ -89,7 +89,9 @@ last Linux window quits the application. Open PDFs from a command-line path,
 the Open dialog, or your desktop's Open With menu.
 
 - Open a PDF with **Open…**, **Cmd+O**, a command-line path, or Finder's Open With.
-- Scroll and select/copy text (**Cmd+C**).
+- Left-drag with **Browse** (the default) to move around the PDF. Switch to
+  **Select Text** in the toolbar or **View** menu to drag-select text and copy it
+  with **Cmd+C**.
 - Open multiple PDFs in tabs; reopening an open PDF focuses its most recently
   active view across windows.
 - **Duplicate Tab** (**Cmd+Shift+D**) copies position, zoom, and inversion mode.

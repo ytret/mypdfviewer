@@ -4,6 +4,8 @@
 #include <QWidget>
 #include <memory>
 
+enum class PointerTool { Browse, SelectText };
+
 class PdfView : public QWidget {
     Q_OBJECT
   public:
@@ -18,6 +20,7 @@ class PdfView : public QWidget {
     virtual void setZoom(ZoomState zoom) = 0;
     virtual void setAppearanceMode(AppearanceMode mode) = 0;
     virtual void setInverted(bool inverted) = 0;
+    virtual void setPointerTool(PointerTool tool) = 0;
     // The Contents divider resizes the viewport independently of the window.
     virtual void setPaneResizeActive(bool) {}
     virtual void focusDocument() = 0;

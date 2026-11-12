@@ -28,7 +28,9 @@ Rendering composites onto white before optional RGB inversion,
 which includes text, images, and diagrams. The shared shell resolves Follow
 System into the renderer's inversion flag.
 
-Mouse dragging selects text within one page. Copy uses the system clipboard.
+The default Browse tool pans the PDF when you drag with the left mouse button.
+Switch to Select Text in the reading toolbar or View menu to drag-select text
+within one page. Copy uses the system clipboard.
 Internal PDF links pass their destination and keyboard modifiers to the shared
 navigation controller; Ctrl-click opens a destination in another tab. Bookmarks
 and page entry use the same destinations as the macOS adapter.

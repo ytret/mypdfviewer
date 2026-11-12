@@ -49,6 +49,7 @@ class LinuxPdfView final : public PdfView {
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(area_);
         area_->setFocusPolicy(Qt::StrongFocus);
+        area_->viewport()->setCursor(Qt::ClosedHandCursor);
         area_->viewport()->installEventFilter(this);
         area_->installEventFilter(this);
         for (auto *bar :
@@ -76,6 +77,7 @@ class LinuxPdfView final : public PdfView {
         }
         revision_ = std::move(revision);
         pdf_ = std::move(candidate);
+        press_.reset();
         selection_.reset();
         selectionPage_ = -1;
         images_.clear();
@@ -150,6 +152,14 @@ class LinuxPdfView final : public PdfView {
         images_.clear();
         area_->viewport()->update();
     }
+    void setPointerTool(PointerTool tool) override {
+        if (tool_ == tool) return;
+        tool_ = tool;
+        press_.reset();
+        area_->viewport()->setCursor(tool == PointerTool::Browse
+                                         ? Qt::ClosedHandCursor
+                                         : Qt::IBeamCursor);
+    }
     void focusDocument() override { area_->setFocus(); }
     void focusControl(QWidget *control) override { control->setFocus(); }
     void copySelection() override {
@@ -171,70 +181,99 @@ class LinuxPdfView final : public PdfView {
                 resizeTimer_.start();
                 scheduleRestore();
             }
-            if (pdf_ && (event->type() == QEvent::MouseButtonPress ||
-                         event->type() == QEvent::MouseMove ||
-                         event->type() == QEvent::MouseButtonRelease)) {
-                auto *mouse = static_cast<QMouseEvent *>(event);
-                const QPointF point =
-                    mouse->position() +
-                    QPointF(area_->horizontalScrollBar()->value(),
-                            area_->verticalScrollBar()->value());
-                if (event->type() == QEvent::MouseButtonPress &&
-                    mouse->button() == Qt::LeftButton) {
-                    focusDocument();
-                    selection_.reset();
-                    selectionPage_ = -1;
-                    const int page = pageAtY(point.y());
-                    if (pageRect(page).contains(point)) selectionPage_ = page;
-                    selectionStart_ = point;
-                    area_->viewport()->update();
+            switch (event->type()) {
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::MouseMove:
+            case QEvent::MouseButtonRelease:
+                if (pdf_ && handlePointer(*static_cast<QMouseEvent *>(event)))
                     return true;
-                }
-                if (selectionPage_ >= 0 &&
-                    ((mouse->buttons() & Qt::LeftButton) ||
-                     (event->type() == QEvent::MouseButtonRelease &&
-                      mouse->button() == Qt::LeftButton &&
-                      (point - selectionStart_).manhattanLength() >=
-                          QApplication::startDragDistance()))) {
-                    const auto top = pageRect(selectionPage_).topLeft();
-                    selection_ = pdf_->document.getSelection(
-                        selectionPage_, (selectionStart_ - top) / scale_,
-                        (point - top) / scale_);
-                    area_->viewport()->update();
-                    return true;
-                }
-                if (selectionPage_ >= 0 &&
-                    event->type() == QEvent::MouseButtonRelease &&
-                    mouse->button() == Qt::LeftButton &&
-                    (point - selectionStart_).manhattanLength() <
-                        QApplication::startDragDistance()) {
-                    QPdfLinkModel links;
-                    links.setDocument(&pdf_->document);
-                    links.setPage(selectionPage_);
-                    auto link = links.linkAt(
-                        (point - pageRect(selectionPage_).topLeft()) / scale_);
-                    if (link.isValid() && link.page() >= 0 &&
-                        link.page() < pageCount()) {
-                        const auto size = pageSizes_[link.page()];
-                        Destination destination{
-                            {link.page(),
-                             {link.location().x() / size.width(),
-                              link.location().y() / size.height()}},
-                            {}};
-                        if (link.zoom() > 0)
-                            destination.zoom =
-                                ZoomState{ZoomMode::Manual, link.zoom()};
-                        emit navigationRequested(destination,
-                                                 mouse->modifiers());
-                    }
-                    return true;
-                }
+                break;
+            case QEvent::UngrabMouse:
+            case QEvent::Hide:
+                press_.reset();
+                break;
+            default:
+                break;
             }
         }
         return PdfView::eventFilter(object, event);
     }
 
   private:
+    struct PointerPress {
+        QPointF position;
+        QPoint offset;
+        bool dragged = false;
+    };
+
+    bool handlePointer(const QMouseEvent &event) {
+        const bool move = event.type() == QEvent::MouseMove;
+        if (move ? !event.buttons().testFlag(Qt::LeftButton)
+                 : event.button() != Qt::LeftButton)
+            return false;
+
+        auto *horizontal = area_->horizontalScrollBar();
+        auto *vertical = area_->verticalScrollBar();
+        const QPoint offset(horizontal->value(), vertical->value());
+        const QPointF point = event.position() + offset;
+        if (event.type() == QEvent::MouseButtonPress ||
+            event.type() == QEvent::MouseButtonDblClick) {
+            focusDocument();
+            press_ = PointerPress{event.position(), offset};
+            selection_.reset();
+            selectionPage_ = -1;
+            area_->viewport()->update();
+            return true;
+        }
+        if (!press_) return false;
+
+        const QPointF delta = event.position() - press_->position;
+        press_->dragged |=
+            delta.manhattanLength() >= QApplication::startDragDistance();
+        const QPointF start = press_->position + press_->offset;
+        const int page = pageAtY(start.y());
+        const auto rect = pageRect(page);
+        if (press_->dragged) {
+            if (tool_ == PointerTool::Browse) {
+                horizontal->setValue(press_->offset.x() - qRound(delta.x()));
+                vertical->setValue(press_->offset.y() - qRound(delta.y()));
+            } else if (rect.contains(start)) {
+                selectionPage_ = page;
+                selection_ = pdf_->document.getSelection(
+                    page, (start - rect.topLeft()) / scale_,
+                    (point - rect.topLeft()) / scale_);
+                area_->viewport()->update();
+            }
+        }
+        if (!move) {
+            const bool click = !press_->dragged && rect.contains(point) &&
+                               rect.contains(start);
+            press_.reset();
+            if (click)
+                followLink(page, (point - rect.topLeft()) / scale_,
+                           event.modifiers());
+        }
+        return true;
+    }
+
+    void followLink(int page, QPointF point, Qt::KeyboardModifiers modifiers) {
+        QPdfLinkModel links;
+        links.setDocument(&pdf_->document);
+        links.setPage(page);
+        auto link = links.linkAt(point);
+        if (!link.isValid() || link.page() < 0 || link.page() >= pageCount())
+            return;
+        const auto size = pageSizes_[link.page()];
+        Destination destination{{link.page(),
+                                 {link.location().x() / size.width(),
+                                  link.location().y() / size.height()}},
+                                {}};
+        if (link.zoom() > 0)
+            destination.zoom = ZoomState{ZoomMode::Manual, link.zoom()};
+        emit navigationRequested(destination, modifiers);
+    }
+
     static constexpr double pointsToPixels = 96.0 / 72.0;
     void scheduleRestore() {
         const auto generation = ++restoreGeneration_;
@@ -387,7 +426,8 @@ class LinuxPdfView final : public PdfView {
     QCache<int, RenderedPage> images_;
     std::optional<QPdfSelection> selection_;
     int selectionPage_ = -1;
-    QPointF selectionStart_;
+    PointerTool tool_ = PointerTool::Browse;
+    std::optional<PointerPress> press_;
 };
 } // namespace
 
