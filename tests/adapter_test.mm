@@ -5,6 +5,7 @@
 
 #include "navigation/outline_model.h"
 #include "platform/macos/pdf_readiness.h"
+#include "platform/macos/preview_host.h"
 #include <QAction>
 #include <QCryptographicHash>
 #include <QDoubleSpinBox>
@@ -45,6 +46,7 @@
 #include <vector>
 
 #import <AppKit/AppKit.h>
+#import <IOSurface/IOSurface.h>
 #import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -1070,6 +1072,56 @@ class AdapterTest : public QObject {
     // Match production: one controller and one native default menu per process.
     std::unique_ptr<ApplicationController> application_;
   private slots:
+    void siblingPreviewHost() {
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        PreviewHost *host = [[PreviewHost alloc] initWithFrame:NSMakeRect(0,0,600,800) revision:revision];
+        [host setPageLayouts:{{0, {{0,0},{600,800}},0,2}, {1, {{0,820},{600,800}},0,2}}];
+        auto update = [&](double y, bool inverted, unsigned generation) {
+            [host updateOffset:{0,y} viewport:{600,800} scale:1
+                    colorSpace:NSColorSpace.sRGBColorSpace inverted:inverted
+                    generation:generation towardFirst:NO];
+        };
+        update(0,false,1);
+        QCOMPARE(host.displayedPageCount, NSUInteger(1));
+        QTRY_VERIFY(host.layer.sublayers.firstObject.contents != nil);
+        update(820,true,2);
+        QTRY_VERIFY(host.layer.sublayers.firstObject.contents != nil);
+        QVERIFY(CGColorEqualToColor(host.layer.sublayers.firstObject.backgroundColor, NSColor.blackColor.CGColor));
+        update(0,false,3);
+        [host setPageLayouts:{}]; // A queued old-generation result cannot resurrect a page.
+        QTest::qWait(100);
+        QCOMPARE(host.displayedPageCount, NSUInteger(0));
+        // Exercise the worker's nonzero crop origin and rotated output dimensions.
+        NSData *bytes = [NSData dataWithBytes:revision->bytes().constData() length:revision->bytes().size()];
+        PDFDocument *document = [[PDFDocument alloc] initWithData:bytes];
+        PDFPage *page = [document pageAtIndex:0];
+        [page setBounds:NSMakeRect(10,20,120,200) forBox:kPDFDisplayBoxCropBox];
+        page.rotation = 90;
+        NSData *rotated = document.dataRepresentation;
+        auto rotatedRevision = preparePdfDocumentBytes(QByteArray(static_cast<const char *>(rotated.bytes), rotated.length), 2, error);
+        QVERIFY(rotatedRevision);
+        PreviewHost *rotatedHost = [[PreviewHost alloc] initWithFrame:NSMakeRect(0,0,200,120) revision:rotatedRevision];
+        [rotatedHost setPageLayouts:{{0, {{0,0},{200,120}},90,2}}];
+        [rotatedHost updateOffset:{0,0} viewport:{200,120} scale:1 colorSpace:NSColorSpace.sRGBColorSpace inverted:NO generation:1 towardFirst:NO];
+        QTRY_VERIFY(rotatedHost.layer.sublayers.firstObject.contents != nil);
+        CFTypeRef pixels = (__bridge CFTypeRef)rotatedHost.layer.sublayers.firstObject.contents;
+        if (CFGetTypeID(pixels) == IOSurfaceGetTypeID()) {
+            QCOMPARE(IOSurfaceGetWidth((IOSurfaceRef)pixels), size_t(200));
+            QCOMPARE(IOSurfaceGetHeight((IOSurfaceRef)pixels), size_t(120));
+        } else {
+            QCOMPARE(CGImageGetWidth((CGImageRef)pixels), size_t(200));
+            QCOMPARE(CGImageGetHeight((CGImageRef)pixels), size_t(120));
+        }
+        [host purgeRasterCache];
+        [host setPageLayouts:{{99999, {{0,0},{600,800}},0,2}}];
+        update(0,false,4);
+        [host setHandoffFailed:YES];
+        QCOMPARE(host.layer.sublayers.firstObject.sublayers.count, NSUInteger(1));
+        QVERIFY(host.layer.sublayers.firstObject.contents == nil);
+    }
+
     void initTestCase() {
         application_ = std::make_unique<ApplicationController>();
         // A test executable is not launched by Finder as a foreground .app.

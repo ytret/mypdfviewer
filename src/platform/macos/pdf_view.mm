@@ -1,5 +1,6 @@
 #include "documents/file_snapshot.h"
 #include "pdf_readiness.h"
+#include "preview_host.h"
 #include "pdf_view.h"
 
 #include <QApplication>
@@ -302,6 +303,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 @interface PageRasterSource : NSObject
 - (instancetype)initWithRevision:(PdfRevision)revision;
 - (BOOL)hasRevision:(const PdfRevision &)revision;
+- (NativePageImage *)previewRasterAtIndex:(NSUInteger)index scale:(double)scale colorSpace:(NSColorSpace *)colorSpace inverted:(BOOL)inverted;
 - (NativePageImage *)rasterAtIndex:(NSUInteger)index
                              scale:(double)scale
                         colorSpace:(NSColorSpace *)colorSpace
@@ -348,6 +350,201 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     raster.inverted = inverted;
     raster.bounds = bounds;
     return raster;
+}
+- (NativePageImage *)previewRasterAtIndex:(NSUInteger)index scale:(double)scale colorSpace:(NSColorSpace *)space inverted:(BOOL)inverted {
+    if (!_document) _document = makeRasterDocument(_revision);
+    PDFPage *page = [_document pageAtIndex:index];
+    if (!page || !page.pageRef) return nil;
+    NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
+    int rotation = (page.rotation % 360 + 360) % 360;
+    if (rotation % 90) return nil;
+    NSSize size = bounds.size;
+    if (rotation == 90 || rotation == 270) std::swap(size.width, size.height);
+    double density = scale;
+    auto draw = ^(CGContextRef context) {
+        CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(page.pageRef, kCGPDFCropBox,
+            CGRectMake(0, 0, size.width, size.height), 0, true));
+        CGContextDrawPDFPage(context, page.pageRef);
+        if (inverted) invertBitmap(context);
+    };
+    id pixels = drawScrollPageSurface(size, density, space, draw);
+    if (!pixels) pixels = CFBridgingRelease(drawPageImage(size, density, space.CGColorSpace, draw));
+    if (!pixels) return nil;
+    NativePageImage *raster = [NativePageImage new];
+    raster.pixels = pixels; raster.bounds = CGRectMake(0, 0, size.width, size.height);
+    raster.rasterScale = density; raster.requestedScale = scale;
+    raster.colorSpace = space; raster.inverted = inverted;
+    return raster;
+}
+
+@end
+
+std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
+    NSCAssert(NSThread.isMainThread, @"Main thread required");
+    std::vector<preview::PageLayout> layouts;
+    const double height = NSHeight(view.documentView.bounds);
+    for (NSUInteger i = 0; i < view.document.pageCount; ++i) {
+        PDFPage *page = [view.document pageAtIndex:i];
+        NSRect rect = pageRect(view, page);
+        auto origin = preview::fromNative({rect.origin.x, rect.origin.y}, height,
+                                          rect.size.height, view.documentView.isFlipped);
+        layouts.push_back({static_cast<unsigned>(i), {origin, {rect.size.width, rect.size.height}},
+                           static_cast<int>(page.rotation), view.window ? view.window.backingScaleFactor : 1});
+    }
+    return layouts;
+}
+
+// Independent of PDFKit's private page-layer tree. All layer/cache work is main-thread only.
+@implementation PreviewHost {
+    std::vector<preview::PageLayout> _layouts;
+    PageRasterSource *_source;
+    dispatch_queue_t _queue;
+    NSMutableDictionary<NSString *, NativePageImage *> *_cache;
+    NSMutableDictionary<NSString *, NSNumber *> *_costs;
+    NSMutableArray<NSString *> *_lru;
+    NSString *_signature;
+    size_t _bytes;
+    NSMutableDictionary<NSNumber *, CALayer *> *_pages;
+    std::shared_ptr<std::atomic_bool> _cancel;
+    std::uint64_t _generation, _request;
+    BOOL _failed;
+}
+- (instancetype)initWithFrame:(NSRect)frame revision:(PdfRevision)revision {
+    if ((self = [super initWithFrame:frame])) {
+        self.wantsLayer = YES;
+        _source = [[PageRasterSource alloc] initWithRevision:std::move(revision)];
+        _queue = dispatch_queue_create("pdf.sibling.preview", DISPATCH_QUEUE_SERIAL);
+        _cache = [NSMutableDictionary new];
+        _costs = [NSMutableDictionary new]; _lru = [NSMutableArray new];
+        _pages = [NSMutableDictionary new];
+    }
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)dealloc { if (_cancel) _cancel->store(true); }
+- (NSUInteger)displayedPageCount { return _pages.count; }
+- (void)setPageLayouts:(std::vector<preview::PageLayout>)pages {
+    NSAssert(NSThread.isMainThread, @"Main thread required");
+    if (_cancel) _cancel->store(true);
+    ++_request; _signature = nil;
+    _layouts = std::move(pages);
+    for (CALayer *page in _pages.allValues) [page removeFromSuperlayer];
+    [_pages removeAllObjects];
+}
+- (void)purgeRasterCache { [_cache removeAllObjects]; [_costs removeAllObjects]; [_lru removeAllObjects]; _bytes = 0; _signature = nil; }
+- (void)setHandoffFailed:(BOOL)failed {
+    _failed = failed;
+    for (CALayer *page in _pages.allValues) {
+        page.sublayers = nil;
+        if (failed && !page.contents) {
+            CATextLayer *message = [CATextLayer layer];
+            message.string = @"Page unavailable";
+            message.fontSize = 16;
+            message.alignmentMode = kCAAlignmentCenter;
+            message.frame = CGRectMake(0, 20, page.bounds.size.width, 30);
+            message.foregroundColor = NSColor.systemRedColor.CGColor;
+            [page addSublayer:message];
+        }
+    }
+}
+- (void)updateOffset:(preview::Point)offset viewport:(preview::Size)viewport
+              scale:(double)scale colorSpace:(NSColorSpace *)space
+           inverted:(BOOL)inverted generation:(std::uint64_t)generation
+        towardFirst:(BOOL)towardFirst {
+    NSAssert(NSThread.isMainThread, @"Main thread required");
+    if (!std::isfinite(scale) || scale <= 0 || !space) return;
+    auto first = std::lower_bound(_layouts.begin(), _layouts.end(), offset.y,
+        [](const preview::PageLayout &p, double y) {
+            return p.crop.origin.y + p.crop.size.height <= y;
+        });
+    auto end = first;
+    while (end != _layouts.end() && end->crop.origin.y < offset.y + viewport.height) ++end;
+    NSMutableSet<NSNumber *> *visible = [NSMutableSet new];
+    NSMutableArray<NSNumber *> *requests = [NSMutableArray new];
+    NSMutableDictionary<NSNumber *, NSString *> *keys = [NSMutableDictionary new];
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    for (auto it = first; it != end; ++it) {
+        NSNumber *index = @(it->index);
+        [visible addObject:index];
+        CALayer *page = _pages[index];
+        if (!page) { page = [CALayer layer]; _pages[index] = page; [self.layer addSublayer:page]; }
+        const auto a = preview::aligned({it->crop.origin.x - offset.x, it->crop.origin.y - offset.y}, it->backingScale);
+        const auto b = preview::aligned({it->crop.origin.x + it->crop.size.width - offset.x,
+                                        it->crop.origin.y + it->crop.size.height - offset.y}, it->backingScale);
+        page.frame = CGRectMake(a.x, a.y, b.x-a.x, b.y-a.y);
+        page.backgroundColor = (inverted ? NSColor.blackColor : NSColor.whiteColor).CGColor;
+        [requests addObject:index];
+    }
+    for (NSNumber *index in _pages.allKeys) if (![visible containsObject:index]) {
+        [_pages[index] removeFromSuperlayer]; [_pages removeObjectForKey:index];
+    }
+    // Visible pages first, followed by two neighbors in the travel direction.
+    for (int distance = 1; distance <= 2; ++distance) {
+        for (bool before : {bool(towardFirst), !bool(towardFirst)}) {
+            auto available = before ? first - _layouts.begin() : _layouts.end() - end;
+            if (distance <= available) {
+                auto it = before ? first - distance : end + distance - 1;
+                [requests addObject:@(it->index)];
+            }
+        }
+    }
+    NSMutableArray<NSNumber *> *missing = [NSMutableArray new];
+    for (NSNumber *index in requests) {
+        NSString *key = [NSString stringWithFormat:@"%@:%a:%@:%d", index, scale, space.ICCProfileData, inverted];
+        keys[index] = key;
+        NativePageImage *raster = [_cache objectForKey:key];
+        CALayer *page = _pages[index];
+        page.contents = raster.pixels;
+        page.contentsGravity = kCAGravityResize;
+        if (!raster) [missing addObject:index];
+    }
+    [self setHandoffFailed:_failed];
+    [CATransaction commit];
+    NSString *signature = [NSString stringWithFormat:@"%@:%a:%@:%d:%llu", requests, scale, space.ICCProfileData, inverted, (unsigned long long)generation];
+    if ([_signature isEqual:signature]) return;
+    _signature = signature;
+    if (_cancel) _cancel->store(true);
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    _cancel = cancel; _generation = generation;
+    const auto request = ++_request;
+    PageRasterSource *source = _source;
+    __weak PreviewHost *weakSelf = self;
+    dispatch_async(_queue, ^{
+        for (NSNumber *index in missing) {
+            if (cancel->load()) break;
+            @autoreleasepool {
+                NativePageImage *raster = [source previewRasterAtIndex:index.unsignedIntegerValue scale:scale colorSpace:space inverted:inverted];
+                if (!raster || cancel->load()) continue;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    PreviewHost *host = weakSelf;
+                    if (!host || cancel->load() || host->_generation != generation || host->_request != request) return;
+                    double density = raster.rasterScale;
+                    const auto [w,h] = pageBitmapSize(raster.bounds.size, density);
+                    const size_t cost = w*h*4;
+                    constexpr size_t budget = 128 * 1024 * 1024;
+                    while (host->_bytes + cost > budget && host->_lru.count) {
+                        NSString *oldest = host->_lru.firstObject;
+                        host->_bytes -= host->_costs[oldest].unsignedLongLongValue;
+                        [host->_cache removeObjectForKey:oldest];
+                        [host->_costs removeObjectForKey:oldest];
+                        [host->_lru removeObjectAtIndex:0];
+                    }
+                    if (cost <= budget) {
+                        host->_cache[keys[index]] = raster;
+                        host->_costs[keys[index]] = @(cost);
+                        [host->_lru addObject:keys[index]];
+                        host->_bytes += cost;
+                    }
+                    [CATransaction begin]; [CATransaction setDisableActions:YES];
+                    host->_pages[index].contents = raster.pixels;
+                    host->_pages[index].sublayers = nil;
+                    [CATransaction commit];
+                });
+            }
+        }
+    });
 }
 @end
 

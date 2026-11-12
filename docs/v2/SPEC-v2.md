@@ -440,7 +440,8 @@ Measured on the 5,332-page A64 manual and the 16,825-page ARM manual at 120 Hz:
    then implement `ScrollSession` and `SyncController`. Test coordinate and
    anchor round trips, pause and restart, generation changes, retry success,
    and repeated timeouts. Keep the new components off the production input
-   path until the cutover.
+   path until the cutover. Components and adapter contracts are documented in
+   [preview-components.md](preview-components.md).
 3. **Switch production scrolling in one commit.** Install the overlay
    `NSScrollView` as the sole scroll surface for every document size. Route
    wheel, trackpad momentum, scrollbar, keyboard, and Browse-mode drag input
