@@ -10,10 +10,12 @@ struct FileStamp {
     qint64 changedSeconds = 0, changedNanos = 0;
     bool operator==(const FileStamp &) const = default;
 };
+
 struct FileSnapshot {
     QByteArray bytes;
     FileStamp stamp;
     QString error;
 };
+
 bool inspectFile(const QString &path, FileStamp &stamp);
 FileSnapshot readFileSnapshot(const QString &path);

@@ -13,14 +13,17 @@ FileStamp stampOf(const struct stat &s) {
             m.tv_nsec,         c.tv_sec,          c.tv_nsec};
 }
 } // namespace
+
 bool inspectFile(const QString &path, FileStamp &stamp) {
     struct stat info{};
     if (::stat(QFile::encodeName(path).constData(), &info) != 0 ||
         !S_ISREG(info.st_mode))
         return false;
+
     stamp = stampOf(info);
     return true;
 }
+
 FileSnapshot readFileSnapshot(const QString &path) {
     FileSnapshot result;
     QFile file(path);
@@ -28,11 +31,13 @@ FileSnapshot readFileSnapshot(const QString &path) {
         result.error = file.errorString();
         return result;
     }
+
     struct stat before{}, after{};
     if (::fstat(file.handle(), &before) != 0 || !S_ISREG(before.st_mode)) {
         result.error = "Cannot inspect the PDF.";
         return result;
     }
+
     result.bytes = file.readAll();
     FileStamp location;
     if (file.error() != QFileDevice::NoError) {
@@ -44,7 +49,9 @@ FileSnapshot readFileSnapshot(const QString &path) {
                result.bytes.size() != after.st_size) {
         result.error = "The PDF changed while being read.";
     }
+
     result.stamp = stampOf(before);
     if (!result.error.isEmpty()) result.bytes.clear();
+
     return result;
 }

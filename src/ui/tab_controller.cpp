@@ -74,6 +74,7 @@ class OutlineTree final : public QTreeView {
             event->accept();
             return;
         }
+
         QTreeView::mouseDoubleClickEvent(event);
     }
 
@@ -83,6 +84,7 @@ class OutlineTree final : public QTreeView {
                 ? currentIndex()
                 : indexAt(event->pos());
         if (!index.isValid()) return;
+
         auto *menu = new QMenu(this);
         menu->setAttribute(Qt::WA_DeleteOnClose);
         const bool expanded = isExpanded(index);
@@ -115,6 +117,7 @@ class OutlineTree final : public QTreeView {
                 }
             });
         }
+
         menu->addSeparator();
         connect(menu->addAction(tr("Expand all")), &QAction::triggered, this,
                 &QTreeView::expandAll);
@@ -140,12 +143,14 @@ class OutlineTree final : public QTreeView {
             QTreeView::drawBranches(painter, rect, index);
             return;
         }
+
         // The macOS style draws one disclosure arrow for a branch with
         // children. Caching it avoids a native redraw for every visible
         // branch on every resize.
         if (index.flags().testFlag(Qt::ItemNeverHasChildren) ||
             !model()->hasChildren(index))
             return;
+
         const bool expanded = isExpanded(index);
         const bool rtl = isRightToLeft();
         const QRect indicator(rtl ? rect.left()
@@ -159,6 +164,7 @@ class OutlineTree final : public QTreeView {
             closedArrow_ = {};
             openArrow_ = {};
         }
+
         auto &arrow = expanded ? openArrow_ : closedArrow_;
         if (arrow.isNull()) {
             arrow = QPixmap(indicator.size() * scale);
@@ -173,6 +179,7 @@ class OutlineTree final : public QTreeView {
             nativeStyle->drawPrimitive(QStyle::PE_IndicatorBranch, &option,
                                        &raster, this);
         }
+
         painter->drawPixmap(indicator.topLeft(), arrow);
     }
 
@@ -223,6 +230,7 @@ class OutlineDelegate final : public QStyledItemDelegate {
             QStyledItemDelegate::paint(painter, option, index);
             return;
         }
+
         QStyleOptionViewItem item(option);
         initStyleOption(&item, index);
         constexpr auto titleFeatures =
@@ -233,11 +241,13 @@ class OutlineDelegate final : public QStyledItemDelegate {
             QStyledItemDelegate::paint(painter, option, index);
             return;
         }
+
         const auto *style = item.widget->style();
         if (style_ != style) {
             labels_.clear();
             style_ = style;
         }
+
         const qreal scale = painter->device()->devicePixelRatioF();
         const OutlineLabel key{item.text,
                                item.rect.size(),
@@ -253,12 +263,14 @@ class OutlineDelegate final : public QStyledItemDelegate {
             painter->drawPixmap(item.rect.topLeft(), *label);
             return;
         }
+
         const auto pixels = item.rect.size() * scale;
         const auto cost = qsizetype(pixels.width()) * pixels.height() * 4;
         if (cost > labels_.maxCost()) {
             QStyledItemDelegate::paint(painter, option, index);
             return;
         }
+
         QPixmap label(pixels);
         label.setDevicePixelRatio(scale);
         label.fill(Qt::transparent);
@@ -267,6 +279,7 @@ class OutlineDelegate final : public QStyledItemDelegate {
         style->drawControl(QStyle::CE_ItemViewItem, &item, &raster,
                            item.widget);
         raster.end();
+
         painter->drawPixmap(option.rect.topLeft(), label);
         labels_.insert(key, new QPixmap(std::move(label)), cost);
     }
@@ -283,6 +296,7 @@ TabController::TabController(DocumentHandle document,
     : id_(id), document_(std::move(document)), registry_(registry) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
+
     reloadStatus_ = new QWidget(this);
     reloadStatus_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     auto *statusLayout = new QHBoxLayout(reloadStatus_);
@@ -298,6 +312,7 @@ TabController::TabController(DocumentHandle document,
     connect(reloadLocate, &QPushButton::clicked, this, &TabController::locate);
     outer->addWidget(reloadStatus_);
     reloadStatus_->hide();
+
     splitter_ = new QSplitter(this);
     outer->addWidget(splitter_, 1);
     sidebar_ = new QWidget(splitter_);
@@ -305,11 +320,13 @@ TabController::TabController(DocumentHandle document,
     auto *sidebarLayout = new QVBoxLayout(sidebar_);
     auto *heading = new QLabel("Contents", sidebar_);
     sidebarLayout->addWidget(heading);
+
     search_ = new QLineEdit(sidebar_);
     search_->setPlaceholderText("Filter contents");
     search_->setAccessibleName("Search table of contents");
     search_->setClearButtonEnabled(true);
     sidebarLayout->addWidget(search_);
+
     tree_ = new OutlineTree(sidebar_);
 #ifdef Q_OS_MACOS
     tree_->setItemDelegate(new OutlineDelegate(tree_));
@@ -326,6 +343,7 @@ TabController::TabController(DocumentHandle document,
     tree_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     // Include expanded rows below the viewport in the scroll range.
     tree_->header()->setResizeContentsPrecision(-1);
+
     auto *outlineArea = new QWidget(sidebar_);
     auto *outlineLayout = new QStackedLayout(outlineArea);
     outlineLayout->setContentsMargins(0, 0, 0, 0);
@@ -335,16 +353,19 @@ TabController::TabController(DocumentHandle document,
     outlineEmpty_->setWordWrap(true);
     outlineEmpty_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     outlineLayout->addWidget(outlineEmpty_);
+
     search_->installEventFilter(this);
     tree_->installEventFilter(this);
     tree_->viewport()->installEventFilter(this);
     connect(search_, &QLineEdit::textChanged, this,
             &TabController::filterOutline);
     connect(tree_, &QTreeView::clicked, this, [this] { activateOutline(); });
+
     auto *reader = new QWidget(splitter_);
     splitter_->handle(1)->installEventFilter(this);
     splitter_->setStretchFactor(1, 1);
     splitter_->setSizes({260, 840});
+
     layout_ = new QStackedLayout(reader);
     layout_->setContentsMargins(0, 0, 0, 0);
     failure_ = new QWidget(this);
@@ -356,6 +377,7 @@ TabController::TabController(DocumentHandle document,
     error_->setAlignment(Qt::AlignCenter);
     error_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     failureLayout->addWidget(error_);
+
     auto *retry = new QPushButton("Retry", failure_);
     retry->setMaximumWidth(160);
     failureLayout->addWidget(retry, 0, Qt::AlignHCenter);
@@ -363,17 +385,20 @@ TabController::TabController(DocumentHandle document,
     locate->setMaximumWidth(160);
     failureLayout->addWidget(locate, 0, Qt::AlignHCenter);
     connect(locate, &QPushButton::clicked, this, &TabController::locate);
+
     auto *close = new QPushButton("Close Tab", failure_);
     close->setMaximumWidth(160);
     failureLayout->addWidget(close, 0, Qt::AlignHCenter);
     connect(close, &QPushButton::clicked, this, &TabController::closeRequested);
     failureLayout->addStretch();
     layout_->addWidget(failure_);
+
     connect(retry, &QPushButton::clicked, this, &TabController::retry);
     connect(&registry_, &DocumentRegistry::documentChanged, this,
             [this](DocumentRecord *record) {
                 if (record == document_.get()) bindDocument();
             });
+
     connect(
         &registry_, &DocumentRegistry::revisionStaging, this,
         [this](DocumentRecord *record, PdfRevision candidate, bool &accepted) {
@@ -382,6 +407,7 @@ TabController::TabController(DocumentHandle document,
             if (!view_->attachRevision(candidate, attachError_))
                 accepted = false;
         });
+
     connect(
         &registry_, &DocumentRegistry::revisionFinished, this,
         [this](DocumentRecord *record, bool committed) {
@@ -403,13 +429,16 @@ TabController::TabController(DocumentHandle document,
                 std::clamp(reading.view.anchor.page, 0, view_->pageCount() - 1);
             restoreReading(reading);
         });
+
     connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
             [this] { applyAppearance(); });
+
     connect(splitter_, &QSplitter::splitterMoved, this, [this] {
         if (splitter_->sizes().value(0) > 0)
             sidebarWidth_ = splitter_->sizes()[0];
         emit changed();
     });
+
     connect(tree_, &QTreeView::expanded, this, [this] {
         sidebarExpansionDirty_ = true;
         emit changed();
@@ -420,6 +449,7 @@ TabController::TabController(DocumentHandle document,
     });
     connect(tree_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this] { emit changed(); });
+
     bindDocument();
 }
 
@@ -440,6 +470,7 @@ void TabController::bindDocument() {
                         navigate(destination, modifiers);
                     });
         }
+
         if (view_->revision() != document_->revision) {
             if (view_->revision()) state_ = view_->captureState();
             if (view_->attachRevision(document_->revision, attachError_)) {
@@ -451,11 +482,13 @@ void TabController::bindDocument() {
             }
         }
     }
+
     reloadStatus_->setVisible(isLoaded() && !document_->error.isEmpty());
     if (isLoaded() && !document_->error.isEmpty())
         reloadMessage_->setText(
             "Could not update this PDF. Keeping the previous version.\n" +
             document_->error);
+
     if (isLoaded()) {
         layout_->setCurrentWidget(view_);
     } else {
@@ -463,6 +496,7 @@ void TabController::bindDocument() {
                             .arg(title(), error(), document_->path));
         layout_->setCurrentWidget(failure_);
     }
+
     if (!document_->revision) filterOutline(search_->text());
     emit changed();
 }
@@ -479,11 +513,13 @@ ViewState TabController::captureState() const {
 }
 void TabController::restoreState(const ViewState &state) {
     state_ = state;
+
     if (isLoaded()) {
         view_->restoreState(state);
         view_->setAppearanceMode(state.appearance);
         applyAppearance();
     }
+
     emit changed();
 }
 void TabController::retry() {
@@ -503,12 +539,14 @@ bool TabController::navigate(const Destination &destination,
     if (!isLoaded() || destination.anchor.page < 0 ||
         destination.anchor.page >= view_->pageCount())
         return false;
+
     if (modifiers.testFlag(Qt::ControlModifier)) {
         emit destinationTabRequested(destination);
         return true;
     }
     const auto departure = captureState();
     if (!view_->navigate(destination)) return false;
+
     history_.record(departure);
     emit changed();
     return true;
@@ -520,6 +558,7 @@ bool TabController::enterPage(const QString &input, QString &error) {
 }
 void TabController::back() {
     if (!isLoaded()) return;
+
     const auto current = captureState();
     if (auto state = history_.back(current)) {
         state->appearance = current.appearance;
@@ -529,6 +568,7 @@ void TabController::back() {
 }
 void TabController::forward() {
     if (!isLoaded()) return;
+
     const auto current = captureState();
     if (auto state = history_.forward(current)) {
         state->appearance = current.appearance;
@@ -538,6 +578,7 @@ void TabController::forward() {
 }
 void TabController::focusOutlineSearch() {
     sidebar_->show();
+
     if (view_)
         view_->focusControl(search_);
     else
@@ -548,6 +589,7 @@ void TabController::focusOutlineSearch() {
 void TabController::toggleSidebar() {
     if (sidebarVisible() && splitter_->sizes().value(0) > 0)
         sidebarWidth_ = splitter_->sizes()[0];
+
     sidebar_->setVisible(!sidebarVisible());
     if (sidebarVisible())
         splitter_->setSizes(
@@ -560,6 +602,7 @@ void TabController::activateOutline() {
     auto *node = model
                      ? model->node(filter_->mapToSource(tree_->currentIndex()))
                      : nullptr;
+
     if (node && node->destination)
         navigate(*node->destination, QApplication::keyboardModifiers());
 }
@@ -574,6 +617,7 @@ void TabController::filterOutline(const QString &text) {
             self(self, index, action);
         }
     };
+
     if (entering) {
         expansion_.clear();
         visit(visit, {}, [this](const QModelIndex &index) {
@@ -581,8 +625,10 @@ void TabController::filterOutline(const QString &text) {
             if (tree_->isExpanded(index)) expansion_.insert(node->id);
         });
     }
+
     filtering_ = !text.isEmpty();
     filter_->setFilterFixedString(text);
+
     if (filtering_) {
         tree_->expandAll();
         tree_->setCurrentIndex(filter_->index(0, 0));
@@ -594,10 +640,12 @@ void TabController::filterOutline(const QString &text) {
         });
         updateOutline();
     }
+
     const bool hasOutline =
         document_->outline && document_->outline->rowCount() > 0;
     outlineEmpty_->setText(hasOutline ? "No matching contents"
                                       : "This PDF has no table of contents");
+
     auto *outlineLayout =
         qobject_cast<QStackedLayout *>(tree_->parentWidget()->layout());
     outlineLayout->setCurrentWidget(filter_->rowCount() > 0
@@ -607,13 +655,16 @@ void TabController::filterOutline(const QString &text) {
 }
 void TabController::updateOutline() {
     if (!isLoaded() || filtering_ || !document_->outline) return;
+
     const auto index = filter_->mapFromSource(
         document_->outline->section(captureState().anchor));
     if (!index.isValid()) {
         tree_->selectionModel()->clearCurrentIndex();
         return;
     }
+
     if (index == tree_->currentIndex()) return;
+
     // The section matching the reading position is usually nested, and
     // QTreeView cannot scroll to a row inside a collapsed branch. Reveal the
     // branch so the contents panel follows the page instead of silently
@@ -652,6 +703,7 @@ bool TabController::eventFilter(QObject *watched, QEvent *event) {
             return true;
         }
     }
+
     if (watched == splitter_->handle(1)) {
         if (view_) {
             switch (event->type()) {
@@ -677,6 +729,7 @@ bool TabController::eventFilter(QObject *watched, QEvent *event) {
         }
         return false;
     }
+
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
 #ifdef Q_OS_MACOS
@@ -692,14 +745,17 @@ bool TabController::eventFilter(QObject *watched, QEvent *event) {
             search_->del();
             return true;
         }
+
         if (key->key() == Qt::Key_Escape) {
             search_->clear();
             return true;
         }
+
         if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
             activateOutline();
             return true;
         }
+
         if (watched == search_ &&
             (key->key() == Qt::Key_Down || key->key() == Qt::Key_Up)) {
             if (view_)
@@ -711,8 +767,10 @@ bool TabController::eventFilter(QObject *watched, QEvent *event) {
             return true;
         }
     }
+
     return QWidget::eventFilter(watched, event);
 }
+
 void TabController::copyReadingStateFrom(const TabController &source,
                                          bool includeHistory) {
     if (includeHistory) history_ = source.history_;
@@ -720,6 +778,7 @@ void TabController::copyReadingStateFrom(const TabController &source,
     splitter_->setSizes(source.splitter_->sizes());
     sidebar_->setVisible(source.sidebarVisible());
     expansion_ = source.expansion_;
+
     QSet<quint64> visibleExpansion;
     auto collect = [&](auto &&self, const QModelIndex &parent) -> void {
         for (int i = 0; i < source.filter_->rowCount(parent); ++i) {
@@ -732,9 +791,11 @@ void TabController::copyReadingStateFrom(const TabController &source,
         }
     };
     collect(collect, {});
+
     if (!source.filtering_) expansion_ = visibleExpansion;
     filtering_ = source.filtering_;
     search_->setText(source.search_->text());
+
     if (search_->text().isEmpty()) filterOutline({});
     tree_->collapseAll();
     auto expand = [&](auto &&self, const QModelIndex &parent) -> void {
@@ -747,6 +808,7 @@ void TabController::copyReadingStateFrom(const TabController &source,
         }
     };
     expand(expand, {});
+
     auto selection = source.filter_->mapToSource(source.tree_->currentIndex());
     tree_->setCurrentIndex(filter_->mapFromSource(selection));
     const int scroll = source.tree_->verticalScrollBar()->value();
@@ -758,11 +820,13 @@ void TabController::copyReadingStateFrom(const TabController &source,
 void TabController::setAppearance(AppearanceMode mode) {
     state_.appearance = mode;
     if (view_) view_->setAppearanceMode(mode);
+
     applyAppearance();
     emit changed();
 }
 void TabController::applyAppearance() {
     if (!isLoaded()) return;
+
     const auto mode = captureState().appearance;
     view_->setInverted(
         mode == AppearanceMode::Inverted ||
@@ -772,6 +836,7 @@ void TabController::applyAppearance() {
 void TabController::locate() {
     const auto path = QFileDialog::getOpenFileName(
         this, "Locate PDF", document_->path, "PDF files (*.pdf)");
+
     if (!path.isEmpty()) registry_.relocate(document_, path);
 }
 namespace {
@@ -785,11 +850,14 @@ QString outlinePath(QModelIndex index) {
     return QString::fromUtf8(
         QJsonDocument(path).toJson(QJsonDocument::Compact));
 }
+
 QModelIndex findOutlinePath(QAbstractItemModel *model, const QString &text) {
     QModelIndex parent;
     if (!model) return {};
+
     auto json = QJsonDocument::fromJson(text.toUtf8());
     if (!json.isArray() || json.array().isEmpty()) return {};
+
     for (auto component : json.array()) {
         auto c = component.toObject();
         int row = c["row"].toInt(-1);
@@ -806,11 +874,13 @@ QModelIndex findOutlinePath(QAbstractItemModel *model, const QString &text) {
             }
         }
         if (!next.isValid()) return {};
+
         parent = next;
     }
     return parent;
 }
 } // namespace
+
 ReadingState TabController::captureReading() const {
     ReadingState result{captureState(), savedSidebar_};
     // Keep pending sidebar state intact until a missing document is recovered.
@@ -837,6 +907,7 @@ ReadingState TabController::captureReading() const {
         visit(visit, {});
         sidebarExpansionDirty_ = false;
     }
+
     result.sidebar = {
         {"visible", sidebarVisible()},
         {"width", splitter_->sizes().value(0) > 0 ? splitter_->sizes()[0]
@@ -850,36 +921,44 @@ ReadingState TabController::captureReading() const {
 }
 void TabController::restoreReading(const ReadingState &state) {
     restoreState(state.view);
+
     savedSidebar_ = state.sidebar;
     restoreSidebar();
 }
 void TabController::restoreSidebar() {
     if (savedSidebar_.isEmpty()) return;
+
     sidebarExpansionDirty_ = true;
     const auto s = savedSidebar_;
     sidebar_->setVisible(s["visible"].toBool(true));
     int width = sidebarWidth_ = std::clamp(s["width"].toInt(260), 160, 2000);
     splitter_->setSizes({width, std::max(200, this->width() - width)});
+
     if (!document_->outline) return;
+
     expansion_.clear();
     for (auto p : s["baseline"].toArray()) {
         auto index = findOutlinePath(document_->outline.get(), p.toString());
         if (auto *node = document_->outline->node(index))
             expansion_.insert(node->id);
     }
+
     filtering_ = !s["filter"].toString().isEmpty();
     search_->setText(s["filter"].toString());
     if (!filtering_) filterOutline({});
+
     tree_->collapseAll();
     for (auto p : s["expanded"].toArray()) {
         auto index = findOutlinePath(document_->outline.get(), p.toString());
         if (index.isValid())
             tree_->setExpanded(filter_->mapFromSource(index), true);
     }
+
     auto selected =
         findOutlinePath(document_->outline.get(), s["selection"].toString());
     if (selected.isValid())
         tree_->setCurrentIndex(filter_->mapFromSource(selected));
+
     QTimer::singleShot(0, this, [this, s] {
         tree_->verticalScrollBar()->setValue(std::max(0, s["scroll"].toInt()));
     });

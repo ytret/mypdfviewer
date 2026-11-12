@@ -27,6 +27,7 @@ struct DocumentRecord : QObject {
     int retries = 0;
     bool preparing = false;
 };
+
 using DocumentHandle = std::shared_ptr<DocumentRecord>;
 
 class DocumentRegistry final : public QObject {

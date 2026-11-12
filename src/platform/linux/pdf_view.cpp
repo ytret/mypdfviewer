@@ -32,9 +32,11 @@ struct LoadedPdf {
         return document.status() == QPdfDocument::Status::Ready;
     }
 };
+
 QString loadError(const LoadedPdf &pdf) {
     if (pdf.document.error() == QPdfDocument::Error::IncorrectPassword)
         return "Password-protected PDFs are unsupported.";
+
     return "Qt PDF could not load this file as a PDF.";
 }
 
@@ -59,31 +61,37 @@ class LinuxPdfView final : public PdfView {
                 area_->viewport()->update();
                 emit stateChanged();
             });
+
         resizeTimer_.setSingleShot(true);
         resizeTimer_.setInterval(120);
         connect(&resizeTimer_, &QTimer::timeout, this,
                 [this] { area_->viewport()->update(); });
+
         zoomFrame_.setTimerType(Qt::PreciseTimer);
         zoomFrame_.setInterval(16);
         connect(&zoomFrame_, &QTimer::timeout, this,
                 [this] { drawZoomFrame(false); });
+
         zoomIdle_.setSingleShot(true);
         zoomIdle_.setInterval(140);
         connect(&zoomIdle_, &QTimer::timeout, this,
                 [this] { finishGestureZoom(); });
     }
+
     bool attachRevision(PdfRevision revision, QString &error) override {
         error.clear();
         if (!revision) {
             error = "No PDF revision supplied.";
             return false;
         }
+
         auto candidate = std::make_unique<LoadedPdf>(revision->bytes());
         if (!candidate->ready() ||
             candidate->document.pageCount() != revision->pageCount()) {
             error = loadError(*candidate);
             return false;
         }
+
         revision_ = std::move(revision);
         pdf_ = std::move(candidate);
         clearGestureZoom();
@@ -92,6 +100,7 @@ class LinuxPdfView final : public PdfView {
         selection_.reset();
         selectionPage_ = -1;
         images_.clear();
+
         // PDFium page-size queries can parse page dictionaries. Do that once
         // per revision, never while resizing or painting a large document.
         pageSizes_.clear();
@@ -105,19 +114,26 @@ class LinuxPdfView final : public PdfView {
             pageHeights_.append(pageHeights_.last() + size.height());
             maxPageWidth_ = std::max(maxPageWidth_, size.width());
         }
+
         relayout();
         QTimer::singleShot(0, this, [this] {
             emit readyForRestore();
             emit stateChanged();
         });
+
         return true;
     }
+
     PdfRevision revision() const override { return revision_; }
+
     bool isReady() const override { return bool(pdf_); }
+
     ViewState captureState() const override {
         if (pending_) return *pending_;
+
         ViewState result = state_;
         if (pageSizes_.isEmpty()) return result;
+
         const QPointF origin(area_->horizontalScrollBar()->value(),
                              area_->verticalScrollBar()->value());
         const int page = pageAtY(origin.y());
@@ -126,54 +142,70 @@ class LinuxPdfView final : public PdfView {
                          {(origin.x() - rect.x()) / rect.width(),
                           (origin.y() - rect.y()) / rect.height()}};
         result.zoom.factor = scale_ / pointsToPixels;
+
         return result;
     }
+
     void restoreState(const ViewState &state) override {
         clearGestureZoom();
         state_ = state;
         pending_ = state;
         scheduleRestore();
     }
+
     bool navigate(const Destination &destination) override {
         if (!pdf_ || destination.anchor.page < 0 ||
             destination.anchor.page >= pageCount() ||
             !std::isfinite(destination.anchor.position.x()) ||
             !std::isfinite(destination.anchor.position.y()))
             return false;
+
         auto state = captureState();
         state.anchor = destination.anchor;
         if (destination.zoom) state.zoom = *destination.zoom;
         restoreState(state);
+
         return true;
     }
+
     void setZoom(ZoomState zoom) override {
         if (!std::isfinite(zoom.factor) || zoom.factor <= 0) return;
+
         auto state = captureState();
         state.zoom = zoom;
         restoreState(state);
     }
+
     void setAppearanceMode(AppearanceMode mode) override {
         state_.appearance = mode;
         if (pending_) pending_->appearance = mode;
+
         area_->viewport()->update();
         emit stateChanged();
     }
+
     void setInverted(bool inverted) override {
         if (inverted_ == inverted) return;
+
         inverted_ = inverted;
         images_.clear();
         area_->viewport()->update();
     }
+
     void setPointerTool(PointerTool tool) override {
         if (tool_ == tool) return;
+
         tool_ = tool;
         press_.reset();
         area_->viewport()->setCursor(tool == PointerTool::Browse
                                          ? Qt::ClosedHandCursor
                                          : Qt::IBeamCursor);
     }
+
     void focusDocument() override { area_->setFocus(); }
+
     void focusControl(QWidget *control) override { control->setFocus(); }
+
     void copySelection() override {
         if (selection_) selection_->copyToClipboard();
     }
@@ -185,6 +217,7 @@ class LinuxPdfView final : public PdfView {
                 paint();
                 return true;
             }
+
             if (event->type() == QEvent::Resize ||
                 event->type() == QEvent::Show) {
                 // Keep the last raster as a preview until the drag settles.
@@ -197,6 +230,7 @@ class LinuxPdfView final : public PdfView {
                     scheduleRestore();
                 }
             }
+
             switch (event->type()) {
             case QEvent::Wheel: {
                 auto *wheel = static_cast<QWheelEvent *>(event);
@@ -229,6 +263,7 @@ class LinuxPdfView final : public PdfView {
                 break;
             }
         }
+
         return PdfView::eventFilter(object, event);
     }
 
@@ -248,6 +283,7 @@ class LinuxPdfView final : public PdfView {
     void queueGestureZoom(double steps, QPointF cursor, bool wheel) {
         if (steps == 0 || pending_) return;
         if (gestureZoom_ && gestureZoom_->wheel != wheel) finishGestureZoom();
+
         const double current =
             gestureZoom_ ? gestureZoom_->target : scale_ / pointsToPixels;
         const double target = steppedZoom(current, steps, minZoom, maxZoom);
@@ -255,6 +291,7 @@ class LinuxPdfView final : public PdfView {
             if (wheel && gestureZoom_) zoomIdle_.start();
             return;
         }
+
         if (!gestureZoom_) {
             const auto point =
                 cursor + QPointF(area_->horizontalScrollBar()->value(),
@@ -269,6 +306,7 @@ class LinuxPdfView final : public PdfView {
                             target,
                             wheel};
         }
+
         gestureZoom_->target = target;
         if (wheel) zoomIdle_.start();
         if (!zoomFrame_.isActive()) zoomFrame_.start();
@@ -276,6 +314,7 @@ class LinuxPdfView final : public PdfView {
 
     void drawZoomFrame(bool final) {
         if (!gestureZoom_) return;
+
         const auto &zoom = *gestureZoom_;
         const double next =
             zoom.wheel && !final
@@ -287,6 +326,7 @@ class LinuxPdfView final : public PdfView {
         const QSignalBlocker blockVertical(vertical);
         state_.zoom = {ZoomMode::Manual, next};
         relayout();
+
         const auto rect = pageRect(zoom.anchor.page);
         horizontal->setValue(qRound(rect.x() +
                                     zoom.anchor.position.x() * rect.width() -
@@ -294,6 +334,7 @@ class LinuxPdfView final : public PdfView {
         vertical->setValue(qRound(rect.y() +
                                   zoom.anchor.position.y() * rect.height() -
                                   zoom.cursor.y()));
+
         if (next == zoom.target) zoomFrame_.stop();
     }
 
@@ -305,6 +346,7 @@ class LinuxPdfView final : public PdfView {
 
     void finishGestureZoom() {
         if (!gestureZoom_) return;
+
         drawZoomFrame(true);
         clearGestureZoom();
         area_->viewport()->update();
@@ -323,16 +365,20 @@ class LinuxPdfView final : public PdfView {
                 middleDragY_ = event.globalPosition().y();
                 middleDragStart_ = event.position();
             }
+
             return true;
         }
+
         if (move && middleDragY_ &&
             event.buttons().testFlag(Qt::MiddleButton)) {
             const double y = event.globalPosition().y();
             const double steps = (*middleDragY_ - y) / zoomPixelsPerStep;
             middleDragY_ = y;
             queueGestureZoom(steps, middleDragStart_, false);
+
             return true;
         }
+
         if (move ? !event.buttons().testFlag(Qt::LeftButton)
                  : event.button() != Qt::LeftButton)
             return false;
@@ -351,6 +397,7 @@ class LinuxPdfView final : public PdfView {
             area_->viewport()->update();
             return true;
         }
+
         if (!press_) return false;
 
         const QPointF delta = event.position() - press_->position;
@@ -371,6 +418,7 @@ class LinuxPdfView final : public PdfView {
                 area_->viewport()->update();
             }
         }
+
         if (!move) {
             const bool click = !press_->dragged && rect.contains(point) &&
                                rect.contains(start);
@@ -379,6 +427,7 @@ class LinuxPdfView final : public PdfView {
                 followLink(page, (point - rect.topLeft()) / scale_,
                            event.modifiers());
         }
+
         return true;
     }
 
@@ -389,6 +438,7 @@ class LinuxPdfView final : public PdfView {
         auto link = links.linkAt(point);
         if (!link.isValid() || link.page() < 0 || link.page() >= pageCount())
             return;
+
         const auto size = pageSizes_[link.page()];
         Destination destination{{link.page(),
                                  {link.location().x() / size.width(),
@@ -396,6 +446,7 @@ class LinuxPdfView final : public PdfView {
                                 {}};
         if (link.zoom() > 0)
             destination.zoom = ZoomState{ZoomMode::Manual, link.zoom()};
+
         emit navigationRequested(destination, modifiers);
     }
 
@@ -408,6 +459,7 @@ class LinuxPdfView final : public PdfView {
             if (generation != restoreGeneration_ || !pending_ || !pdf_ ||
                 !isVisible())
                 return;
+
             const auto state = *pending_;
             state_ = state;
             {
@@ -418,13 +470,16 @@ class LinuxPdfView final : public PdfView {
                 relayout();
                 moveTo(state.anchor);
             }
+
             // Range updates may cause a viewport resize and another callback.
             if (generation == restoreGeneration_) pending_.reset();
             emit stateChanged();
         });
     }
+
     void relayout() {
         if (!pdf_) return;
+
         scale_ =
             pointsToPixels * std::clamp(state_.zoom.factor, minZoom, maxZoom);
         const auto size =
@@ -437,6 +492,7 @@ class LinuxPdfView final : public PdfView {
                     scale_, std::max(1, area_->viewport()->height() - 24) /
                                 size.height());
         }
+
         layoutWidth_ = std::max(double(area_->viewport()->width()),
                                 maxPageWidth_ * scale_ + 24);
         const double height =
@@ -452,8 +508,10 @@ class LinuxPdfView final : public PdfView {
         area_->verticalScrollBar()->setSingleStep(40);
         area_->viewport()->update();
     }
+
     void moveTo(Anchor anchor) {
         if (pageSizes_.isEmpty()) return;
+
         anchor.page = std::clamp(anchor.page, 0, pageCount() - 1);
         const auto rect = pageRect(anchor.page);
         area_->horizontalScrollBar()->setValue(
@@ -462,14 +520,17 @@ class LinuxPdfView final : public PdfView {
         // must not move the viewport back into the preceding page.
         area_->verticalScrollBar()->setValue(qRound(std::max(
             rect.y() - 12, rect.y() + anchor.position.y() * rect.height())));
+
         area_->viewport()->update();
     }
+
     QRectF pageRect(int page) const {
         const auto size = pageSizes_[page] * scale_;
         return {(layoutWidth_ - size.width()) / 2,
                 12 + pageHeights_[page] * scale_ + 12 * page, size.width(),
                 size.height()};
     }
+
     int pageAtY(double y) const {
         // Ignore a subpixel sliver at the previous page's bottom. Gaps
         // belong to the next page, including when the last page fits exactly.
@@ -481,25 +542,30 @@ class LinuxPdfView final : public PdfView {
             else
                 last = middle;
         }
+
         return first;
     }
+
     void paint() {
         QPainter painter(area_->viewport());
         painter.fillRect(area_->viewport()->rect(),
                          palette().brush(QPalette::Dark));
         if (!pdf_) return;
+
         const QPointF offset(area_->horizontalScrollBar()->value(),
                              area_->verticalScrollBar()->value());
         const QRectF visible(offset, area_->viewport()->size());
         for (int i = pageAtY(visible.top()); i < pageCount(); ++i) {
             const auto page = pageRect(i);
             if (page.top() > visible.bottom()) break;
+
             const auto rect = page.translated(-offset);
             const double dpr = area_->devicePixelRatioF();
             QSize pixels = (rect.size() * dpr).toSize().expandedTo(QSize(1, 1));
             // Bound a single render at extreme zoom levels.
             if (pixels.width() > 4096 || pixels.height() > 4096)
                 pixels.scale(4096, 4096, Qt::KeepAspectRatio);
+
             auto *cached = images_.object(i);
             QImage image;
             const bool preview = resizeTimer_.isActive() || gestureZoom_;
@@ -512,6 +578,7 @@ class LinuxPdfView final : public PdfView {
             } else {
                 const auto rendered = pdf_->document.render(i, pixels);
                 if (rendered.isNull()) continue;
+
                 image = QImage(pixels, QImage::Format_RGB32);
                 image.fill(Qt::white);
                 {
@@ -524,6 +591,7 @@ class LinuxPdfView final : public PdfView {
                         i, new RenderedPage{image, pixels},
                         std::max(1, int(image.sizeInBytes() / 1024)));
             }
+
             painter.drawImage(rect, image);
             if (selection_ && selectionPage_ == i) {
                 painter.save();
@@ -539,6 +607,7 @@ class LinuxPdfView final : public PdfView {
             }
         }
     }
+
     QAbstractScrollArea *area_;
     PdfRevision revision_;
     std::unique_ptr<LoadedPdf> pdf_;
@@ -569,8 +638,10 @@ PdfRevision preparePdfDocument(const QString &path, RevisionId revision,
     auto snapshot = readFileSnapshot(path);
     error = snapshot.error;
     if (!error.isEmpty()) return {};
+
     return preparePdfDocumentBytes(std::move(snapshot.bytes), revision, error);
 }
+
 PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
                                     QString &error) {
     error.clear();
@@ -579,13 +650,16 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
         error = loadError(pdf);
         return {};
     }
+
     if (!pdf.document.pageCount()) {
         error = "This PDF contains no pages.";
         return {};
     }
+
     QVector<QString> labels;
     for (int i = 0; i < pdf.document.pageCount(); ++i)
         labels.append(pdf.document.pageLabel(i));
+
     QPdfBookmarkModel bookmarks;
     bookmarks.setDocument(&pdf.document);
     quint64 id = 0;
@@ -593,6 +667,7 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
                        int depth) -> QVector<OutlineNode> {
         QVector<OutlineNode> nodes;
         if (depth > 128) return nodes;
+
         for (int row = 0; row < bookmarks.rowCount(parent); ++row) {
             const auto index = bookmarks.index(row, 0, parent);
             auto data = [&](QPdfBookmarkModel::Role role) {
@@ -613,14 +688,18 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
                 if (zoom > 0)
                     destination->zoom = ZoomState{ZoomMode::Manual, zoom};
             }
+
             nodes.append({++id, data(QPdfBookmarkModel::Role::Title).toString(),
                           destination, self(self, index, depth + 1)});
         }
+
         return nodes;
     };
+
     return std::make_shared<const PdfDocument>(
         revision, std::move(bytes), std::move(labels), extract(extract, {}, 0));
 }
+
 std::unique_ptr<PdfView> createPdfView() {
     return std::make_unique<LinuxPdfView>();
 }

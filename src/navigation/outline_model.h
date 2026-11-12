@@ -26,6 +26,7 @@ class OutlineModel final : public QAbstractItemModel {
     PdfRevision revision_;
     QVector<Entry> entries_;
 };
+
 class OutlineFilter final : public QSortFilterProxyModel {
   public:
     explicit OutlineFilter(QObject *parent = nullptr);

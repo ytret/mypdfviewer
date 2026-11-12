@@ -18,21 +18,25 @@ struct Anchor {
     PageIndex page = 0;
     QPointF position;
 };
+
 enum class ZoomMode { FitWidth, FitPage, Manual };
 struct ZoomState {
     ZoomMode mode = ZoomMode::FitWidth;
     double factor = 1.0;
 };
+
 enum class AppearanceMode { FollowSystem, Normal, Inverted };
 struct ViewState {
     Anchor anchor;
     ZoomState zoom;
     AppearanceMode appearance = AppearanceMode::FollowSystem;
 };
+
 struct Destination {
     Anchor anchor;
     std::optional<ZoomState> zoom;
 };
+
 struct OutlineNode {
     quint64 id = 0; // Only valid within this revision.
     QString title;
@@ -57,8 +61,10 @@ class PdfDocument final {
         for (int i = 0; i < labels_.size(); ++i)
             labelPages_[labels_[i]].append(i);
     }
+
     std::optional<PageIndex> resolvePage(QString input, QString &error) const {
         error.clear();
+
         input = input.trimmed();
         if (!input.startsWith('#')) {
             auto found = labelPages_.constFind(input);
@@ -69,6 +75,7 @@ class PdfDocument final {
             }
         } else
             input.remove(0, 1);
+
         bool ok = false;
         int physical = input.toInt(&ok);
         if (ok && QRegularExpression("^[0-9]+$").match(input).hasMatch() &&
@@ -86,6 +93,7 @@ class PdfDocument final {
     QVector<QString> labels_;
     QVector<OutlineNode> outline_;
 };
+
 using PdfRevision = std::shared_ptr<const PdfDocument>;
 PdfRevision preparePdfDocument(const QString &path, RevisionId revision,
                                QString &error);

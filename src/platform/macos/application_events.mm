@@ -17,6 +17,7 @@ class MacApplicationEvents final : public ApplicationEvents {
         selector_ = @selector(applicationShouldHandleReopen:hasVisibleWindows:);
         Method method = class_getInstanceMethod(target_, selector_);
         original_ = method ? method_getImplementation(method) : nullptr;
+
         IMP original = original_;
         QPointer<QObject> guard(context);
         replacement_ = imp_implementationWithBlock(^BOOL(
@@ -30,6 +31,7 @@ class MacApplicationEvents final : public ApplicationEvents {
           if (!visible && guard) QTimer::singleShot(0, guard, reopen);
           return result;
         });
+
         class_replaceMethod(target_, selector_, replacement_, "B@:@B");
     }
     ~MacApplicationEvents() override {
@@ -37,6 +39,7 @@ class MacApplicationEvents final : public ApplicationEvents {
                             original_ ? original_
                                       : reinterpret_cast<IMP>(defaultReopen),
                             "B@:@B");
+
         imp_removeBlock(replacement_);
     }
 
@@ -51,16 +54,19 @@ class MacApplicationEvents final : public ApplicationEvents {
 
 void configureApplicationUi() {
     auto font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+
     // An explicit application font also replaces Qt's smaller per-class fonts
     // (notably 11-point tab/tool/status text). Points remain display
     // independent.
     font.setPointSizeF(NSFont.systemFontSize);
+
     QApplication::setFont(font);
 }
 
 void setNativeWindowMenu(QMenu *menu) {
     NSMenu *nativeMenu = menu ? menu->toNSMenu() : nil;
     const SEL minimizeAction = @selector(performMiniaturize:);
+
     if (nativeMenu && [nativeMenu indexOfItemWithTarget:nil
                                               andAction:minimizeAction] == -1) {
         // AppKit augments these standard items with the system tiling commands.
@@ -74,11 +80,13 @@ void setNativeWindowMenu(QMenu *menu) {
             [[NSMenuItem alloc] initWithTitle:@"Bring All to Front"
                                        action:@selector(arrangeInFront:)
                                 keyEquivalent:@""];
+
         [nativeMenu insertItem:minimize atIndex:0];
         [nativeMenu insertItem:zoom atIndex:1];
         [nativeMenu insertItem:front atIndex:2];
         [nativeMenu insertItem:NSMenuItem.separatorItem atIndex:3];
     }
+
     if (NSApp.windowsMenu != nativeMenu) NSApp.windowsMenu = nativeMenu;
 }
 

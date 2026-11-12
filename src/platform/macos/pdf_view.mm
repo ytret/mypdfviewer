@@ -65,6 +65,7 @@ NSRect pageRect(PDFView *view, PDFPage *page) {
     const NSRect rect =
         [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
                  fromPage:page];
+
     return [view.documentView convertRect:rect fromView:view];
 }
 
@@ -73,16 +74,20 @@ std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
     const bool flipped = view.documentView.isFlipped;
     NSUInteger lower = 0;
     NSUInteger upper = document.pageCount;
+
     while (lower < upper) {
         const auto middle = lower + (upper - lower) / 2;
         const NSRect rect = pageRect(view, [document pageAtIndex:middle]);
+
         if (NSIsEmptyRect(rect)) return std::nullopt;
         const bool before = flipped ? NSMaxY(rect) <= top : NSMinY(rect) >= top;
+
         if (before)
             lower = middle + 1;
         else
             upper = middle;
     }
+
     return lower;
 }
 
@@ -108,6 +113,7 @@ bool rasterOverBudget(double width, double height) {
 
 std::pair<size_t, size_t> pageBitmapSize(NSSize size, double &scale) {
     const double w = size.width, h = size.height;
+
     if (!std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0 ||
         !std::isfinite(scale) || scale <= 0)
         return {};
@@ -130,16 +136,20 @@ void paintPageBitmap(CGContextRef context, size_t width, size_t height,
 CGImageRef drawPageImage(NSSize size, double &scale, CGColorSpaceRef space,
                          void (^draw)(CGContextRef)) CF_RETURNS_RETAINED {
     const auto [width, height] = pageBitmapSize(size, scale);
+
     if (!width || !height) return nullptr;
     const bool fallback = !space;
+
     if (fallback) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = CGBitmapContextCreate(
         nullptr, width, height, 8, width * 4, space, pageBitmapFormat);
+
     if (fallback) CGColorSpaceRelease(space);
     if (!context) return nullptr;
     paintPageBitmap(context, width, height, scale, draw);
     CGImageRef pixels = CGBitmapContextCreateImage(context);
     CGContextRelease(context);
+
     return pixels;
 }
 
@@ -147,6 +157,7 @@ id drawScrollPageSurface(NSSize size, double &scale, NSColorSpace *space,
                          void (^draw)(CGContextRef)) {
     const auto [width, height] = pageBitmapSize(size, scale);
     NSData *profile = space.ICCProfileData;
+
     if (!width || !height || !profile) return nil;
     constexpr std::uint32_t bgra = 0x42475241;
     NSDictionary *properties = @{
@@ -159,20 +170,25 @@ id drawScrollPageSurface(NSSize size, double &scale, NSColorSpace *space,
     };
     IOSurfaceRef surface =
         IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+
     if (!surface) return nil;
     id retained = CFBridgingRelease(surface);
+
     if (IOSurfaceLock(surface, 0, nullptr) != kIOReturnSuccess) return nil;
     CGContextRef context = CGBitmapContextCreate(
         IOSurfaceGetBaseAddress(surface), width, height, 8,
         IOSurfaceGetBytesPerRow(surface), space.CGColorSpace, pageBitmapFormat);
+
     if (context) {
         paintPageBitmap(context, width, height, scale, draw);
         CGContextRelease(context);
     }
     const auto status = IOSurfaceUnlock(surface, 0, nullptr);
+
     if (!context || status != kIOReturnSuccess) return nil;
     IOSurfaceSetValue(surface, CFSTR("IOSurfaceColorSpace"),
                       (__bridge CFDataRef)profile);
+
     return retained;
 }
 
@@ -193,8 +209,10 @@ void invertBitmap(CGContextRef context) {
     const auto height = CGBitmapContextGetHeight(context);
     const auto stride =
         CGBitmapContextGetBytesPerRow(context) / sizeof(*pixels);
+
     for (size_t y = 0; y < height; ++y) {
         auto *row = pixels + y * stride;
+
         for (size_t x = 0; x < width; ++x)
             row[x] ^= 0x00ffffff;
     }
@@ -252,11 +270,14 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                                  inverted:(BOOL)inverted {
     if (!_document) _document = makeRasterDocument(_revision);
     PDFPage *page = [_document pageAtIndex:index];
+
     if (!page || !page.pageRef) return nil;
     NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
     int rotation = (page.rotation % 360 + 360) % 360;
+
     if (rotation % 90) return nil;
     NSSize size = bounds.size;
+
     if (rotation == 90 || rotation == 270) std::swap(size.width, size.height);
     double density = scale;
     auto draw = ^(CGContextRef context) {
@@ -265,12 +286,15 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                                       CGRectMake(0, 0, size.width, size.height),
                                       0, true));
       CGContextDrawPDFPage(context, page.pageRef);
+
       if (inverted) invertBitmap(context);
     };
     id pixels = drawScrollPageSurface(size, density, space, draw);
+
     if (!pixels)
         pixels = CFBridgingRelease(
             drawPageImage(size, density, space.CGColorSpace, draw));
+
     if (!pixels) return nil;
     NativePageImage *raster = [NativePageImage new];
     raster.pixels = pixels;
@@ -280,6 +304,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     raster.requestedScale = scale;
     raster.colorSpace = space;
     raster.inverted = inverted;
+
     return raster;
 }
 - (NativePageImage *)previewSliceAtIndex:(NSUInteger)index
@@ -289,11 +314,14 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                                 inverted:(BOOL)inverted {
     if (!_document) _document = makeRasterDocument(_revision);
     PDFPage *page = [_document pageAtIndex:index];
+
     if (!page || !page.pageRef) return nil;
     const NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
     const int rotation = (page.rotation % 360 + 360) % 360;
+
     if (rotation % 90) return nil;
     NSSize size = bounds.size;
+
     if (rotation == 90 || rotation == 270) std::swap(size.width, size.height);
     if (size.width <= 0 || size.height <= 0) return nil;
     const NSRect page_ = NSMakeRect(0, 0, size.width, size.height);
@@ -303,6 +331,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                                       covered.size.width * size.width,
                                       covered.size.height * size.height),
                            page_);
+
     if (NSWidth(slice) < 1 || NSHeight(slice) < 1) return nil;
     // Keep the whole visible patch at the requested density and give up page
     // area instead; shrinking the bitmap would blur exactly what the reader is
@@ -310,12 +339,14 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     for (int i = 0; i < 12; ++i) {
         const double px = std::ceil(NSWidth(slice) * scale);
         const double py = std::ceil(NSHeight(slice) * scale);
+
         if (!rasterOverBudget(px, py)) break;
         const double shrink =
             std::min({0.9, rasterMaxSide / px, rasterMaxSide / py,
                       std::sqrt((rasterMaxPixels - 16384) / (px * py))});
         slice = NSInsetRect(slice, NSWidth(slice) * (1 - shrink) / 2,
                             NSHeight(slice) * (1 - shrink) / 2);
+
         if (NSWidth(slice) < 8 || NSHeight(slice) < 8) return nil;
     }
     double density = scale;
@@ -332,13 +363,16 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
       CGContextClipToRect(context, CGRectMake(NSMinX(slice), sliceTop,
                                               NSWidth(slice), NSHeight(slice)));
       CGContextDrawPDFPage(context, page.pageRef);
+
       if (inverted) invertBitmap(context);
     };
     const NSSize sliceSize = NSMakeSize(NSWidth(slice), NSHeight(slice));
     id pixels = drawScrollPageSurface(sliceSize, density, space, draw);
+
     if (!pixels)
         pixels = CFBridgingRelease(
             drawPageImage(sliceSize, density, space.CGColorSpace, draw));
+
     if (!pixels) return nil;
     NativePageImage *raster = [NativePageImage new];
     raster.pixels = pixels;
@@ -350,6 +384,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     raster.requestedScale = scale;
     raster.colorSpace = space;
     raster.inverted = inverted;
+
     return raster;
 }
 
@@ -369,6 +404,7 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
     const double padY = std::max(
         0.0, (NSHeight(clip.bounds) - NSHeight(view.documentView.bounds)) *
                  factor / 2);
+
     for (NSUInteger i = 0; i < view.document.pageCount; ++i) {
         PDFPage *page = [view.document pageAtIndex:i];
         NSRect rect = pageRect(view, page);
@@ -382,6 +418,7 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
              static_cast<int>(page.rotation),
              view.window ? view.window.backingScaleFactor : 1});
     }
+
     return layouts;
 }
 
@@ -443,6 +480,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                                           ^{ [weakSelf purgeRasterCache]; });
         dispatch_resume(_memoryPressure);
     }
+
     return self;
 }
 - (BOOL)isFlipped {
@@ -472,13 +510,16 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 }
 - (void)setPageLayouts:(std::vector<preview::PageLayout>)pages {
     NSAssert(NSThread.isMainThread, @"Main thread required");
+
     if (_cancel) _cancel->store(true);
     ++_request;
     _signature = nil;
     _layouts = std::move(pages);
+
     for (CALayer *page in _pages.allValues)
         [page removeFromSuperlayer];
     [_pages removeAllObjects];
+
     for (NSNumber *index in _tiles.allKeys)
         [self dropTilesForPage:index];
     [_tiles removeAllObjects];
@@ -493,8 +534,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 }
 - (void)setHandoffFailed:(BOOL)failed {
     _failed = failed;
+
     for (CALayer *page in _pages.allValues) {
         page.sublayers = nil;
+
         if (failed && !page.contents) {
             CATextLayer *message = [CATextLayer layer];
             message.string = @"Page unavailable";
@@ -514,6 +557,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                             : CGImageGetBytesPerRow((CGImageRef)pixels) *
                                   CGImageGetHeight((CGImageRef)pixels);
     constexpr size_t budget = 128 * 1024 * 1024;
+
     while (_bytes + cost > budget && _lru.count) {
         NSString *oldest = _lru.firstObject;
         _bytes -= _costs[oldest].unsignedLongLongValue;
@@ -521,6 +565,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         [_costs removeObjectForKey:oldest];
         [_lru removeObjectAtIndex:0];
     }
+
     if (cost > budget) return;
     _cache[key] = raster;
     _costs[key] = @(cost);
@@ -529,10 +574,12 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 }
 - (NSMutableDictionary<NSString *, CALayer *> *)tilesForPage:(NSNumber *)index {
     NSMutableDictionary<NSString *, CALayer *> *tiles = _tiles[index];
+
     if (!tiles) {
         tiles = [NSMutableDictionary new];
         _tiles[index] = tiles;
     }
+
     return tiles;
 }
 - (void)dropTilesForPage:(NSNumber *)index {
@@ -552,6 +599,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         _layouts.begin(), _layouts.end(), [&](const preview::PageLayout &p) {
             return p.index == index.unsignedIntegerValue;
         });
+
     if (layout == _layouts.end()) return NO;
     const double backing = layout->backingScale;
     const CGRect pageRect = CGRectMake(
@@ -567,6 +615,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                          backing);
     layer.frame = CGRectMake(origin.x, origin.y, size.x, size.y);
     layer.contentsScale = backing;
+
     return YES;
 }
 - (void)installTile:(NativePageImage *)raster
@@ -574,6 +623,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
               index:(NSNumber *)index {
     if (!_pages[index]) return;
     CALayer *layer = [self tilesForPage:index][key];
+
     if (!layer) {
         layer = [CALayer layer];
         [self tilesForPage:index][key] = layer;
@@ -582,6 +632,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         layer.name = key;
         [self.layer addSublayer:layer];
     }
+
     if (![self placeTile:layer covered:raster.covered page:index]) return;
     installPreviewRaster(layer, raster);
 }
@@ -595,8 +646,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
            inverted:(BOOL)inverted {
     if (_tiles[index][key]) return;
     NativePageImage *cached = [_cache objectForKey:key];
+
     if (cached) {
         [self installTile:cached key:key index:index];
+
         return;
     }
     const auto generation = _generation;
@@ -611,9 +664,11 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                            normalizedRect:covered
                                colorSpace:space
                                  inverted:inverted];
+
           if (!raster) return;
           dispatch_async(dispatch_get_main_queue(), ^{
             PreviewHost *host = weakSelf;
+
             if (!host || host->_generation != generation ||
                 ![host->_tileWanted[index] containsObject:key])
                 return;
@@ -640,22 +695,27 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     const CGRect pageRect = CGRectMake(
         layout.crop.origin.x - offset.x, layout.crop.origin.y - offset.y,
         layout.crop.size.width, layout.crop.size.height);
+
     if (!rasterOverBudget(pageRect.size.width * layout.backingScale,
                           pageRect.size.height * layout.backingScale)) {
         [self dropTilesForPage:index];
+
         return;
     }
     const double backing = layout.backingScale;
     const double pageWidth = layout.crop.size.width * backing / scale;
     const double pageHeight = layout.crop.size.height * backing / scale;
+
     if (!(pageWidth > 0) || !(pageHeight > 0)) return;
     CGRect seen = CGRectIntersection(pageRect, viewport);
     // A sliver at a page break is not worth a full ring of tiles; the page
     // raster already covers it and the page fills the viewport after one more
     // scroll step.
     const double tileOnScreen = tilePixels / layout.backingScale;
+
     if (NSWidth(seen) < tileOnScreen || NSHeight(seen) < tileOnScreen) {
         [self dropTilesForPage:index];
+
         return;
     }
     // One tile of slack on the leading edge: the reader scrolls into sharp
@@ -682,6 +742,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     const int y0 = tileY(NSMinY(seen)), y1 = tileY(NSMaxY(seen) - 0.5);
     const double centreX = NSMidX(viewport), centreY = NSMidY(viewport);
     std::vector<std::pair<double, std::pair<int, int>>> order;
+
     for (int y = y0; y <= y1; ++y)
         for (int x = x0; x <= x1; ++x) {
             const double cx =
@@ -693,6 +754,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     std::sort(order.begin(), order.end());
     NSMutableSet<NSString *> *wanted = [NSMutableSet new];
     _tileWanted[index] = wanted;
+
     if (int(order.size()) > tileBudgetPerPage) order.resize(tileBudgetPerPage);
     for (const auto &[distance, at] : order) {
         const auto [x, y] = at;
@@ -704,6 +766,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                                        space.ICCProfileData, inverted, x, y];
         [wanted addObject:key];
         CALayer *existing = [self tilesForPage:index][key];
+
         if (existing) {
             [self placeTile:existing covered:covered page:index];
             continue;
@@ -715,6 +778,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                colorSpace:space
                  inverted:inverted];
     }
+
     for (NSString *key in [self tilesForPage:index].allKeys)
         if (![wanted containsObject:key]) {
             [[self tilesForPage:index][key] removeFromSuperlayer];
@@ -729,6 +793,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
           generation:(std::uint64_t)generation
          towardFirst:(BOOL)towardFirst {
     NSAssert(NSThread.isMainThread, @"Main thread required");
+
     if (!std::isfinite(scale) || scale <= 0 || !space) return;
     auto first =
         std::lower_bound(_layouts.begin(), _layouts.end(), offset.y,
@@ -736,6 +801,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                              return p.crop.origin.y + p.crop.size.height <= y;
                          });
     auto end = first;
+
     while (end != _layouts.end() &&
            end->crop.origin.y < offset.y + viewport.height)
         ++end;
@@ -752,10 +818,12 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+
     for (auto it = first; it != end; ++it) {
         NSNumber *index = @(it->index);
         [visible addObject:index];
         CALayer *page = _pages[index];
+
         if (!page) {
             page = [CALayer layer];
             _pages[index] = page;
@@ -781,11 +849,13 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                        colorSpace:space
                          inverted:inverted];
     }
+
     for (NSNumber *index in _pages.allKeys)
         if (![visible containsObject:index]) {
             [_pages[index] removeFromSuperlayer];
             [_pages removeObjectForKey:index];
         }
+
     for (NSNumber *index in _tiles.allKeys)
         if (![visible containsObject:index]) [self dropTilesForPage:index];
     // Visible pages first, followed by two neighbors in the travel direction.
@@ -793,6 +863,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         for (bool before : {bool(towardFirst), !bool(towardFirst)}) {
             auto available =
                 before ? first - _layouts.begin() : _layouts.end() - end;
+
             if (distance <= available) {
                 auto it = before ? first - distance : end + distance - 1;
                 [requests addObject:@(it->index)];
@@ -800,6 +871,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         }
     }
     NSMutableArray<NSNumber *> *missing = [NSMutableArray new];
+
     for (NSNumber *index in requests) {
         NSString *key =
             [NSString stringWithFormat:@"%@:%a:%@:%d", index, scale,
@@ -807,8 +879,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         keys[index] = key;
         NativePageImage *raster = [_cache objectForKey:key];
         CALayer *page = _pages[index];
+
         if (![page.name isEqual:key]) page.contents = nil;
         page.name = key;
+
         if (raster) installPreviewRaster(page, raster);
         if (!raster && !page.contents) [missing addObject:index];
     }
@@ -819,8 +893,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                                    space.ICCProfileData, inverted,
                                    (unsigned long long)generation];
     [self reportPagesReady];
+
     if ([_signature isEqual:signature]) return;
     _signature = signature;
+
     if (_cancel) _cancel->store(true);
     auto cancel = std::make_shared<std::atomic_bool>(false);
     _cancel = cancel;
@@ -837,16 +913,19 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                                          scale:scale
                                     colorSpace:space
                                       inverted:inverted];
+
               if (!raster && !cancel->load())
                   raster =
                       [source previewRasterAtIndex:index.unsignedIntegerValue
                                              scale:scale
                                         colorSpace:space
                                           inverted:inverted];
+
               if (cancel->load()) continue;
               if (!raster) {
                   dispatch_async(dispatch_get_main_queue(), ^{
                     PreviewHost *host = weakSelf;
+
                     if (host && !cancel->load() &&
                         host->_generation == generation &&
                         host->_request == request && host->_pages[index] &&
@@ -857,6 +936,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
               }
               dispatch_async(dispatch_get_main_queue(), ^{
                 PreviewHost *host = weakSelf;
+
                 if (!host || cancel->load() ||
                     host->_generation != generation ||
                     host->_request != request)
@@ -905,15 +985,18 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 }
 - (NSView *)hitTest:(NSPoint)point {
     NSView *hit = [super hitTest:point];
+
     if ([hit isKindOfClass:NSScroller.class] ||
         [hit isDescendantOf:self.verticalScroller] ||
         [hit isDescendantOf:self.horizontalScroller])
         return hit;
+
     return nil;
 }
 - (void)scrollWheel:(NSEvent *)event {
     if (event.momentumPhase != NSEventPhaseNone && self.suppressMomentum)
         return;
+
     if (self.acceptWheel && !self.acceptWheel()) return;
     if (event.momentumPhase == NSEventPhaseNone) self.suppressMomentum = NO;
     if (self.inputBegan) self.inputBegan();
@@ -932,6 +1015,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 namespace {
 QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     QStringList paths;
+
     if (!(sender.draggingSourceOperationMask & NSDragOperationCopy))
         return paths;
 
@@ -941,10 +1025,13 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
                       options:@{
                           NSPasteboardURLReadingFileURLsOnlyKey : @YES
                       }];
+
     for (NSURL *url in urls) {
         const auto path = QString::fromNSString(url.path);
+
         if (QFileInfo(path).isFile()) paths.append(path);
     }
+
     return paths;
 }
 } // namespace
@@ -972,8 +1059,10 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     const auto paths = droppedFilePaths(sender);
+
     if (!self.fileDrop || paths.isEmpty()) return NO;
     self.fileDrop(paths);
+
     return YES;
 }
 @end
@@ -1010,16 +1099,20 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (instancetype)initWithPDFView:(ReadOnlyPDFView *)view
                           state:(const ViewState &)state {
     NSClipView *clip = clipView(view);
+
     if (!view.document || !clip) return nil;
     NSRect viewport = [view convertRect:clip.bounds fromView:clip];
+
     if (viewport.size.width < 2 || viewport.size.height < 2 ||
         view.scaleFactor <= 0)
         return nil;
     PDFPage *page = [view.document pageAtIndex:state.anchor.page];
+
     if (!page) return nil;
     const NSRect pageFrame =
         [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
                  fromPage:page];
+
     if (NSIsEmptyRect(pageFrame)) return nil;
     if ((self = [super initWithFrame:view.frame])) {
         _pdf = view;
@@ -1036,10 +1129,13 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         _insets.bottom =
             view.bounds.size.height - viewport.size.height - _insets.top;
         _rasterScale = view.window.backingScaleFactor * _initialScale;
+
         if (_mode == ZoomMode::FitPage) {
             _fitPageSize = pageFrame.size;
+
             if (_fitPageSize.width <= 0 || _fitPageSize.height <= 0) return nil;
         }
+
         if (_mode != ZoomMode::Manual) {
             // Leave headroom for widening without rendering a full-screen
             // bitmap on the first drag event of a small window.
@@ -1054,6 +1150,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         self.layer.masksToBounds = YES;
         self.layer.backgroundColor = view.backgroundColor.CGColor;
     }
+
     return self;
 }
 // The native document frame still carries PDFKit's last synchronized scroll
@@ -1062,10 +1159,12 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 // are unaffected by scrolling.
 - (void)seekToAnchor:(const Anchor &)anchor {
     PDFPage *page = [_pdf.document pageAtIndex:anchor.page];
+
     if (!page) return;
     const NSRect pageFrame =
         [_pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
                  fromPage:page];
+
     if (NSIsEmptyRect(pageFrame)) return;
     const bool flipped = _pdf.isFlipped;
     const double direction = flipped ? 1.0 : -1.0;
@@ -1082,16 +1181,20 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (NSView *)hitTest:(NSPoint)point {
     (void)point;
+
     return nil;
 }
 - (CALayer *)layerForPage:(PDFPage *)page index:(NSUInteger)index {
     NSNumber *key = @(index);
     CALayer *layer = [_pages objectForKey:key];
+
     if (layer) return layer;
     NSSize size = [page boundsForBox:kPDFDisplayBoxCropBox].size;
+
     if (page.rotation % 180) std::swap(size.width, size.height);
     double scale = _rasterScale;
     CGImageRef image = drawPageImage(_pdf, page, size, scale);
+
     if (!image) return nil;
     layer = [CALayer layer];
     const auto width = CGImageGetWidth(image), height = CGImageGetHeight(image);
@@ -1100,6 +1203,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         CGRectMake(0, 1 - usedHeight, size.width * scale / width, usedHeight);
     layer.contents = CFBridgingRelease(image);
     [_pages setObject:layer forKey:key cost:width * height * 4];
+
     return layer;
 }
 - (void)resizeTo:(NSSize)size {
@@ -1113,6 +1217,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     const double height =
         std::max(1.0, size.height - _insets.top - _insets.bottom);
     double ratio = 1.0;
+
     if (_mode == ZoomMode::FitWidth) ratio = width / _viewport.size.width;
     if (_mode == ZoomMode::FitPage) {
         const auto margins = view.pageBreakMargins;
@@ -1131,6 +1236,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         std::clamp(_scrollTop * ratio, 0.0,
                    std::max(0.0, _document.size.height * ratio - height));
     double xOrigin = _insets.left + width / 2 - NSMidX(_viewport) * ratio;
+
     if (_mode == ZoomMode::Manual) {
         // At fixed zoom keep the left reading coordinate while there is room
         // to pan. Center the document once it fits in the viewport.
@@ -1177,16 +1283,19 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     const double direction = flipped ? 1.0 : -1.0;
     const double documentTop = flipped ? NSMinY(_document) : NSMaxY(_document);
     const double top = documentTop + direction * offset / ratio;
+
     if (_pageLookupTop != top) {
         const auto viewPoint = NSMakePoint(NSMidX(_viewport), top);
         const NSPoint point = [view.documentView convertPoint:viewPoint
                                                      fromView:view];
         const auto first = firstPageAtTop(view, point.y);
+
         if (first) {
             _firstPage = *first;
         } else {
             // PDFKit can still locate the page if some geometry is missing.
             PDFPage *page = [view pageForPoint:viewPoint nearest:YES];
+
             if (!page) return;
             _firstPage = [document indexForPage:page];
         }
@@ -1194,6 +1303,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     }
     NSMutableArray<CALayer *> *visible = [NSMutableArray new];
     const NSUInteger count = document.pageCount;
+
     for (NSUInteger i = _firstPage; i < count; ++i) {
         PDFPage *page = [document pageAtIndex:i];
         const NSRect rect =
@@ -1202,9 +1312,11 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         const double pageTop = flipped ? NSMinY(rect) : NSMaxY(rect);
         const double y = direction * (pageTop - documentTop) * ratio - offset;
         const double h = rect.size.height * ratio;
+
         if (y >= height) break;
         if (y + h <= 0) continue;
         CALayer *layer = [self layerForPage:page index:i];
+
         if (!layer) continue;
         const double x = xOrigin + NSMinX(rect) * ratio;
         layer.frame = CGRectMake(x, NSHeight(self.bounds) - _insets.top - y - h,
@@ -1241,6 +1353,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     const BOOL inverted = self.invertPageColors;
+
     if (inverted) {
         // Invert in PDFKit's native tile context, preserving antialiased glyph
         // coverage without filtering a flattened document surface. PDFKit may
@@ -1251,6 +1364,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         CGContextFillRect(context, CGContextGetClipBoundingBox(context));
     }
     [super drawPage:page toContext:context];
+
     if (inverted) {
         CGContextSetBlendMode(context, kCGBlendModeDifference);
         CGContextSetRGBFillColor(context, 1, 1, 1, 1);
@@ -1262,17 +1376,20 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context {
     [super drawPage:page toContext:context];
+
     if (self.invertPageColors) invertBitmap(context);
 }
 - (void)reportTileDraw:(PDFPage *)page {
     // PDFKit renders tiles on its own threads. The hook is nil unless a
     // readiness experiment attached one.
     auto report = self.pageTileDrawn;
+
     if (report) report(page);
 }
 - (id)accessibilityHitTest:(NSPoint)point {
     if (self.interactionReady && !self.interactionReady())
         return self.superview;
+
     return [super accessibilityHitTest:point];
 }
 - (NSArray *)accessibilityChildren {
@@ -1281,29 +1398,35 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     (void)event;
+
     return nil;
 }
 - (void)setNativeFrameSize:(NSSize)size {
     if (NSEqualSizes(size, self.frame.size)) return;
     if (self.geometryWillChange) self.geometryWillChange();
     [super setFrameSize:size];
+
     if (self.frameSizeChanged) self.frameSizeChanged();
 }
 - (void)setFrameSize:(NSSize)size {
     const bool resizing = _liveResize || _paneResize;
     std::optional<ViewState> state;
+
     if (resizing && !_resizePreview && self.resizePreviewState)
         state = self.resizePreviewState();
     // AppKit's autoresizing mask adds each host-size delta to our frame.
     // During the drag that frame is frozen, so use the actual host bounds.
     if (resizing && (_resizePreview || state))
         size = self.superview.bounds.size;
+
     if (!_resizePreview && NSEqualSizes(size, self.frame.size)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+
     if (state) {
         _resizePreview = [[ResizePreview alloc] initWithPDFView:self
                                                           state:*state];
+
         if (_resizePreview) {
             _resizePreview.anchorSource = self.currentAnchor;
             [self completeResizeHandoff];
@@ -1312,6 +1435,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
                             relativeTo:nil];
         }
     }
+
     if (resizing && _resizePreview) {
         [_resizePreview resizeTo:size];
     } else
@@ -1327,11 +1451,13 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [super viewDidEndLiveResize];
+
     if (!_paneResize) [self finishResizePreview];
     [CATransaction commit];
 }
 - (void)setPaneResizeActive:(BOOL)active {
     _paneResize = active;
+
     if (!active && !_liveResize) [self finishResizePreview];
 }
 - (void)finishResizePreview {
@@ -1363,6 +1489,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
+
     if (self.geometryChanged) self.geometryChanged();
 }
 - (BOOL)usesBrowseTool {
@@ -1381,6 +1508,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     NSClipView *clip = clipView(self);
     NSWindow *window = self.window;
     const NSPoint mouse = window.mouseLocationOutsideOfEventStream;
+
     if (window.isKeyWindow && clip &&
         NSPointInRect([clip convertPoint:mouse fromView:nil],
                       clip.visibleRect)) {
@@ -1407,6 +1535,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     // Deferred viewport updates can arrive after the pointer left this pane.
     // Never overwrite the cursor belonging to another view or window.
     NSWindow *window = self.window;
+
     if (!window.isKeyWindow ||
         !NSPointInRect([self
                            convertPoint:window.mouseLocationOutsideOfEventStream
@@ -1417,6 +1546,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (void)resetCursorRects {
     [super resetCursorRects];
+
     if (_pointerTool == PointerTool::Browse)
         [self addCursorRect:self.visibleRect cursor:self.browseCursor];
 }
@@ -1436,6 +1566,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 // record of the pointer and re-tests whenever the viewport changes.
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
+
     if (_hoverTracking) [self removeTrackingArea:_hoverTracking];
     _hoverTracking = [[NSTrackingArea alloc]
         initWithRect:NSZeroRect
@@ -1449,6 +1580,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (void)cursorUpdate:(NSEvent *)event {
     if (_pointerTool != PointerTool::Browse) {
         [super cursorUpdate:event];
+
         return;
     }
     // Cursor updates can run inside AppKit's structural update cycle. Set the
@@ -1456,6 +1588,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     NSPoint point =
         [self convertPoint:self.window.mouseLocationOutsideOfEventStream
                   fromView:nil];
+
     if (!self.window.isKeyWindow || !NSPointInRect(point, self.visibleRect))
         return;
     _hoverArea = [self displayedAreaOfInterestAtPoint:point];
@@ -1479,6 +1612,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (void)mouseMoved:(NSEvent *)event {
     [self rememberHoverPoint:event];
     [super mouseMoved:event];
+
     if (_pointerTool == PointerTool::Browse) [self refreshHoverArea];
 }
 // PDFKit hit-tests the frozen viewport, which may be showing a different part
@@ -1487,6 +1621,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (PDFAreaOfInterest)displayedAreaOfInterestAtPoint:(NSPoint)point {
     NSPoint query = point;
     auto provider = self.nativeOffsetProvider;
+
     if (_havePreviewOffset && provider) {
         const preview::Point native = provider();
         query.x += _previewOffset.x - native.x;
@@ -1494,6 +1629,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         // Applying the same sign would move the hit region against the page.
         query.y += (self.isFlipped ? 1 : -1) * (_previewOffset.y - native.y);
     }
+
     return [self areaOfInterestForPoint:query];
 }
 // Preview handoffs move the page under a stationary pointer, and PDFKit only
@@ -1502,12 +1638,15 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (void)refreshHoverArea {
     if (_pointerTool != PointerTool::Browse) return;
     NSPoint point = _hoverPoint;
+
     if (!_haveHoverPoint) {
         NSWindow *window = self.window;
+
         if (!window.isKeyWindow) return;
         point = [self convertPoint:window.mouseLocationOutsideOfEventStream
                           fromView:nil];
     }
+
     if (!NSPointInRect(point, self.visibleRect)) return;
     _hoverArea = [self displayedAreaOfInterestAtPoint:point];
     [self updateBrowseCursor];
@@ -1515,45 +1654,57 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (BOOL)followLink:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     PDFPage *page = [self pageForPoint:point nearest:NO];
+
     if (!page) return NO;
     PDFAnnotation *annotation =
         [page annotationAtPoint:[self convertPoint:point toPage:page]];
+
     if ([annotation.type isEqualToString:@"Link"]) {
         PDFDestination *destination = annotation.destination;
+
         if ([annotation.action isKindOfClass:[PDFActionGoTo class]])
             destination = ((PDFActionGoTo *)annotation.action).destination;
+
         if (destination && self.linkIntent)
             self.linkIntent(destination, event.modifierFlags);
         else if ([annotation.action isKindOfClass:[PDFActionURL class]])
             [self performAction:annotation.action];
+
         return YES;
     }
+
     return NO;
 }
 - (void)mouseDown:(NSEvent *)event {
     if (self.focusIntent) self.focusIntent();
     self.consumedLink = NO;
+
     if (_pointerTool == PointerTool::Browse) {
         _panPress = event;
         _panOrigin = self.scrollSurface.contentView.bounds.origin;
         _panned = NO;
         [self clearSelection];
         [self updateBrowseCursor];
+
         return;
     }
     // Consume links before PDFKit can navigate the source view on Cmd-click.
     self.consumedLink = [self followLink:event];
+
     if (!self.consumedLink) [super mouseDown:event];
 }
 - (void)panToEvent:(NSEvent *)event {
     NSClipView *clip = self.scrollSurface.contentView;
+
     if (!_panPress || !clip) return;
     const NSPoint start = _panPress.locationInWindow;
     const NSPoint end = event.locationInWindow;
+
     if (!_panned && std::abs(end.x - start.x) + std::abs(end.y - start.y) <
                         QApplication::startDragDistance())
         return;
     _panned = YES;
+
     if (self.scrollIntent) self.scrollIntent();
     const NSPoint clipStart = [clip convertPoint:start fromView:nil];
     const NSPoint clipEnd = [clip convertPoint:end fromView:nil];
@@ -1576,6 +1727,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         [self panToEvent:event];
         NSEvent *press = _panPress;
         [self cancelPan];
+
         if (press && !_panned) {
             // While previews cover a frozen PDFView, a plain click is replayed
             // after a demand sync so links still resolve at the visible offset.
@@ -1585,10 +1737,13 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
             else
                 [self followLink:press];
         }
+
         return;
     }
+
     if (self.consumedLink) {
         self.consumedLink = NO;
+
         return;
     }
     [super mouseUp:event];
@@ -1600,6 +1755,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     else if ([action isKindOfClass:[PDFActionURL class]]) {
         NSURL *url = ((PDFActionURL *)action).URL;
         NSString *scheme = url.scheme.lowercaseString;
+
         if ([scheme isEqualToString:@"https"] ||
             [scheme isEqualToString:@"http"])
             [[NSWorkspace sharedWorkspace] openURL:url];
@@ -1630,16 +1786,19 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 @implementation ReadOnlyPDFPage
 - (NSImage *)thumbnailOfSize:(NSSize)size forBox:(PDFDisplayBox)box {
     NSImage *image = [super thumbnailOfSize:size forBox:box];
+
     if (!((ReadOnlyPDFDocument *)self.document).inverted) return image;
     CGImageRef original = [image CGImageForProposedRect:nullptr
                                                 context:nil
                                                   hints:nil];
+
     if (!original) return image;
     const size_t width = CGImageGetWidth(original),
                  height = CGImageGetHeight(original);
     CGContextRef context =
         CGBitmapContextCreate(nullptr, width, height, 8, 0,
                               CGImageGetColorSpace(original), pageBitmapFormat);
+
     if (!context) return image;
     CGContextSetRGBFillColor(context, 1, 1, 1, 1);
     CGContextFillRect(context, CGRectMake(0, 0, width, height));
@@ -1650,13 +1809,16 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
                                                   size:image.size];
     CGImageRelease(inverted);
     CGContextRelease(context);
+
     return result;
 }
 - (NSArray<PDFAnnotation *> *)annotations {
     NSArray<PDFAnnotation *> *annotations = [super annotations];
+
     for (PDFAnnotation *annotation in annotations)
         if ([annotation.type isEqualToString:@"Widget"])
             annotation.readOnly = YES;
+
     return annotations;
 }
 @end
@@ -1675,6 +1837,7 @@ QPointF normalizedPoint(PDFPage *page, NSPoint point) {
     NSRect box = [page boundsForBox:kPDFDisplayBoxCropBox];
     double x = (point.x - NSMinX(box)) / box.size.width;
     double y = (point.y - NSMinY(box)) / box.size.height;
+
     switch ((page.rotation % 360 + 360) % 360) {
     case 90:
         return {y, x};
@@ -1690,24 +1853,29 @@ std::optional<Destination> convertDestination(PDFDocument *document,
                                               PDFDestination *native) {
     if (!native || !native.page) return std::nullopt;
     NSUInteger index = [document indexForPage:native.page];
+
     if (index == NSNotFound || index >= document.pageCount) return std::nullopt;
     NSPoint point = native.point;
     NSRect box = [native.page boundsForBox:kPDFDisplayBoxCropBox];
     // PDFKit uses kPDFDestinationUnspecifiedValue for omitted coordinates.
     if (!std::isfinite(point.x) || point.x == kPDFDestinationUnspecifiedValue)
         point.x = NSMinX(box);
+
     if (!std::isfinite(point.y) || point.y == kPDFDestinationUnspecifiedValue)
         point.y = NSMaxY(box);
     Destination result{
         {static_cast<int>(index), normalizedPoint(native.page, point)},
         std::nullopt};
+
     if (std::isfinite(native.zoom) && native.zoom > 0 &&
         native.zoom != kPDFDestinationUnspecifiedValue)
         result.zoom = ZoomState{ZoomMode::Manual, native.zoom};
+
     return result;
 }
 ReadOnlyPDFDocument *makeDocument(const QByteArray &bytes) {
     NSData *data = [NSData dataWithBytes:bytes.constData() length:bytes.size()];
+
     return [[ReadOnlyPDFDocument alloc] initWithData:data];
 }
 
@@ -1718,6 +1886,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision) {
         initWithBytesNoCopy:const_cast<char *>(bytes.constData())
                      length:bytes.size()
                 deallocator:^(void *, NSUInteger) { (void)revision; }];
+
     return [[ReadOnlyPDFDocument alloc] initWithData:data];
 }
 
@@ -1772,15 +1941,19 @@ class MacPdfView final : public PdfView {
         scrollIdle_.setTimerType(Qt::PreciseTimer);
         connect(&scrollIdle_, &QTimer::timeout, this, [this] {
             session_.tick(now());
+
             if (session_.state() == preview::State::PreviewIdle) {
                 [view_ refreshHoverArea];
                 emit stateChanged();
+
                 if (rasterFailure_) {
                     rasterFailure_ = false;
                     demandSync();
                 }
+
                 return;
             }
+
             if (session_.state() == preview::State::Scrolling ||
                 session_.state() == preview::State::Settling)
                 scrollIdle_.start(settleRetryDelay);
@@ -1801,6 +1974,7 @@ class MacPdfView final : public PdfView {
         syncTimer_.setInterval(8);
         connect(&syncTimer_, &QTimer::timeout, this, [this] {
             sync_->poll(now());
+
             if (session_.state() != preview::State::Syncing) syncTimer_.stop();
         });
         installNativeView();
@@ -1874,6 +2048,7 @@ class MacPdfView final : public PdfView {
               const auto state = *resizeState_;
               resizeState_.reset();
               NSClipView *clip = clipView(view_);
+
               if (clip.bounds.size.width >= 2 && clip.bounds.size.height >= 2) {
                   // Fit and restore the anchor before AppKit presents the
                   // resized window, including during its mouse tracking loop.
@@ -1881,6 +2056,7 @@ class MacPdfView final : public PdfView {
                   viewportSize_ = clip.bounds.size;
                   geometryDirty_ = false;
                   scheduleUpdate(false);
+
                   return;
               }
               pending_ = state;
@@ -1890,11 +2066,13 @@ class MacPdfView final : public PdfView {
         view_.resizePreviewState = ^std::optional<ViewState> {
             if (!ready_ || applying_ || pending_ || !isVisible())
                 return std::nullopt;
+
             return captureState();
         };
         view_.currentAnchor = ^std::optional<Anchor> {
             if (!geometry_ || !ready_ || applying_ || pending_)
                 return std::nullopt;
+
             return captureState().anchor;
         };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
@@ -1920,6 +2098,7 @@ class MacPdfView final : public PdfView {
           if (middleDragY_ ||
               (gestureZoom_ && gestureZoom_->input == ZoomInput::Wheel))
               return NO;
+
           if (gestureZoom_) finishGestureZoom();
           return YES;
         };
@@ -1928,6 +2107,7 @@ class MacPdfView final : public PdfView {
         view_.interactionReady = ^BOOL {
           if (session_.state() == preview::State::Settled) return YES;
           demandSync();
+
           return NO;
         };
         view_.interactionSettled =
@@ -1937,6 +2117,7 @@ class MacPdfView final : public PdfView {
         view_.nativeOffsetProvider = ^preview::Point {
             if (!geometry_) return preview::Point{0, 0};
             NSClipView *clip = clipView(view_);
+
             if (!clip) return preview::Point{0, 0};
             // fromNative is its own inverse, so it also maps a native scroll
             // origin back into document coordinates.
@@ -1944,6 +2125,7 @@ class MacPdfView final : public PdfView {
                 {clip.bounds.origin.x, clip.bounds.origin.y},
                 NSHeight(view_.documentView.bounds), NSHeight(clip.bounds),
                 view_.documentView.isFlipped);
+
             return preview::Point{documentPadding().x + p.x * nativeFactor(),
                                   documentPadding().y + p.y * nativeFactor()};
         };
@@ -2004,6 +2186,7 @@ class MacPdfView final : public PdfView {
         view_.resizePreviewState = nil;
         view_.currentAnchor = nil;
         view_.focusIntent = nil;
+
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
         demandSync();
@@ -2017,17 +2200,21 @@ class MacPdfView final : public PdfView {
   public:
     bool attachRevision(PdfRevision revision, QString &error) override {
         assertGuiThread();
+
         if (!revision || revision->pageCount() <= 0) {
             error = "No valid document revision supplied.";
+
             return false;
         }
         // Independent PDFKit objects avoid selection/form/cache interaction
         // between views. Immutable backing bytes and metadata remain shared.
         ReadOnlyPDFDocument *candidate = makeDocument(revision->bytes());
+
         if (!candidate || candidate.isLocked ||
             candidate.pageCount !=
                 static_cast<NSUInteger>(revision->pageCount())) {
             error = "PDFKit could not attach this revision.";
+
             return false;
         }
         clearGestureZoom();
@@ -2049,6 +2236,7 @@ class MacPdfView final : public PdfView {
         preview_.rasterFailed = ^(std::uint64_t generation) {
           if (generation != session_.generation()) return;
           rasterFailure_ = true;
+
           if (session_.state() == preview::State::PreviewIdle) {
               rasterFailure_ = false;
               demandSync();
@@ -2066,6 +2254,7 @@ class MacPdfView final : public PdfView {
         [view_ cancelPan];
         observeClip();
         scheduleUpdate(true);
+
         return true;
     }
     PdfRevision revision() const override { return revision_; }
@@ -2079,22 +2268,26 @@ class MacPdfView final : public PdfView {
         result.zoom.factor = view_.scaleFactor;
         result.appearance = appearance_;
         NSClipView *clip = clipView(view_);
+
         if (!revision_ || !clip) return result;
         if (geometry_) {
             const auto offset = session_.offset();
             // Ignore the small page-break gutter when identifying the top page.
             const double inset = std::min(16.0, viewport().height / 4);
             auto anchor = geometry_->anchor({offset.x, offset.y + inset});
+
             if (anchor) {
                 const auto &crop = geometry_->pages()[anchor->page].crop;
                 anchor->normalized.y =
                     (offset.y - crop.origin.y) / crop.size.height;
                 anchor->normalized.x = std::max(0.0, anchor->normalized.x);
             }
+
             if (anchor)
                 result.anchor = {static_cast<int>(anchor->page),
                                  {anchor->normalized.x, anchor->normalized.y}};
         }
+
         return result;
     }
     void restoreState(const ViewState &state) override {
@@ -2112,8 +2305,10 @@ class MacPdfView final : public PdfView {
             return false;
         ViewState state = pending_.value_or(captureState());
         state.anchor = destination.anchor;
+
         if (destination.zoom) state.zoom = *destination.zoom;
         restoreState(state);
+
         return true;
     }
     void setZoom(ZoomState zoom) override {
@@ -2124,6 +2319,7 @@ class MacPdfView final : public PdfView {
     }
     void setAppearanceMode(AppearanceMode mode) override {
         appearance_ = mode;
+
         if (pending_) pending_->appearance = mode;
     }
     void setInverted(bool inverted) override {
@@ -2188,13 +2384,16 @@ class MacPdfView final : public PdfView {
             gestureZoom_ ? gestureZoom_->target : view_.scaleFactor;
         const double target = std::clamp(
             current * multiplier, view_.minScaleFactor, view_.maxScaleFactor);
+
         if (target == current && !gestureZoom_ && input != ZoomInput::Pinch)
             return;
+
         if (!gestureZoom_) {
             [view_ finishResizePreview];
             demandSync();
             const auto point = [view_ convertPoint:windowPoint fromView:nil];
             PDFPage *page = [view_ pageForPoint:point nearest:YES];
+
             if (!page) return;
             gestureZoom_ =
                 GestureZoom{page,        [view_ convertPoint:point toPage:page],
@@ -2202,6 +2401,7 @@ class MacPdfView final : public PdfView {
                             current,     input};
         }
         gestureZoom_->target = target;
+
         if (input == ZoomInput::Wheel) zoomIdle_.start();
         if (target != gestureZoom_->displayed && !zoomFrame_.isActive())
             zoomFrame_.start();
@@ -2213,11 +2413,13 @@ class MacPdfView final : public PdfView {
         const double next = zoom.input == ZoomInput::Wheel
                                 ? easeWheelZoom(zoom.displayed, zoom.target)
                                 : zoom.target;
+
         if (next == zoom.target) zoomFrame_.stop();
         if (next == zoom.displayed) return;
         zoom.displayed = next;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+
         if (!zoomPreview_) {
             // Anchor the interactive preview at the reading position; PDFKit's
             // clip may still be catching up with the pending demand sync.
@@ -2225,6 +2427,7 @@ class MacPdfView final : public PdfView {
             state.zoom.mode = ZoomMode::Manual;
             zoomPreview_ = [[ResizePreview alloc] initWithPDFView:view_
                                                             state:state];
+
             if (zoomPreview_)
                 [host_ addSubview:zoomPreview_
                        positioned:NSWindowAbove
@@ -2248,9 +2451,11 @@ class MacPdfView final : public PdfView {
     void finishGestureZoom() {
         if (!gestureZoom_) return;
         const auto zoom = *gestureZoom_;
+
         if (zoom.target == view_.scaleFactor) {
             clearGestureZoom();
             scheduleUpdate(false);
+
             return;
         }
         // PDFKit lays out and redraws once. Resolve the same PDF coordinate
@@ -2302,6 +2507,7 @@ class MacPdfView final : public PdfView {
 
     bool cursorOverPdf(NSPoint point) const {
         NSClipView *clip = clipView(view_);
+
         return clip && !clip.isHiddenOrHasHiddenAncestor &&
                NSPointInRect([clip convertPoint:point fromView:nil],
                              clip.visibleRect);
@@ -2312,22 +2518,27 @@ class MacPdfView final : public PdfView {
         const auto point = event.locationInWindow;
         const bool active =
             gestureZoom_ && gestureZoom_->input == ZoomInput::Pinch;
+
         if (!active && (middleDragY_ || !cursorOverPdf(point))) return false;
         if (phase == NSEventPhaseCancelled) {
             if (active) {
                 clearGestureZoom();
                 scheduleUpdate(false);
             }
+
             return true;
         }
+
         if (phase == NSEventPhaseBegan && active) finishGestureZoom();
         if (phase == NSEventPhaseEnded && !active) return false;
 
         queueGestureZoom(1 + event.magnification, point, ZoomInput::Pinch);
+
         if (phase == NSEventPhaseEnded)
             finishGestureZoom();
         else if (phase == NSEventPhaseNone && gestureZoom_)
             zoomIdle_.start();
+
         return true;
     }
 
@@ -2338,20 +2549,25 @@ class MacPdfView final : public PdfView {
 
         if (event.type == NSEventTypeMagnify) return handlePinch(event);
         const bool wheel = event.type == NSEventTypeScrollWheel;
+
         if (!wheel && event.buttonNumber != 2) return false;
 
         const NSPoint point = event.locationInWindow;
+
         if (event.type == NSEventTypeOtherMouseUp) {
             if (!std::exchange(middleDragY_, std::nullopt)) return false;
             finishGestureZoom();
+
             return true;
         }
+
         if (event.type == NSEventTypeOtherMouseDragged) {
             if (!middleDragY_) return false;
             const double steps = (point.y - *middleDragY_) / zoomPixelsPerStep;
             middleDragY_ = point.y;
             queueGestureZoom(std::pow(1.2, steps), middleDragStart_,
                              ZoomInput::Drag);
+
             return true;
         }
 
@@ -2362,6 +2578,7 @@ class MacPdfView final : public PdfView {
                     event.hasPreciseScrollingDeltas
                         ? event.scrollingDeltaY / zoomPixelsPerStep
                         : event.deltaY;
+
                 if (!middleDragY_) {
                     // A wheel packet can contain accelerated line/pixel
                     // deltas. Keep a packet within 6%, with finer changes
@@ -2377,8 +2594,10 @@ class MacPdfView final : public PdfView {
             [overlay_ stopMomentum];
             session_.stop();
             scrollIdle_.start();
+
             if (view_.focusIntent) view_.focusIntent();
         }
+
         return true;
     }
 
@@ -2386,6 +2605,7 @@ class MacPdfView final : public PdfView {
         // Native chrome follows the UI, independently of the PDF override.
         const bool dark =
             qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+
         if (chromeDocument_ == view_.documentView && chromeDark_ == dark)
             return;
         chromeDocument_ = view_.documentView;
@@ -2424,6 +2644,7 @@ class MacPdfView final : public PdfView {
                           state.zoom = zoom_;
                           pending_ = state;
                           scheduleUpdate(true);
+
                           return;
                       }
                       scheduleUpdate(geometry);
@@ -2433,6 +2654,7 @@ class MacPdfView final : public PdfView {
     double now() const { return clock_.elapsed(); }
     preview::Size viewport() const {
         const auto size = overlay_.contentView.bounds.size;
+
         return {size.width, size.height};
     }
     double nativeFactor() const {
@@ -2442,6 +2664,7 @@ class MacPdfView final : public PdfView {
     }
     preview::Point documentPadding() const {
         const auto v = viewport();
+
         return {std::max(0.0, (v.width - NSWidth(view_.documentView.bounds) *
                                              nativeFactor()) /
                                   2),
@@ -2451,6 +2674,7 @@ class MacPdfView final : public PdfView {
     }
     NSSize contentSize() const {
         const auto v = viewport();
+
         return NSMakeSize(
             std::max(v.width,
                      NSWidth(view_.documentView.bounds) * nativeFactor()),
@@ -2463,6 +2687,7 @@ class MacPdfView final : public PdfView {
             {clip.bounds.origin.x, clip.bounds.origin.y},
             NSHeight(view_.documentView.bounds), NSHeight(clip.bounds),
             view_.documentView.isFlipped);
+
         return {p.x * nativeFactor() + documentPadding().x,
                 p.y * nativeFactor() + documentPadding().y};
     }
@@ -2512,6 +2737,7 @@ class MacPdfView final : public PdfView {
             // AppKit can finish an animated wheel step after zoom takes over.
             // Keep both the clip and the zoom anchor at the takeover position.
             setLogicalOffset(session_.offset());
+
             return;
         }
         auto origin = overlay_.contentView.bounds.origin;
@@ -2598,11 +2824,13 @@ class MacPdfView final : public PdfView {
     }
     void completeSync(bool ok) {
         syncTimer_.stop();
+
         if (!ok) {
             [preview_ setHandoffFailed:YES];
             queuedClick_ = queuedRelease_ = nil;
             qWarning(
                 "PDFKit could not draw the requested viewport after retry");
+
             return;
         }
         [CATransaction begin];
@@ -2616,6 +2844,7 @@ class MacPdfView final : public PdfView {
         [CATransaction commit];
         NSEvent *click = queuedClick_, *release = queuedRelease_;
         queuedClick_ = queuedRelease_ = nil;
+
         if (click && NSEqualPoints(queuedPointer_, NSEvent.mouseLocation)) {
             replayingClick_ = true;
             // PDFKit may track selection inside mouseDown. Queue an already
@@ -2631,33 +2860,41 @@ class MacPdfView final : public PdfView {
         if (!geometry_ || !revision_ || !view_ || !sync_) return;
         [overlay_ stopMomentum];
         scrollIdle_.stop();
+
         if (session_.state() == preview::State::Settled) return;
         [preview_ setHandoffFailed:NO];
         refreshPreview();
+
         if (sync_->demand(now())) syncTimer_.start();
     }
     bool routeInput(NSEvent *event) {
         const bool mouseDown = event.type == NSEventTypeLeftMouseDown ||
                                event.type == NSEventTypeRightMouseDown ||
                                event.type == NSEventTypeOtherMouseDown;
+
         if (mouseDown && isVisible() && event.window == view_.window) {
             const auto point = [host_ convertPoint:event.locationInWindow
                                           fromView:nil];
+
             if (NSPointInRect(point, host_.bounds)) {
                 // Foreign native views bypass Qt's popup mouse handling.
                 // Consume the outside press just as a Qt widget would.
                 if (auto *popup = QApplication::activePopupWidget()) {
                     popup->close();
+
                     return true;
                 }
             }
         }
+
         if (replayingClick_ || !ready_ || !geometry_ || !isVisible() ||
             event.window != view_.window)
             return false;
         const auto type = event.type;
+
         if (type == NSEventTypeKeyDown) {
             NSResponder *responder = view_.window.firstResponder;
+
             if (![responder isKindOfClass:NSView.class] ||
                 ![(NSView *)responder isDescendantOf:host_] ||
                 (event.modifierFlags &
@@ -2665,6 +2902,7 @@ class MacPdfView final : public PdfView {
                 return false;
             auto p = session_.offset();
             const double page = viewport().height * .9;
+
             switch (event.keyCode) {
             case 126:
                 p.y -= 40;
@@ -2700,18 +2938,22 @@ class MacPdfView final : public PdfView {
             beginInput();
             setLogicalOffset(geometry_->clamp(p, viewport()));
             overlayMoved();
+
             return true;
         }
         NSPoint at = [overlay_ convertPoint:event.locationInWindow
                                    fromView:nil];
+
         if (!NSPointInRect(at, overlay_.bounds)) return false;
         if (type == NSEventTypeScrollWheel &&
             !(event.modifierFlags & NSEventModifierFlagCommand)) {
             [overlay_ scrollWheel:event];
+
             return true;
         }
         const bool browseButton =
             type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp;
+
         if (browseButton && [view_ usesBrowseTool]) {
             // Browse drags operate on the overlay directly, so they must reach
             // PDFView even while previews cover it. Consuming the press for a
@@ -2722,47 +2964,61 @@ class MacPdfView final : public PdfView {
                 if (type == NSEventTypeLeftMouseUp) queuedRelease_ = event;
                 return true;
             }
+
             if (type == NSEventTypeLeftMouseDown) [overlay_ stopMomentum];
             return false;
         }
+
         if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp) {
             if (queuedClick_) {
                 queuedRelease_ = event;
+
                 return true;
             }
+
             if (session_.previewsVisible()) {
                 [view_ cancelPan];
+
                 return true;
             }
+
             return false;
         }
+
         if (type != NSEventTypeLeftMouseDown &&
             type != NSEventTypeRightMouseDown)
             return false;
         NSView *hit = [overlay_ hitTest:at];
+
         if (hit) {
             beginInput();
+
             return false;
         }
+
         if (session_.state() == preview::State::Settled) return false;
         if (session_.state() == preview::State::Syncing) return true;
         [overlay_ stopMomentum];
+
         if (session_.state() == preview::State::Scrolling ||
             session_.state() == preview::State::Settling) {
             session_.stop();
             session_.tick(now() + preview::ScrollSession::settleDelay);
             scrollIdle_.stop();
             emit stateChanged();
+
             return true;
         }
         queuedPointer_ = NSEvent.mouseLocation;
         queuedClick_ = event;
         queuedRelease_ = nil;
         demandSync();
+
         return true;
     }
     void updateNativeAppearance() {
         view_.invertPageColors = inverted_;
+
         if (nativeInverted_ != inverted_ && geometry_ && revision_) {
             if (session_.state() == preview::State::Settled) {
                 session_.invalidate(revision_->revision(), layoutGeneration_,
@@ -2778,14 +3034,18 @@ class MacPdfView final : public PdfView {
         // A scale gesture can resize the clip before PDFKit announces its new
         // scale. Let that layout settle before applying the saved zoom intent.
         NSClipView *clip = clipView(view_);
+
         if (clip && !sameViewport(clip.bounds.size, viewportSize_))
             geometry = true;
+
         if (geometry) demandSync();
         geometryDirty_ |= geometry;
+
         if (scheduled_) return;
         scheduled_ = true;
         QTimer::singleShot(0, this, [this] {
             scheduled_ = false;
+
             if (!revision_ || gestureZoom_) return;
             observeClip();
             // Scrolling must not reset the native appearance.
@@ -2793,6 +3053,7 @@ class MacPdfView final : public PdfView {
                 updateChrome();
             }
             NSClipView *clip = clipView(view_);
+
             if (!isVisible() || !view_.window || !clip ||
                 clip.bounds.size.width < 2 || clip.bounds.size.height < 2)
                 return;
@@ -2805,6 +3066,7 @@ class MacPdfView final : public PdfView {
             viewportSize_ = viewport;
             const bool geometry =
                 std::exchange(geometryDirty_, false) || viewportChanged;
+
             if (pending_ || geometry) {
                 const bool navigate = pending_.has_value();
                 ViewState state = pending_.value_or(captureState());
@@ -2820,6 +3082,7 @@ class MacPdfView final : public PdfView {
             // the previous zoom's pixel density until another scroll occurs.
             if (!navigateApplied_ && (first || geometry)) rebuildSurface();
             navigateApplied_ = false;
+
             if (first) emit readyForRestore();
             emit stateChanged();
         });
@@ -2828,10 +3091,12 @@ class MacPdfView final : public PdfView {
         updatingOverlay_ = true;
         overlay_.frame = host_.bounds;
         updatingOverlay_ = false;
+
         if (preview_) preview_.hidden = NO;
         queuedClick_ = queuedRelease_ = nil;
         applying_ = true;
         state.anchor.page = std::clamp(state.anchor.page, 0, pageCount() - 1);
+
         if (!std::isfinite(state.anchor.position.x()) ||
             !std::isfinite(state.anchor.position.y()))
             state.anchor.position = {};
@@ -2842,14 +3107,17 @@ class MacPdfView final : public PdfView {
         observeClip();
         NSClipView *clip = clipView(view_);
         double factor = zoom_.factor;
+
         if (zoom_.mode == ZoomMode::FitWidth)
             factor = view_.scaleFactorForSizeToFit;
+
         if (zoom_.mode == ZoomMode::FitPage) {
             NSRect rect = pageRect(view_, page);
             factor = view_.scaleFactor *
                      std::min(clip.bounds.size.width / rect.size.width,
                               clip.bounds.size.height / rect.size.height);
         }
+
         if (!std::isfinite(factor) || factor <= 0) factor = 1;
         view_.scaleFactor = std::clamp(factor, 0.1, 10.0);
         [view_ layoutDocumentView];
@@ -2861,6 +3129,7 @@ class MacPdfView final : public PdfView {
                 const double available = viewport().width;
                 const double documentWidth =
                     NSWidth(view_.documentView.bounds) * nativeFactor();
+
                 if (documentWidth <= available + .5) break;
                 const auto margins = view_.pageBreakMargins;
                 const double gutter =
@@ -2958,6 +3227,7 @@ PdfRevision preparePdfDocument(const QString &path, RevisionId revision,
     assertGuiThread();
     auto snapshot = readFileSnapshot(path);
     error = snapshot.error;
+
     if (!error.isEmpty()) return {};
     return preparePdfDocumentBytes(std::move(snapshot.bytes), revision, error);
 }
@@ -2967,19 +3237,26 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
     assertGuiThread();
     error.clear();
     PDFDocument *document = makeDocument(bytes);
+
     if (!document) {
         error = "PDFKit could not load this file as a PDF.";
+
         return {};
     }
+
     if (document.isLocked) {
         error = "Password-protected PDFs are unsupported.";
+
         return {};
     }
+
     if (!document.pageCount) {
         error = "This PDF contains no pages.";
+
         return {};
     }
     QVector<QString> labels;
+
     for (NSUInteger index = 0; index < document.pageCount; ++index)
         labels.append(
             QString::fromNSString(([document pageAtIndex:index].label
@@ -2989,10 +3266,12 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
     auto extract = [&](auto &&self, PDFOutline *parent,
                        int depth) -> QVector<OutlineNode> {
         QVector<OutlineNode> nodes;
+
         if (depth > 128) return nodes;
         for (NSUInteger i = 0; i < parent.numberOfChildren; ++i) {
             PDFOutline *child = [parent childAtIndex:i];
             PDFDestination *destination = child.destination;
+
             if ([child.action isKindOfClass:[PDFActionGoTo class]])
                 destination = ((PDFActionGoTo *)child.action).destination;
             nodes.append(
@@ -3000,9 +3279,11 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
                  convertDestination(document, destination),
                  self(self, child, depth + 1)});
         }
+
         return nodes;
     };
     auto outline = extract(extract, document.outlineRoot, 0);
+
     return std::make_shared<const PdfDocument>(
         revision, std::move(bytes), std::move(labels), std::move(outline));
 }

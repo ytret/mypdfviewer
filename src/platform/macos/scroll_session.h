@@ -35,6 +35,7 @@ struct Target {
     Point offset;
     bool operator==(const Target &) const = default;
 };
+
 // Clock values are monotonic milliseconds, supplied by the adapter (and deterministic tests).
 class ScrollSession {
 public:
@@ -60,6 +61,7 @@ private:
     double lastInput_ = 0;
     bool failed_ = false;
 };
+
 // Adapter callbacks run on the main thread. poll() is called once per run-loop turn.
 // move must apply the bounded target and reset the PDFKit readiness probe.
 class SyncController {

@@ -8,6 +8,7 @@ struct ReadingState {
     ViewState view;
     QJsonObject sidebar;
 };
+
 struct SavedDocument {
     QUuid id;
     QString path;
@@ -16,12 +17,14 @@ struct SavedDocument {
     ReadingState resume;
     quint64 activity = 0;
 };
+
 struct SavedTab {
     QUuid id;
     QUuid document;
     ReadingState reading;
     quint64 activity = 0;
 };
+
 struct SavedWindow {
     QUuid id;
     QRect geometry;
@@ -29,6 +32,7 @@ struct SavedWindow {
     QUuid active;
     QList<SavedTab> tabs;
 };
+
 struct SessionState {
     QList<SavedDocument> documents;
     QList<SavedWindow> windows;
