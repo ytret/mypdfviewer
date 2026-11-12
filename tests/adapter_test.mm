@@ -113,6 +113,7 @@ struct CapturedFrames {
 // would show without waiting for AppKit to repaint the cursor.
 @interface PDFView (BrowsePointer)
 - (NSCursor *)browseCursor;
+- (void)refreshHoverArea;
 @end
 
 namespace {
@@ -2349,6 +2350,7 @@ class AdapterTest : public QObject {
             {{0, {0.1, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
         auto *pdf = native(view.get());
         QVERIFY(pdf);
+        QVERIFY(pdf.window.acceptsMouseMovedEvents);
         QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 3000);
         activateNativeWindow(&window);
         view->setPointerTool(PointerTool::Browse);
@@ -2408,6 +2410,27 @@ class AdapterTest : public QObject {
         QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
                  "bare paper must not show the pointing hand");
 
+        // A delayed preview handoff must not reclaim the cursor after leaving
+        // the PDF pane, even if the last delivered move was over a link.
+        const NSRect frame = pdf.window.frame;
+        QCursor::setPos(qRound(NSMidX(frame)),
+                        qRound(NSMaxY(NSScreen.screens.firstObject.frame) -
+                               NSMaxY(frame) + 10));
+        QTest::qWait(30);
+        [NSCursor.arrowCursor set];
+        [pdf refreshHoverArea];
+        QVERIFY2(NSCursor.currentCursor == NSCursor.arrowCursor,
+                 "a viewport refresh outside the pane must preserve the arrow");
+        sendMouse(NSEventTypeMouseMoved, link);
+        QVERIFY(NSCursor.currentCursor == NSCursor.pointingHandCursor);
+
+        // No intermediate mouse-move is required to retest the release point.
+        const NSPoint paper = hoverPoint(NSMakePoint(450, 300));
+        sendMouse(NSEventTypeLeftMouseDown, paper);
+        sendMouse(NSEventTypeLeftMouseUp, paper);
+        QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
+                 "releasing on paper must clear a stale link cursor");
+
         // Pressing anywhere in Browse mode grabs the page.
         sendMouse(NSEventTypeMouseMoved, link);
         sendMouse(NSEventTypeLeftMouseDown, link);
@@ -2422,7 +2445,7 @@ class AdapterTest : public QObject {
         // link is where the preview draws it.
         for (int i = 0; i < 3; ++i) {
             CGEventRef step = CGEventCreateScrollWheelEvent(
-                nullptr, kCGScrollEventUnitPixel, 1, -120);
+                nullptr, kCGScrollEventUnitPixel, 1, -40);
             CGEventSetLocation(step, NSPointToCGPoint([pdf.window
                                          convertPointToScreen:paneCenter]));
             [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:step]];
@@ -2437,7 +2460,7 @@ class AdapterTest : public QObject {
         QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
                  "the finger must follow the page, not stay behind");
         auto sweepLink = [&]() -> int {
-            for (int y = 20; y <= 280; y += 10) {
+            for (int y = 20; y <= 650; y += 10) {
                 sendMouse(NSEventTypeMouseMoved, NSMakePoint(link.x, y));
                 if (NSCursor.currentCursor == NSCursor.pointingHandCursor)
                     return y;
@@ -2463,12 +2486,18 @@ class AdapterTest : public QObject {
         QVERIFY(!previewSurface(pdf).hidden);
         const int afterPan = sweepLink();
         QVERIFY2(afterPan >= 0, "the link must keep its finger after a pan");
-        // Window coordinates grow upward: dragging the pointer 60 points down
-        // moves the page up, so the link must land 60 points higher.
-        QVERIFY2(std::abs((afterPan - beforePan) - 60) <= 2,
+        // The page follows the hand: dragging down in window coordinates
+        // moves the visible link down by the same distance.
+        QVERIFY2(std::abs((afterPan - beforePan) + 60) <= 2,
                  qPrintable(QString("Link region moved %1 points for a 60 "
                                     "point pan")
                                 .arg(afterPan - beforePan)));
+
+        view->focusDocument();
+        sendKey(pdf, @"\uF701", @"\uF701", 125, 0);
+        const int afterKey = sweepLink();
+        QVERIFY2(afterKey >= 0 && std::abs(afterKey - afterPan - 40) <= 2,
+                 "Down must move the visible link and its hover region up 40 points");
 
         // A wheel scroll moves the page under a stationary pointer too.
         const auto anchorBefore = view->captureState().anchor;
@@ -2521,7 +2550,14 @@ class AdapterTest : public QObject {
                         clickCount:1
                           pressure:1];
         };
+        const QPoint savedCursor = QCursor::pos();
+        auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
         auto sendMouse = [&](NSEventType type, NSPoint point) {
+            const NSPoint screen = [pdf.window convertPointToScreen:point];
+            QCursor::setPos(
+                qRound(screen.x),
+                qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+            QTest::qWait(20);
             [pdf.window sendEvent:mouseEvent(type, point)];
         };
         auto isFinger = [&] {

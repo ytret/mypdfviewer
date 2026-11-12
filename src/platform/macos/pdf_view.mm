@@ -1348,6 +1348,11 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (BOOL)usesBrowseTool {
     return _pointerTool == PointerTool::Browse;
 }
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    self.window.acceptsMouseMovedEvents = YES;
+    [self.window invalidateCursorRectsForView:self];
+}
 - (void)setPointerTool:(PointerTool)tool {
     if (_pointerTool == tool) return;
     _pointerTool = tool;
@@ -1365,6 +1370,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (void)cancelPan {
     _panPress = nil;
+    [self refreshHoverArea];
 }
 // Browse shows an open hand and only closes it while the page is actually
 // being panned. Cursor rects own the state, so leaving the pane (or the window)
@@ -1378,6 +1384,13 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 - (void)updateBrowseCursor {
     if (_pointerTool != PointerTool::Browse) return;
     [self.window invalidateCursorRectsForView:self];
+    // Deferred viewport updates can arrive after the pointer left this pane.
+    // Never overwrite the cursor belonging to another view or window.
+    NSWindow *window = self.window;
+    if (!window.isKeyWindow ||
+        !NSPointInRect([self convertPoint:window.mouseLocationOutsideOfEventStream
+                                fromView:nil], self.visibleRect))
+        return;
     [self.browseCursor set];
 }
 - (void)resetCursorRects {
@@ -1404,11 +1417,37 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     if (_hoverTracking) [self removeTrackingArea:_hoverTracking];
     _hoverTracking = [[NSTrackingArea alloc]
         initWithRect:NSZeroRect
-             options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow |
+             options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                     NSTrackingCursorUpdate | NSTrackingActiveInKeyWindow |
                      NSTrackingInVisibleRect
                owner:self
             userInfo:nil];
     [self addTrackingArea:_hoverTracking];
+}
+- (void)cursorUpdate:(NSEvent *)event {
+    if (_pointerTool != PointerTool::Browse) {
+        [super cursorUpdate:event];
+        return;
+    }
+    // Cursor updates can run inside AppKit's structural update cycle. Set the
+    // cursor directly here without invalidating cursor rects again.
+    NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream
+                             fromView:nil];
+    if (!self.window.isKeyWindow || !NSPointInRect(point, self.visibleRect))
+        return;
+    _hoverArea = [self displayedAreaOfInterestAtPoint:point];
+    [self.browseCursor set];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [super mouseEntered:event];
+    [self rememberHoverPoint:event];
+    [self refreshHoverArea];
+}
+- (void)mouseExited:(NSEvent *)event {
+    [super mouseExited:event];
+    _haveHoverPoint = NO;
+    _hoverArea = kPDFNoArea;
+    [self.window invalidateCursorRectsForView:self];
 }
 - (void)rememberHoverPoint:(NSEvent *)event {
     _hoverPoint = [self convertPoint:event.locationInWindow fromView:nil];
@@ -1428,7 +1467,10 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     if (_havePreviewOffset && provider) {
         const preview::Point native = provider();
         query.x += _previewOffset.x - native.x;
-        query.y += _previewOffset.y - native.y;
+        // Scroll offsets grow downward; PDFView normally grows upward.
+        // Applying the same sign would move the hit region against the page.
+        query.y += (self.isFlipped ? 1 : -1) *
+                   (_previewOffset.y - native.y);
     }
     return [self areaOfInterestForPoint:query];
 }
@@ -1512,7 +1554,6 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         [self panToEvent:event];
         NSEvent *press = _panPress;
         [self cancelPan];
-        [self updateBrowseCursor];
         if (press && !_panned) {
             // While previews cover a frozen PDFView, a plain click is replayed
             // after a demand sync so links still resolve at the visible offset.
