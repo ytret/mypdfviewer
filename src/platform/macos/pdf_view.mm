@@ -1356,8 +1356,11 @@ class MacPdfView final : public PdfView {
         overlay_.inputBegan = ^{ beginInput(); };
         overlay_.acceptWheel = ^BOOL {
           // Mouse smoothers can keep sending ordinary wheel events after
-          // middle-drag zoom takes over. They must not commit the gesture.
-          if (middleDragY_) return NO;
+          // zoom takes over. Retain ownership through the active drag or
+          // the Command-wheel gesture's idle deadline.
+          if (middleDragY_ ||
+              (gestureZoom_ && gestureZoom_->input == ZoomInput::Wheel))
+              return NO;
           if (gestureZoom_) finishGestureZoom();
           return YES;
         };
@@ -1766,9 +1769,14 @@ class MacPdfView final : public PdfView {
                     event.hasPreciseScrollingDeltas
                         ? event.scrollingDeltaY / zoomPixelsPerStep
                         : event.deltaY;
-                if (!middleDragY_)
-                    queueGestureZoom(std::pow(1.2, steps), point,
-                                     ZoomInput::Wheel);
+                if (!middleDragY_) {
+                    // A wheel packet can contain accelerated line/pixel
+                    // deltas. Keep a packet within 6%, with finer changes
+                    // for small precise deltas; middle-drag stays independent.
+                    const double multiplier =
+                        std::pow(1.06, std::clamp(steps, -1.0, 1.0));
+                    queueGestureZoom(multiplier, point, ZoomInput::Wheel);
+                }
             }
         } else {
             middleDragY_ = point.y;

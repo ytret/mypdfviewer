@@ -172,6 +172,34 @@ During development, the test harness aborted after incorrectly passing a
 scroll type to AppKit's mouse-event constructor. That construction was removed;
 it was an `adapter_test` crash, not a reader crash.
 
+## Command-wheel zoom follow-up
+
+The middle-drag correction did not initially cover ordinary wheel events
+interrupting a Command-wheel zoom. The scroll surface now rejects those events
+through the Command-wheel gesture's existing 140 ms idle deadline. Delayed clip
+movement also keeps the zoom's takeover position. Ordinary scrolling resumes
+after the gesture commits.
+
+The user also reported that one or two wheel motions zoomed excessively.
+Previously, each line delta or 40 precise pixels applied a factor of 1.2,
+without limiting accelerated packets. For example, ten units in a single
+packet could request roughly 6.2 times the scale. Command-wheel now uses a
+factor of 1.06 per unit and caps each packet to one unit in either direction.
+Two accelerated packets therefore change scale by at most about 12%, while
+smaller precise deltas remain proportional. Middle-drag sensitivity is
+unchanged. This is a packet bound, not a claim that a physical wheel detent
+always produces exactly one event.
+
+The regression dispatches window-bound Command-wheel events through AppKit,
+covering line and precise-pixel input, both directions, and normal/inverted
+appearance. It checks that residual ordinary wheel input does not commit the
+gesture, the zoom preview remains stable, delayed clip movement is rejected,
+two accelerated packets stay within the scale bound, and ordinary scrolling
+works after commit. All eight small-document rows passed, and all eight rows
+passed on the 16,825-page ARM manual in 72.35 seconds. CTest passed **9/9 suites**
+in 93.97 seconds, including the Command-wheel and middle-drag regressions.
+Physical sensitivity and smoothness still need the user's retest.
+
 ## Physical and visual checks — pending
 
 Use one reader window. Close automated test windows before requesting physical

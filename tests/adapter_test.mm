@@ -1113,6 +1113,112 @@ class AdapterTest : public QObject {
     // Match production: one controller and one native default menu per process.
     std::unique_ptr<ApplicationController> application_;
   private slots:
+    void commandWheelZoom_data() {
+        QTest::addColumn<bool>("precise");
+        QTest::addColumn<bool>("inverted");
+        QTest::addColumn<int>("direction");
+        for (bool precise : {false, true})
+            for (bool inverted : {false, true})
+                for (int direction : {-1, 1})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3")
+                        .arg(precise ? "pixels" : "lines")
+                        .arg(inverted ? "inverted" : "normal")
+                        .arg(direction > 0 ? "in" : "out")))
+                        << precise << inverted << direction;
+    }
+    void commandWheelZoom() {
+        QFETCH(bool, precise);
+        QFETCH(bool, inverted);
+        QFETCH(int, direction);
+        QTemporaryDir temp;
+        QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) {
+            path = temp.filePath("command-wheel.pdf");
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(fixture(false, 40));
+        }
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        auto *window = application_->windowFor(tab);
+        window->resize(950, 850);
+        activateNativeWindow(window);
+        tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                    : AppearanceMode::Normal);
+        const int page = tab->view()->pageCount() > 8350 ? 8344 : 10;
+        QVERIFY(tab->navigate(
+            {{page, {0, .25}}, ZoomState{ZoomMode::Manual, .72}}));
+        PDFView *pdf = native(tab->view());
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        NSScrollView *overlay = scrollSurface(pdf);
+        CGEventRef ordinary = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -30);
+        auto scroll = [&] {
+            [overlay scrollWheel:[NSEvent eventWithCGEvent:ordinary]];
+            QCoreApplication::processEvents();
+        };
+        auto releaseWheel = qScopeGuard([&] { CFRelease(ordinary); });
+        const auto initialOrigin = overlay.contentView.bounds.origin;
+        scroll();
+        QTRY_VERIFY(!NSEqualPoints(initialOrigin, overlay.contentView.bounds.origin));
+        auto stopped = overlay.contentView.bounds.origin;
+        const double initialScale = pdf.scaleFactor;
+        const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300) toView:nil];
+        auto commandWheel = [&] {
+            // Start with a window-bound mouse event, then convert its CGEvent
+            // to a wheel packet. AppKit's mouse constructor rejects scroll types.
+            NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                location:point modifierFlags:NSEventModifierFlagCommand
+                timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:pdf.window.windowNumber context:nil
+                eventNumber:1 clickCount:0 pressure:0];
+            CGEventRef cg = event.CGEvent;
+            CGEventSetType(cg, kCGEventScrollWheel);
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, precise);
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventDeltaAxis1, direction * 10);
+            CGEventSetDoubleValueField(cg, kCGScrollWheelEventFixedPtDeltaAxis1, direction * 10);
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventPointDeltaAxis1, direction * 400);
+            event = [NSEvent eventWithCGEvent:cg];
+            QCOMPARE(event.windowNumber, pdf.window.windowNumber);
+            QCOMPARE(bool(event.hasPreciseScrollingDeltas), precise);
+            QVERIFY(direction * event.scrollingDeltaY > 0);
+            [NSApp postEvent:event atStart:NO];
+            QCoreApplication::processEvents();
+        };
+        NSView *zoomPreview = nil;
+        for (int step = 0; step < 2; ++step) {
+            commandWheel();
+            // The takeover position is sampled after dispatch; an earlier
+            // animated wheel step may finish before Command reaches the router.
+            if (step == 0) stopped = overlay.contentView.bounds.origin;
+            QTest::qWait(25);
+            scroll(); // Residual wheel events without Command must be ignored.
+            QCOMPARE(pdf.scaleFactor, initialScale);
+            QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
+            NSView *current = nil;
+            for (NSView *child in pdf.superview.subviews)
+                if ([NSStringFromClass(child.class) isEqual:@"ResizePreview"])
+                    current = child;
+            QVERIFY(current);
+            if (zoomPreview) QVERIFY(current == zoomPreview);
+            zoomPreview = current;
+        }
+        [overlay.contentView scrollToPoint:NSMakePoint(stopped.x, stopped.y + 8)];
+        QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
+        QTRY_VERIFY(direction * (pdf.scaleFactor - initialScale) > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        const double ratio = pdf.scaleFactor / initialScale;
+        QVERIFY(direction * (ratio - 1) > 0);
+        // Even two heavily accelerated packets stay within roughly 12%.
+        QVERIFY(ratio > .88 && ratio < 1.125);
+        for (CALayer *paper in previewSurface(pdf).layer.sublayers)
+            QCOMPARE(paper.sublayers.count, NSUInteger(0));
+        const auto before = overlay.contentView.bounds.origin;
+        scroll();
+        QTRY_VERIFY(!NSEqualPoints(before, overlay.contentView.bounds.origin));
+    }
+
     void scrollingToMiddleZoom_data() {
         QTest::addColumn<bool>("inverted");
         QTest::addColumn<int>("direction");
