@@ -104,7 +104,10 @@ class OutlineTree final : public QTreeView {
             action->setEnabled(hasSubsections);
             connect(action, &QAction::triggered, this, [this, index, expand] {
                 if (!index.isValid()) return;
-                // Change descendants without changing the section itself.
+                // Expanded subsections hidden under a collapsed section would
+                // show no effect, so open the section too. Collapsing leaves
+                // the section open to show its now collapsed children.
+                if (expand) setExpanded(index, true);
                 QList<QModelIndex> pending{index};
                 while (!pending.isEmpty()) {
                     const auto parent = pending.takeLast();
