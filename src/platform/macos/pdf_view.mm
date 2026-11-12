@@ -2057,6 +2057,15 @@ class MacPdfView final : public PdfView {
         if (wheel && !(event.modifierFlags & NSEventModifierFlagCommand)) {
             if (gestureZoom_ && gestureZoom_->input == ZoomInput::Wheel)
                 finishGestureZoom();
+            // External wheels do not reliably send
+            // NSScrollViewWillStartLiveScroll before AppKit moves the clip.
+            // Suppress PDFKit's visibility updates before dispatch. Otherwise
+            // it schedules a full visibility pass that lands about a second
+            // into the scroll and blocks the main thread for ~200 ms.
+            if (canPrepareScroll() && !scrollClip_) {
+                NSClipView *clip = clipView(view_);
+                if (clip) beginScroll(clip.documentVisibleRect);
+            }
             return false;
         }
         if (!wheel && event.buttonNumber != 2) return false;
