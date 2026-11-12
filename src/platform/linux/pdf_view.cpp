@@ -14,6 +14,7 @@
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 
@@ -62,6 +63,14 @@ class LinuxPdfView final : public PdfView {
         resizeTimer_.setInterval(120);
         connect(&resizeTimer_, &QTimer::timeout, this,
                 [this] { area_->viewport()->update(); });
+        zoomFrame_.setTimerType(Qt::PreciseTimer);
+        zoomFrame_.setInterval(16);
+        connect(&zoomFrame_, &QTimer::timeout, this,
+                [this] { drawZoomFrame(false); });
+        zoomIdle_.setSingleShot(true);
+        zoomIdle_.setInterval(140);
+        connect(&zoomIdle_, &QTimer::timeout, this,
+                [this] { finishGestureZoom(); });
     }
     bool attachRevision(PdfRevision revision, QString &error) override {
         error.clear();
@@ -77,7 +86,9 @@ class LinuxPdfView final : public PdfView {
         }
         revision_ = std::move(revision);
         pdf_ = std::move(candidate);
+        clearGestureZoom();
         press_.reset();
+        middleDragY_.reset();
         selection_.reset();
         selectionPage_ = -1;
         images_.clear();
@@ -118,6 +129,7 @@ class LinuxPdfView final : public PdfView {
         return result;
     }
     void restoreState(const ViewState &state) override {
+        clearGestureZoom();
         state_ = state;
         pending_ = state;
         scheduleRestore();
@@ -175,13 +187,31 @@ class LinuxPdfView final : public PdfView {
             }
             if (event->type() == QEvent::Resize ||
                 event->type() == QEvent::Show) {
-                if (!pending_) pending_ = captureState();
                 // Keep the last raster as a preview until the drag settles.
                 // Geometry still updates immediately to preserve the anchor.
                 resizeTimer_.start();
-                scheduleRestore();
+                if (gestureZoom_) {
+                    if (!zoomFrame_.isActive()) zoomFrame_.start();
+                } else {
+                    if (!pending_) pending_ = captureState();
+                    scheduleRestore();
+                }
             }
             switch (event->type()) {
+            case QEvent::Wheel: {
+                auto *wheel = static_cast<QWheelEvent *>(event);
+                if (pdf_ && wheel->modifiers().testFlag(Qt::ControlModifier)) {
+                    const double steps =
+                        wheel->pixelDelta().isNull()
+                            ? wheel->angleDelta().y() / 120.0
+                            : wheel->pixelDelta().y() / zoomPixelsPerStep;
+                    if (!middleDragY_)
+                        queueGestureZoom(steps, wheel->position(), true);
+                    return true;
+                }
+                if (gestureZoom_ && gestureZoom_->wheel) finishGestureZoom();
+                break;
+            }
             case QEvent::MouseButtonPress:
             case QEvent::MouseButtonDblClick:
             case QEvent::MouseMove:
@@ -192,6 +222,8 @@ class LinuxPdfView final : public PdfView {
             case QEvent::UngrabMouse:
             case QEvent::Hide:
                 press_.reset();
+                middleDragY_.reset();
+                finishGestureZoom();
                 break;
             default:
                 break;
@@ -206,9 +238,101 @@ class LinuxPdfView final : public PdfView {
         QPoint offset;
         bool dragged = false;
     };
+    struct GestureZoom {
+        Anchor anchor;
+        QPointF cursor;
+        double target;
+        bool wheel;
+    };
+
+    void queueGestureZoom(double steps, QPointF cursor, bool wheel) {
+        if (steps == 0 || pending_) return;
+        if (gestureZoom_ && gestureZoom_->wheel != wheel) finishGestureZoom();
+        const double current =
+            gestureZoom_ ? gestureZoom_->target : scale_ / pointsToPixels;
+        const double target = steppedZoom(current, steps, minZoom, maxZoom);
+        if (target == current) {
+            if (wheel && gestureZoom_) zoomIdle_.start();
+            return;
+        }
+        if (!gestureZoom_) {
+            const auto point =
+                cursor + QPointF(area_->horizontalScrollBar()->value(),
+                                 area_->verticalScrollBar()->value());
+            const int page = pageAtY(point.y());
+            const auto rect = pageRect(page);
+            gestureZoom_ =
+                GestureZoom{{page,
+                             {(point.x() - rect.x()) / rect.width(),
+                              (point.y() - rect.y()) / rect.height()}},
+                            cursor,
+                            target,
+                            wheel};
+        }
+        gestureZoom_->target = target;
+        if (wheel) zoomIdle_.start();
+        if (!zoomFrame_.isActive()) zoomFrame_.start();
+    }
+
+    void drawZoomFrame(bool final) {
+        if (!gestureZoom_) return;
+        const auto &zoom = *gestureZoom_;
+        const double next =
+            zoom.wheel && !final
+                ? easeWheelZoom(scale_ / pointsToPixels, zoom.target)
+                : zoom.target;
+        auto *horizontal = area_->horizontalScrollBar();
+        auto *vertical = area_->verticalScrollBar();
+        const QSignalBlocker blockHorizontal(horizontal);
+        const QSignalBlocker blockVertical(vertical);
+        state_.zoom = {ZoomMode::Manual, next};
+        relayout();
+        const auto rect = pageRect(zoom.anchor.page);
+        horizontal->setValue(qRound(rect.x() +
+                                    zoom.anchor.position.x() * rect.width() -
+                                    zoom.cursor.x()));
+        vertical->setValue(qRound(rect.y() +
+                                  zoom.anchor.position.y() * rect.height() -
+                                  zoom.cursor.y()));
+        if (next == zoom.target) zoomFrame_.stop();
+    }
+
+    void clearGestureZoom() {
+        gestureZoom_.reset();
+        zoomFrame_.stop();
+        zoomIdle_.stop();
+    }
+
+    void finishGestureZoom() {
+        if (!gestureZoom_) return;
+        drawZoomFrame(true);
+        clearGestureZoom();
+        area_->viewport()->update();
+        emit stateChanged();
+    }
 
     bool handlePointer(const QMouseEvent &event) {
         const bool move = event.type() == QEvent::MouseMove;
+        if (event.button() == Qt::MiddleButton) {
+            if (event.type() == QEvent::MouseButtonRelease) {
+                middleDragY_.reset();
+                finishGestureZoom();
+            } else {
+                finishGestureZoom();
+                focusDocument();
+                middleDragY_ = event.globalPosition().y();
+                middleDragStart_ = event.position();
+            }
+            return true;
+        }
+        if (move && middleDragY_ &&
+            event.buttons().testFlag(Qt::MiddleButton)) {
+            const double y = event.globalPosition().y();
+            const double steps = (*middleDragY_ - y) / zoomPixelsPerStep;
+            middleDragY_ = y;
+            queueGestureZoom(steps, middleDragStart_, false);
+            return true;
+        }
         if (move ? !event.buttons().testFlag(Qt::LeftButton)
                  : event.button() != Qt::LeftButton)
             return false;
@@ -219,6 +343,7 @@ class LinuxPdfView final : public PdfView {
         const QPointF point = event.position() + offset;
         if (event.type() == QEvent::MouseButtonPress ||
             event.type() == QEvent::MouseButtonDblClick) {
+            finishGestureZoom();
             focusDocument();
             press_ = PointerPress{event.position(), offset};
             selection_.reset();
@@ -275,6 +400,8 @@ class LinuxPdfView final : public PdfView {
     }
 
     static constexpr double pointsToPixels = 96.0 / 72.0;
+    static constexpr double minZoom = 0.05;
+    static constexpr double maxZoom = 16.0;
     void scheduleRestore() {
         const auto generation = ++restoreGeneration_;
         QTimer::singleShot(0, this, [this, generation] {
@@ -298,7 +425,8 @@ class LinuxPdfView final : public PdfView {
     }
     void relayout() {
         if (!pdf_) return;
-        scale_ = pointsToPixels * std::clamp(state_.zoom.factor, .05, 16.0);
+        scale_ =
+            pointsToPixels * std::clamp(state_.zoom.factor, minZoom, maxZoom);
         const auto size =
             pageSizes_[std::clamp(state_.anchor.page, 0, pageCount() - 1)];
         if (state_.zoom.mode != ZoomMode::Manual) {
@@ -374,10 +502,11 @@ class LinuxPdfView final : public PdfView {
                 pixels.scale(4096, 4096, Qt::KeepAspectRatio);
             auto *cached = images_.object(i);
             QImage image;
-            if (cached && (cached->pixels == pixels || resizeTimer_.isActive()))
+            const bool preview = resizeTimer_.isActive() || gestureZoom_;
+            if (cached && (cached->pixels == pixels || preview))
                 image = cached->image;
-            else if (resizeTimer_.isActive()) {
-                // A newly exposed page will be rendered after the drag.
+            else if (preview) {
+                // A newly exposed page will be rendered after the gesture.
                 painter.fillRect(rect, inverted_ ? Qt::black : Qt::white);
                 continue;
             } else {
@@ -428,6 +557,10 @@ class LinuxPdfView final : public PdfView {
     int selectionPage_ = -1;
     PointerTool tool_ = PointerTool::Browse;
     std::optional<PointerPress> press_;
+    std::optional<double> middleDragY_;
+    QPointF middleDragStart_;
+    std::optional<GestureZoom> gestureZoom_;
+    QTimer zoomFrame_, zoomIdle_;
 };
 } // namespace
 

@@ -2,6 +2,8 @@
 
 #include "documents/pdf_document.h"
 #include <QWidget>
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 enum class PointerTool { Browse, SelectText };
@@ -39,6 +41,17 @@ class PdfView : public QWidget {
     double scaleFactor() const { return captureState().zoom.factor; }
     void setScaleFactor(double factor) { setZoom({ZoomMode::Manual, factor}); }
     void fitWidth() { setZoom({ZoomMode::FitWidth, 1.0}); }
+
+  protected:
+    static constexpr double zoomPixelsPerStep = 40.0;
+    static double steppedZoom(double current, double steps, double minimum,
+                              double maximum) {
+        return std::clamp(current * std::pow(1.2, steps), minimum, maximum);
+    }
+    static double easeWheelZoom(double current, double target) {
+        if (std::abs(std::log(target / current)) < .002) return target;
+        return current * std::pow(target / current, .45);
+    }
 
   signals:
     void stateChanged(); // Coalesced native scroll/scale changes, no polling.

@@ -107,6 +107,10 @@ the Open dialog, or your desktop's Open With menu.
 - **Cmd+Option+Left / Right** navigate Back / Forward, preserving within-page positions.
 - **Cmd+Shift+L** shows/hides the per-tab contents sidebar.
 - Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), **Fit width**, or **Fit page**.
+- Over the PDF, hold the middle mouse button and drag up to zoom in or down to
+  zoom out. You can also hold **Cmd** while scrolling the mouse wheel up or down.
+  Both gestures zoom around the point under the cursor when the gesture starts.
+  On macOS, you can also pinch with two fingers on a trackpad.
 - Choose **View → Page Colors → Follow System**, **Normal**, or **Inverted** per tab.
   New documents follow the system theme. **Invert colors** (**Cmd+I**) toggles an explicit override.
   Inversion includes text, images, and diagrams.
