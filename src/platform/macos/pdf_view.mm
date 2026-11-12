@@ -1606,6 +1606,12 @@ class MacPdfView final : public PdfView {
         // pause. Keep prepared pages available across that pause so the next
         // swipe does not have to wait for PDFKit to catch up.
         scrollIdle_.setInterval(preview::ScrollSession::settleDelay);
+        // The settle deadline is measured from the last input, but the timer is
+        // armed a moment later and a coarse timer may fire up to 5% early, so a
+        // single shot can arrive just short of the deadline. That used to leave
+        // the session in Settling forever: no state update for the page number,
+        // and no idle preview, until the reader clicked the page.
+        scrollIdle_.setTimerType(Qt::PreciseTimer);
         connect(&scrollIdle_, &QTimer::timeout, this, [this] {
             session_.tick(now());
             if (session_.state() == preview::State::PreviewIdle) {
@@ -1614,7 +1620,11 @@ class MacPdfView final : public PdfView {
                     rasterFailure_ = false;
                     demandSync();
                 }
+                return;
             }
+            if (session_.state() == preview::State::Scrolling ||
+                session_.state() == preview::State::Settling)
+                scrollIdle_.start(settleRetryDelay);
         });
         zoomFrame_.setTimerType(Qt::PreciseTimer);
         zoomFrame_.setInterval(16);
@@ -1979,6 +1989,9 @@ class MacPdfView final : public PdfView {
     }
 
   private:
+    // A settle tick that lands before the deadline retries shortly; input
+    // during the retry restarts the timer at the full settle delay anyway.
+    static constexpr int settleRetryDelay = 8;
     enum class ZoomInput { Wheel, Drag, Pinch };
 
     struct GestureZoom {

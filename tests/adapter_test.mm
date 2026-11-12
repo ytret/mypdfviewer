@@ -1445,6 +1445,53 @@ class AdapterTest : public QObject {
         QCOMPARE(tab->view()->captureState().anchor.page, 12);
         QVERIFY(!NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
     }
+    void pageNumberFollowsWheelScroll() {
+        QTemporaryDir temp;
+        QFile file(temp.filePath("wheel-scroll.pdf"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture(false, 40));
+        file.close();
+        auto *tab = application_->openFile(file.fileName());
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(application_->windowFor(tab));
+        QVERIFY(tab->navigate({{2, {0, 0}}, ZoomState{ZoomMode::Manual, 1.0}}));
+        auto *pdf = native(tab->view());
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        NSScrollView *overlay = scrollSurface(pdf);
+        QVERIFY(overlay);
+        auto wheel = [&](int delta) {
+            CGEventRef cg = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, delta);
+            NSPoint point = [pdf convertPoint:NSMakePoint(100, 100) toView:nil];
+            CGEventSetLocation(
+                cg, NSPointToCGPoint([pdf.window convertPointToScreen:point]));
+            NSEvent *event = [NSEvent eventWithCGEvent:cg];
+            [overlay scrollWheel:event];
+            CFRelease(cg);
+        };
+        // Reading chrome is driven by the logical offset once the session
+        // settles into PreviewIdle, so the toolbar page number has to follow a
+        // plain wheel scroll without any click on the page.
+        for (int run = 0; run < 4; ++run) {
+            QSignalSpy stateChanges(tab->view(), &PdfView::stateChanged);
+            const int before = tab->captureState().anchor.page;
+            for (int step = 0; step < 20; ++step) {
+                wheel(-60);
+                QTest::qWait(12);
+            }
+            QTest::qWait(400);
+            QVERIFY2(!stateChanges.isEmpty(),
+                     "Settling never reached PreviewIdle, so the page number "
+                     "stayed stale");
+            QVERIFY(tab->captureState().anchor.page > before);
+            for (int step = 0; step < 20; ++step) {
+                wheel(60);
+                QTest::qWait(12);
+            }
+            QTest::qWait(400);
+        }
+    }
     void siblingPreviewHost() {
         QString error;
         auto revision = preparePdfDocumentBytes(fixture(), 1, error);
