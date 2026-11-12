@@ -18,6 +18,8 @@ class PdfView : public QWidget {
     virtual void setZoom(ZoomState zoom) = 0;
     virtual void setAppearanceMode(AppearanceMode mode) = 0;
     virtual void setInverted(bool inverted) = 0;
+    // The Contents divider resizes the viewport independently of the window.
+    virtual void setPaneResizeActive(bool) {}
     virtual void focusDocument() = 0;
     // Hand native first-responder ownership back to a Qt reader control.
     virtual void focusControl(QWidget *control) = 0;

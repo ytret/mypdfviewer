@@ -17,12 +17,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QScreen>
 #include <QSignalSpy>
+#include <QSplitter>
 #include <QStyleHints>
 #include <QTabBar>
 #include <QTabWidget>
@@ -796,6 +798,73 @@ class AdapterTest : public QObject {
                                     : NSMinY(rect);
             QVERIFY(std::abs(NSMinX(previewRect) - NSMinX(rect)) < 2);
             QVERIFY(std::abs(NSMinY(previewRect) - bottom) < 2);
+        }
+    }
+    void liveResizeContentsDivider() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("divider.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(fixture(true, 200)) > 0);
+        file.close();
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        auto *window = application_->windowFor(tab);
+        window->resize(1100, 700);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (!tab->sidebarVisible()) tab->toggleSidebar();
+        auto *splitter = tab->findChild<QSplitter *>();
+        QVERIFY(splitter);
+        auto *handle = splitter->handle(1);
+        QVERIFY(handle->isVisible());
+        QVERIFY(splitter->opaqueResize());
+        auto *pdf = native(tab->view());
+        auto *host = pdf.superview;
+        for (const auto mode : {ZoomMode::Manual, ZoomMode::FitWidth}) {
+            splitter->setSizes({260, 840});
+            QSignalSpy changed(tab->view(), &PdfView::stateChanged);
+            QVERIFY(tab->navigate({{100, {0, .35}}, ZoomState{mode, 2.22}}));
+            QTRY_VERIFY(!changed.isEmpty());
+            const auto anchor = tab->view()->captureState().anchor;
+            const double scale = pdf.scaleFactor;
+            const auto original = pdf.frame.size;
+            const int sidebar = splitter->sizes().first();
+            const QPoint start = handle->mapToGlobal(handle->rect().center());
+            QTest::mousePress(handle, Qt::LeftButton, {},
+                              handle->rect().center());
+            for (int delta : {40, 90, 60}) {
+                const QPoint position = start + QPoint(delta, 0);
+                QMouseEvent move(QEvent::MouseMove,
+                                 handle->mapFromGlobal(position), position,
+                                 Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(handle, &move);
+                QCoreApplication::processEvents();
+                QCOMPARE(splitter->sizes().first(), sidebar + delta);
+                QVERIFY(NSWidth(host.bounds) < original.width);
+                QVERIFY(NSEqualSizes(pdf.frame.size, original));
+                QCOMPARE(pdf.scaleFactor, scale);
+                auto *preview = host.subviews.lastObject;
+                QVERIFY(preview != pdf);
+                QVERIFY(NSEqualSizes(preview.frame.size, host.bounds.size));
+                QVERIFY(preview.layer.sublayers.firstObject.contents);
+            }
+            if (mode == ZoomMode::FitWidth) {
+                QEvent lostGrab(QEvent::UngrabMouse);
+                QApplication::sendEvent(handle, &lostGrab);
+                QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
+            }
+            QTest::mouseRelease(handle, Qt::LeftButton, {},
+                                handle->rect().center());
+            QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
+            QVERIFY(host.subviews.lastObject == pdf);
+            QCOMPARE(tab->view()->captureState().zoom.mode, mode);
+            if (mode == ZoomMode::Manual)
+                QCOMPARE(pdf.scaleFactor, scale);
+            else
+                QVERIFY(pdf.scaleFactor < scale);
+            const auto after = tab->view()->captureState().anchor;
+            QCOMPARE(after.page, anchor.page);
+            QVERIFY(std::abs(after.position.y() - anchor.position.y()) < .002);
         }
     }
     void liveResizeFitPage() {

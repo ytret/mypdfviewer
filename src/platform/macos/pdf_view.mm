@@ -37,6 +37,7 @@ static char pageLayerObservation;
 @property(nonatomic, strong) NativePageLayers *pageLayers;
 @property(atomic) BOOL invertPageColors;
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
+- (void)setPaneResizeActive:(BOOL)active;
 - (void)finishResizePreview;
 @end
 
@@ -1185,6 +1186,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 @implementation ReadOnlyPDFView {
     ResizePreview *_resizePreview;
     BOOL _liveResize;
+    BOOL _paneResize;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     const BOOL inverted = self.invertPageColors;
@@ -1221,12 +1223,13 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     if (self.frameSizeChanged) self.frameSizeChanged();
 }
 - (void)setFrameSize:(NSSize)size {
+    const bool resizing = _liveResize || _paneResize;
     std::optional<ViewState> state;
-    if (_liveResize && !_resizePreview && self.resizePreviewState)
+    if (resizing && !_resizePreview && self.resizePreviewState)
         state = self.resizePreviewState();
     // AppKit's autoresizing mask adds each host-size delta to our frame.
     // During the drag that frame is frozen, so use the actual host bounds.
-    if (_liveResize && (_resizePreview || state))
+    if (resizing && (_resizePreview || state))
         size = self.superview.bounds.size;
     if (!_resizePreview && NSEqualSizes(size, self.frame.size)) return;
     [CATransaction begin];
@@ -1239,7 +1242,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                             positioned:NSWindowAbove
                             relativeTo:self];
     }
-    if (_liveResize && _resizePreview) {
+    if (resizing && _resizePreview) {
         [_resizePreview resizeTo:size];
     } else
         [self setNativeFrameSize:size];
@@ -1254,8 +1257,12 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [super viewDidEndLiveResize];
-    [self finishResizePreview];
+    if (!_paneResize) [self finishResizePreview];
     [CATransaction commit];
+}
+- (void)setPaneResizeActive:(BOOL)active {
+    _paneResize = active;
+    if (!active && !_liveResize) [self finishResizePreview];
 }
 - (void)finishResizePreview {
     if (!_resizePreview) return;
@@ -1682,6 +1689,9 @@ class MacPdfView final : public PdfView {
     void setInverted(bool inverted) override {
         inverted_ = inverted;
         updateDocumentAppearance();
+    }
+    void setPaneResizeActive(bool active) override {
+        [view_ setPaneResizeActive:active];
     }
 
     void copySelection() override { [view_ copy:nil]; }

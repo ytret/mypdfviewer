@@ -12,6 +12,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
@@ -229,6 +230,7 @@ TabController::TabController(DocumentHandle document,
             &TabController::filterOutline);
     connect(tree_, &QTreeView::clicked, this, [this] { activateOutline(); });
     auto *reader = new QWidget(splitter_);
+    splitter_->handle(1)->installEventFilter(this);
     splitter_->setStretchFactor(1, 1);
     splitter_->setSizes({260, 840});
     layout_ = new QStackedLayout(reader);
@@ -491,6 +493,31 @@ void TabController::updateOutline() {
         QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
 }
 bool TabController::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == splitter_->handle(1)) {
+        if (view_) {
+            switch (event->type()) {
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonDblClick:
+                if (static_cast<QMouseEvent *>(event)->button() ==
+                    Qt::LeftButton)
+                    view_->setPaneResizeActive(splitter_->opaqueResize());
+                break;
+            case QEvent::MouseButtonRelease:
+                if (static_cast<QMouseEvent *>(event)->button() ==
+                    Qt::LeftButton)
+                    view_->setPaneResizeActive(false);
+                break;
+            case QEvent::UngrabMouse:
+            case QEvent::Hide:
+            case QEvent::WindowDeactivate:
+                view_->setPaneResizeActive(false);
+                break;
+            default:
+                break;
+            }
+        }
+        return false;
+    }
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
 #ifdef Q_OS_MACOS
