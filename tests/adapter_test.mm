@@ -995,6 +995,7 @@ QImage snapshot(NSView *view) {
         qRound((view.window.frame.size.height - NSMaxY(rect)) * scale),
         qRound(rect.size.width * scale), qRound(rect.size.height * scale));
 }
+double byRound(double value) { return std::round(value * 100) / 100; }
 NSArray<CALayer *> *sliceLayers(PreviewHost *host) {
     NSMutableArray<CALayer *> *slices = [NSMutableArray new];
     for (CALayer *layer in host.layer.sublayers)
@@ -2255,6 +2256,106 @@ class AdapterTest : public QObject {
         }
         QVERIFY2(soft <= 2,
                  qPrintable(QString("Edge smeared over %1 rows").arg(soft)));
+    }
+    void browsePanAfterZoom() {
+        // Panning must follow the pointer from the first event, even at a zoom
+        // where every page needs a sharp crop. Crops are snapped in page space,
+        // so a short pan reuses one instead of rendering per event.
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(false, 6), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 700);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        view->restoreState(
+            {{0, {0, .3}}, {ZoomMode::Manual, 6.0}, AppearanceMode::Normal});
+        auto *pdf = native(view.get());
+        QVERIFY(pdf);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 3000);
+        NSScrollView *overlay = scrollSurface(pdf);
+        QVERIFY(overlay);
+        PreviewHost *surface = previewSurface(pdf);
+        activateNativeWindow(&window);
+        const NSPoint at = [overlay convertPoint:NSMakePoint(100, 100)
+                                          toView:nil];
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -40);
+        CGEventSetLocation(
+            wheel, NSPointToCGPoint([pdf.window convertPointToScreen:at]));
+        [overlay scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        QTRY_VERIFY_WITH_TIMEOUT(!surface.hidden, 3000);
+        QTest::qWait(200);
+
+        view->setPointerTool(PointerTool::Browse);
+        NSClipView *clip = overlay.contentView;
+        const NSRect before = clip.bounds;
+        const NSPoint start =
+            [clip convertPoint:NSMakePoint(NSMidX(before), NSMidY(before))
+                        toView:nil];
+        auto mouseEvent = [&](NSEventType type, NSPoint point) {
+            return [NSEvent
+                mouseEventWithType:type
+                          location:point
+                     modifierFlags:0
+                         timestamp:NSProcessInfo.processInfo.systemUptime
+                      windowNumber:pdf.window.windowNumber
+                           context:nil
+                       eventNumber:1
+                        clickCount:1
+                          pressure:1];
+        };
+        const QPoint savedCursor = QCursor::pos();
+        auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
+        const NSPoint screenPoint = [pdf.window convertPointToScreen:start];
+        QCursor::setPos(
+            qRound(screenPoint.x),
+            qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screenPoint.y));
+        QTest::qWait(50);
+        [pdf.window sendEvent:mouseEvent(NSEventTypeMouseMoved, start)];
+        const auto anchorBefore = view->captureState().anchor;
+        const NSUInteger cropsBefore = surface.renderedCrops;
+        [pdf.window sendEvent:mouseEvent(NSEventTypeLeftMouseDown, start)];
+
+        // Eight steps of 20 points: less than two crop cells of travel.
+        for (int i = 1; i <= 8; ++i) {
+            const NSPoint to = NSMakePoint(start.x, start.y - 20 * i);
+            [pdf.window sendEvent:mouseEvent(NSEventTypeLeftMouseDragged, to)];
+            const double moved =
+                byRound(clip.bounds.origin.y - (before.origin.y - 20 * i));
+            QVERIFY2(
+                moved <= 1,
+                qPrintable(
+                    QString("Drag %1 lagged by %2 points").arg(i).arg(moved)));
+            QVERIFY2(!surface.hidden,
+                     qPrintable(
+                         QString("Drag %1 fell back to a demand sync").arg(i)));
+            QTest::qWait(16);
+        }
+        [pdf.window
+            sendEvent:mouseEvent(NSEventTypeLeftMouseUp,
+                                 NSMakePoint(start.x, start.y - 8 * 20))];
+        const double panned = byRound(before.origin.y - clip.bounds.origin.y);
+        QCOMPARE(panned, 160.0);
+        const NSUInteger crops = surface.renderedCrops - cropsBefore;
+        QVERIFY2(crops <= 2,
+                 qPrintable(
+                     QString("%1 crops rendered for a 160pt pan").arg(crops)));
+        // The logical offset followed the pan, so the handoff agrees: 160
+        // points of travel is 160 / 4800 of the page at this zoom.
+        const auto anchorAfter = view->captureState().anchor;
+        QCOMPARE(anchorAfter.page, anchorBefore.page);
+        QVERIFY2(
+            std::abs((anchorBefore.position.y() - anchorAfter.position.y()) -
+                     160.0 / 4800.0) < .002,
+            qPrintable(QString("anchor moved %1")
+                           .arg(anchorBefore.position.y() -
+                                anchorAfter.position.y())));
     }
     void aboutDialog() {
         const auto originalVersion = QApplication::applicationVersion();

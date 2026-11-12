@@ -403,6 +403,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     NSMutableDictionary<NSNumber *, NSString *> *_sliceKeys;
     std::shared_ptr<std::atomic_bool> _cancel;
     std::uint64_t _generation, _request;
+    NSUInteger _renderedCrops;
     BOOL _failed;
     dispatch_source_t _memoryPressure;
 }
@@ -445,6 +446,9 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 }
 - (NSUInteger)cachedRasterBytes {
     return _bytes;
+}
+- (NSUInteger)renderedCrops {
+    return _renderedCrops;
 }
 - (void)setPageLayouts:(std::vector<preview::PageLayout>)pages {
     NSAssert(NSThread.isMainThread, @"Main thread required");
@@ -560,6 +564,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     const auto generation = _generation;
     PageRasterSource *source = _source;
     __weak PreviewHost *weakSelf = self;
+    ++_renderedCrops;
     dispatch_async(_queue, ^{
       @autoreleasepool {
           NativePageImage *raster =
@@ -658,20 +663,24 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
             [self dropSliceForPage:index];
             continue;
         }
-        // Snap to a device-pixel grid so small scrolls reuse the same crop.
-        const double grid = 256.0 / it->backingScale;
-        const double x0 = std::floor(NSMinX(wanted) / grid) * grid;
-        const double y0 = std::floor(NSMinY(wanted) / grid) * grid;
-        const double x1 = std::ceil(NSMaxX(wanted) / grid) * grid;
-        const double y1 = std::ceil(NSMaxY(wanted) / grid) * grid;
+        // Snap in page space, not in the viewport: the crop then depends only
+        // on where the reader is inside the page, so moving within the margin
+        // reuses the raster instead of rendering a new one per scroll step.
+        // Half a margin keeps the rounded crop inside the area the raster
+        // budget paid for while still covering most of a margin of travel.
+        const double grid = std::max(64.0, margin / 2);
+        const double x0 = NSMinX(wanted) - pageRect.origin.x;
+        const double y0 = NSMinY(wanted) - pageRect.origin.y;
+        const double x1 = NSMaxX(wanted) - pageRect.origin.x;
+        const double y1 = NSMaxY(wanted) - pageRect.origin.y;
         const double nx = std::clamp(
-            (x0 - pageRect.origin.x) / pageRect.size.width, 0.0, 1.0);
+            std::floor(x0 / grid) * grid / pageRect.size.width, 0.0, 1.0);
         const double ny = std::clamp(
-            (y0 - pageRect.origin.y) / pageRect.size.height, 0.0, 1.0);
+            std::floor(y0 / grid) * grid / pageRect.size.height, 0.0, 1.0);
         const double nx1 = std::clamp(
-            (x1 - pageRect.origin.x) / pageRect.size.width, 0.0, 1.0);
+            std::ceil(x1 / grid) * grid / pageRect.size.width, 0.0, 1.0);
         const double ny1 = std::clamp(
-            (y1 - pageRect.origin.y) / pageRect.size.height, 0.0, 1.0);
+            std::ceil(y1 / grid) * grid / pageRect.size.height, 0.0, 1.0);
         if (nx1 - nx < .001 || ny1 - ny < .001) {
             [self dropSliceForPage:index];
             continue;
@@ -2418,10 +2427,11 @@ class MacPdfView final : public PdfView {
         if (browseButton && [view_ usesBrowseTool]) {
             // Browse drags operate on the overlay directly, so they must reach
             // PDFView even while previews cover it. Consuming the press for a
-            // demand sync made every gesture after scrolling need two clicks.
-            if (queuedClick_ || session_.state() == preview::State::Syncing) {
-                if (type == NSEventTypeLeftMouseUp && queuedClick_)
-                    queuedRelease_ = event;
+            // demand sync made every gesture after scrolling need two clicks,
+            // and swallowing presses while a sync was still in flight dropped
+            // the start of a drag until PDFKit had caught up.
+            if (queuedClick_) {
+                if (type == NSEventTypeLeftMouseUp) queuedRelease_ = event;
                 return true;
             }
             if (type == NSEventTypeLeftMouseDown) [overlay_ stopMomentum];

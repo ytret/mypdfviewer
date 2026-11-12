@@ -56,9 +56,12 @@ Page rasters are bounded by a raster budget (8 Mpx, 4094 px per side); a whole
 page that would exceed it is drawn downscaled and stretched, which softens
 zoomed text. While previews are up, the reading area of such a page is refined
 by a second layer holding a device-resolution crop, positioned above the page
-raster. The crop covers the viewport plus a margin and is snapped to a
-device-pixel grid, so small scrolls reuse it and the page raster still covers
-everything outside it while a crop is pending. Native selection remains
+raster. The crop covers the viewport plus a margin and is snapped to a grid in
+page space, so moving within the margin reuses it instead of rendering per
+scroll step, and the page raster still covers everything outside it while a
+crop is pending. Browse presses are never swallowed while a demand sync is in
+flight; only a queued click replay owns the next press, so a drag always starts
+with the first movement. Native selection remains
 on the PDFDocument. Cache ownership is purged by AppKit memory-pressure events;
 visible layers retain their pixels. A worker retries failed rasters once and
 requests fallback synchronization after scrolling has stopped.
