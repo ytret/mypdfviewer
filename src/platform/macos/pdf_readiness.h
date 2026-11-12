@@ -50,6 +50,10 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal);
 /// document order.
 - (NSArray<NSNumber *> *)visiblePageIndexes;
 
+/// Actual page-layer bounds in PDFView coordinates, including PDFKit's pixel
+/// alignment. Returns NSZeroRect when the page layer is not available.
+- (NSRect)displayRectForPage:(PDFPage *)page;
+
 /// Evaluates one candidate signal against the current view state. Main thread
 /// only. Returns NO when the viewport cannot be measured.
 - (BOOL)isReadyForSignal:(PdfReadinessSignal)signal;

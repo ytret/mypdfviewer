@@ -27,7 +27,8 @@ std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
     NSUInteger upper = document.pageCount;
     while (lower < upper) {
         const auto middle = lower + (upper - lower) / 2;
-        const NSRect rect = pageRectInDocument(view, [document pageAtIndex:middle]);
+        const NSRect rect =
+            pageRectInDocument(view, [document pageAtIndex:middle]);
         if (NSIsEmptyRect(rect)) return std::nullopt;
         const bool before = flipped ? NSMaxY(rect) <= top : NSMinY(rect) >= top;
         if (before)
@@ -47,11 +48,12 @@ std::vector<NSUInteger> pagesInViewport(PDFView *view) {
     const NSRect visible = clip.documentVisibleRect;
     if (NSIsEmptyRect(visible)) return pages;
     const bool flipped = documentView.isFlipped;
-    const auto start = firstPageAtTop(
-        view, flipped ? NSMinY(visible) : NSMaxY(visible));
+    const auto start =
+        firstPageAtTop(view, flipped ? NSMinY(visible) : NSMaxY(visible));
     if (!start) return pages;
     for (auto index = *start; index < document.pageCount; ++index) {
-        const NSRect rect = pageRectInDocument(view, [document pageAtIndex:index]);
+        const NSRect rect =
+            pageRectInDocument(view, [document pageAtIndex:index]);
         if (NSIsEmptyRect(rect)) break;
         if (flipped ? NSMinY(rect) >= NSMaxY(visible)
                     : NSMaxY(rect) <= NSMinY(visible))
@@ -141,7 +143,8 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
     std::lock_guard lock(_drawLock);
     _draws.emplace_back(key, now);
     // The probe only serves bounded experiments.
-    if (_draws.size() > 8192) _draws.erase(_draws.begin(), _draws.begin() + 4096);
+    if (_draws.size() > 8192)
+        _draws.erase(_draws.begin(), _draws.begin() + 4096);
 }
 
 - (void)resetAtCurrentViewport {
@@ -161,7 +164,8 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
     PDFView *view = _view;
     if (!view) return @[];
     NSMutableArray<NSNumber *> *indexes = [NSMutableArray array];
-    for (NSUInteger index : pagesInViewport(view)) [indexes addObject:@(index)];
+    for (NSUInteger index : pagesInViewport(view))
+        [indexes addObject:@(index)];
     return indexes;
 }
 
@@ -172,6 +176,17 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
     return std::any_of(_draws.begin(), _draws.end(), [&](const auto &draw) {
         return draw.first == key && draw.second >= _resetTime;
     });
+}
+
+- (NSRect)displayRectForPage:(PDFPage *)page {
+    PDFView *view = _view;
+    NSView *document = view.documentView;
+    const NSRect rect = pageRectInDocument(view, page);
+    CALayer *layer = pageLayerAt(document.layer, rect);
+    if (!layer) return NSZeroRect;
+    return [view convertRect:[document.layer convertRect:layer.bounds
+                                               fromLayer:layer]
+                    fromView:document];
 }
 
 - (BOOL)isReadyForSignal:(PdfReadinessSignal)signal {

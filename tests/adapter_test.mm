@@ -122,7 +122,8 @@ namespace {
 QByteArray fixture(bool withOutline = true, int pages = 4,
                    const QByteArray &extra = {},
                    const QByteArray &font = "Helvetica",
-                   const QList<int> &rotations = {}) {
+                   const QList<int> &rotations = {},
+                   QSizeF pageSize = QSizeF(600, 800)) {
     QList<QByteArray> objects{
         "<< /Type /Catalog /Pages 2 0 R /Outlines 12 0 R /PageLabels << /Nums "
         "[0 << /S /r >> 2 << /S /D /St 20 >>] >> >>",
@@ -149,6 +150,13 @@ QByteArray fixture(bool withOutline = true, int pages = 4,
         "/First 14 0 R /Last 14 0 R /Count 1 >>",
         "<< /Title (Second section) /Parent 13 0 R /Dest [4 0 R /XYZ 0 800 0] "
         ">>"};
+    if (pageSize != QSizeF(600, 800))
+        for (auto &object : objects)
+            object.replace(
+                "/MediaBox [0 0 600 800]",
+                "/MediaBox [0 0 " +
+                    QByteArray::number(pageSize.width(), 'f', 4) + " " +
+                    QByteArray::number(pageSize.height(), 'f', 4) + "]");
     objects[6].replace("Helvetica", font);
     for (int index = 0; index < std::min(4, int(rotations.size())); ++index) {
         objects[2 + index].replace(" /Rotate 90", "");
@@ -1454,6 +1462,34 @@ class AdapterTest : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
         QCOMPARE(tab->view()->captureState().anchor.page, 12);
         QVERIFY(!NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
+
+        // Scrolling and a selection click must keep the same shadow-free
+        // page edges across the preview-to-PDFKit handoff.
+        QVERIFY(!pdf.pageShadowsEnabled);
+        tab->view()->setPointerTool(PointerTool::SelectText);
+        wheel();
+        QTest::qWait(250);
+        QVERIFY(!previewSurface(pdf).hidden);
+        for (CALayer *page in previewSurface(pdf).layer.sublayers)
+            QCOMPARE(page.shadowOpacity, 0.0f);
+        const NSPoint point = [pdf convertPoint:NSMakePoint(100, 100)
+                                         toView:nil];
+        for (NSEventType type :
+             {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+            [NSApp
+                sendEvent:[NSEvent mouseEventWithType:type
+                                             location:point
+                                        modifierFlags:0
+                                            timestamp:NSProcessInfo.processInfo
+                                                          .systemUptime
+                                         windowNumber:pdf.window.windowNumber
+                                              context:nil
+                                          eventNumber:1
+                                           clickCount:1
+                                             pressure:0]];
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        QVERIFY(!pdf.pageShadowsEnabled);
     }
     void pageNumberFollowsWheelScroll() {
         QTemporaryDir temp;
@@ -4013,6 +4049,344 @@ class AdapterTest : public QObject {
                 QVERIFY2(
                     images > 0,
                     "High-zoom capture must exercise temporary page images");
+            }
+        }
+    }
+    void endTextHandoff() {
+        // The final partial tile must share the full tiles' pixel grid.
+        // At 421% this italic footer crosses their horizontal boundary.
+        QTemporaryDir temp;
+        QFile file(temp.filePath("end-click.pdf"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture(false, 260,
+                           "BT /F1 8 Tf 174 36 Td (Copyright 2006 ARM Limited. "
+                           "All rights reserved.) Tj ET\n",
+                           "Helvetica-Oblique", {}, QSizeF(540, 648)));
+        file.close();
+        const auto realDocument =
+            qEnvironmentVariable("MYPDFVIEWER_END_DOCUMENT");
+        auto *tab = application_->openFile(
+            realDocument.isEmpty() ? file.fileName() : realDocument);
+        QVERIFY(tab);
+        auto *window = application_->windowFor(tab);
+        window->resize(1095, 923);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(window);
+        auto *pdf = native(tab->view());
+        auto click = [&] {
+            const auto point = [pdf convertPoint:NSMakePoint(20, 20)
+                                          toView:nil];
+            for (NSEventType type :
+                 {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp})
+                [NSApp
+                    postEvent:[NSEvent
+                                  mouseEventWithType:type
+                                            location:point
+                                       modifierFlags:0
+                                           timestamp:NSProcessInfo.processInfo
+                                                         .systemUptime
+                                        windowNumber:pdf.window.windowNumber
+                                             context:nil
+                                         eventNumber:1
+                                          clickCount:1
+                                            pressure:0]
+                      atStart:NO];
+        };
+        for (bool inverted : {false, true}) {
+            tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                        : AppearanceMode::Normal);
+            for (double zoom : {4.21, 4.37, 5.1}) {
+                QVERIFY(tab->navigate(
+                    {{0, {.5, .5}}, ZoomState{ZoomMode::Manual, zoom}}));
+                QTest::qWait(500);
+                click();
+                QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+                QTest::qWait(250);
+                [pdf.window makeFirstResponder:pdf];
+                [NSApp
+                    postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                     location:NSZeroPoint
+                                                modifierFlags:0
+                                                    timestamp:NSProcessInfo
+                                                                  .processInfo
+                                                                  .systemUptime
+                                                 windowNumber:pdf.window
+                                                                  .windowNumber
+                                                      context:nil
+                                                   characters:@"\uf72b"
+                                  charactersIgnoringModifiers:@"\uf72b"
+                                                    isARepeat:NO
+                                                      keyCode:119]
+                      atStart:NO];
+                QTRY_COMPARE(tab->view()->captureState().anchor.page, 259);
+                QTRY_VERIFY(!previewSurface(pdf).hidden);
+                QTest::qWait(500);
+                const auto preview = snapshot(pdf.superview);
+                const auto anchor = tab->view()->captureState().anchor;
+                click();
+                QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+                QTest::qWait(150);
+                const auto nativeImage = snapshot(pdf.superview);
+                QCOMPARE(tab->view()->captureState().anchor.position,
+                         anchor.position);
+                NSRect footer =
+                    [pdf convertRect:NSMakeRect(150, 30, 340, 25)
+                            fromPage:[pdf.document pageAtIndex:259]];
+                footer = [pdf.superview convertRect:footer fromView:pdf];
+                if (!pdf.superview.isFlipped)
+                    footer.origin.y =
+                        NSHeight(pdf.superview.bounds) - NSMaxY(footer);
+                const double backing = pdf.window.backingScaleFactor;
+                const QRect region = QRect(qCeil(NSMinX(footer) * backing),
+                                           qCeil(NSMinY(footer) * backing),
+                                           qFloor(NSWidth(footer) * backing),
+                                           qFloor(NSHeight(footer) * backing))
+                                         .intersected(nativeImage.rect());
+                QVERIFY(!region.isEmpty());
+                double error = 0;
+                int ink = 0;
+                for (int y = region.top(); y <= region.bottom(); ++y)
+                    for (int x = region.left(); x <= region.right(); ++x) {
+                        const int value = qGray(nativeImage.pixel(x, y));
+                        ink += inverted ? value > 128 : value < 128;
+                        error += std::abs(value - qGray(preview.pixel(x, y)));
+                    }
+                QVERIFY(ink > 100);
+                error /= region.width() * region.height();
+                qInfo() << "End footer mode/zoom/error" << inverted << zoom
+                        << error;
+                const auto output =
+                    qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+                if (!output.isEmpty()) {
+                    QDir().mkpath(output);
+                    const auto prefix = QString("%1/end-%2-%3")
+                                            .arg(output)
+                                            .arg(inverted)
+                                            .arg(zoom);
+                    preview.save(prefix + "-preview.png");
+                    nativeImage.save(prefix + "-native.png");
+                }
+                QVERIFY2(
+                    error < .5,
+                    "Footer changes across the final tile boundary on click");
+            }
+        }
+    }
+    void highZoomTextHandoff() {
+        // Compare fixed pane coordinates: cropping to PDFView itself would
+        // hide a movement of the native surface during the handoff.
+        QTemporaryDir temp;
+        QFile file(temp.filePath("zoom-click.pdf"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        // Fractional page dimensions and baselines exercise glyph snapping,
+        // including deep pages whose converted coordinates lose precision.
+        QByteArray textLines;
+        for (int line = 0; line < 36; ++line)
+            textLines += "BT /F1 9 Tf 50 " +
+                         QByteArray::number(675.0 - line * 10.125, 'f', 3) +
+                         " Td (Fractional baseline: thin strokes and "
+                         "antialiasing) Tj ET\n";
+        file.write(fixture(false, 28, textLines, "Times-Roman", {},
+                           QSizeF(595.28, 800.125)));
+        file.close();
+        auto *tab = application_->openFile(file.fileName());
+        QVERIFY(tab);
+        auto *window = application_->windowFor(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(window);
+        auto *pdf = native(tab->view());
+        const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+        if (!output.isEmpty()) QDir().mkpath(output);
+        for (bool inverted : {false, true}) {
+            tab->view()->setPointerTool(inverted ? PointerTool::SelectText
+                                                 : PointerTool::Browse);
+            tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                        : AppearanceMode::Normal);
+            const int index = inverted ? 26 : 25;
+            for (QSize size :
+                 {QSize(750, 923), QSize(1095, 923), QSize(1095, 600)}) {
+                window->resize(size);
+                QTest::qWait(150);
+                for (double zoom :
+                     {2.1, 2.5, 2.97, 3.0, std::nextafter(3.0, 0.0), 4.0}) {
+                    QVERIFY(tab->navigate(
+                        {{index, {0, 0}}, ZoomState{ZoomMode::Manual, zoom}}));
+                    QTest::qWait(150);
+                    QTRY_VERIFY(std::abs(pdf.scaleFactor - zoom) < .00001);
+                    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+                    // A second swipe must retain the same placement after the
+                    // first click has already aligned the native surface.
+                    for (int run = 0; run < (zoom == 2.1 ? 2 : 1); ++run) {
+                        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                            nullptr, kCGScrollEventUnitPixel, 1, -31);
+                        [scrollSurface(pdf)
+                            scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                        CFRelease(wheel);
+                        QTRY_VERIFY_WITH_TIMEOUT(
+                            sliceLayers(previewSurface(pdf)).count > 0, 2000);
+                        QTest::qWait(350);
+                        QVERIFY(!previewSurface(pdf).hidden);
+                        const QImage preview = snapshot(pdf.superview);
+                        const auto anchor = tab->view()->captureState().anchor;
+                        const NSPoint point =
+                            [pdf convertPoint:NSMakePoint(20, 20) toView:nil];
+                        for (NSEventType type : {NSEventTypeLeftMouseDown,
+                                                 NSEventTypeLeftMouseUp}) {
+                            [NSApp postEvent:
+                                       [NSEvent
+                                           mouseEventWithType:type
+                                                     location:point
+                                                modifierFlags:0
+                                                    timestamp:NSProcessInfo
+                                                                  .processInfo
+                                                                  .systemUptime
+                                                 windowNumber:pdf.window
+                                                                  .windowNumber
+                                                      context:nil
+                                                  eventNumber:1
+                                                   clickCount:1
+                                                     pressure:0]
+                                     atStart:NO];
+                        }
+                        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden,
+                                                 2000);
+                        QTest::qWait(150);
+                        const QImage nativeImage = snapshot(pdf.superview);
+                        QVERIFY(!preview.isNull() && !nativeImage.isNull());
+                        QCOMPARE(preview.size(), nativeImage.size());
+                        QCOMPARE(tab->view()->captureState().anchor.page,
+                                 anchor.page);
+                        QCOMPARE(tab->view()->captureState().anchor.position,
+                                 anchor.position);
+                        NSRect text =
+                            [pdf convertRect:NSMakeRect(45, 380, 400, 350)
+                                    fromPage:[pdf.document pageAtIndex:index]];
+                        text = [pdf.superview convertRect:text fromView:pdf];
+                        if (!pdf.superview.isFlipped)
+                            text.origin.y =
+                                NSHeight(pdf.superview.bounds) - NSMaxY(text);
+                        const double backing = pdf.window.backingScaleFactor;
+                        const QRect region =
+                            QRect(qCeil(NSMinX(text) * backing),
+                                  qCeil(NSMinY(text) * backing),
+                                  qFloor(NSWidth(text) * backing),
+                                  qFloor(NSHeight(text) * backing))
+                                .intersected(
+                                    nativeImage.rect().adjusted(8, 8, -8, -8));
+                        QVERIFY(!region.isEmpty());
+                        QPoint displacement;
+                        double best = std::numeric_limits<double>::infinity();
+                        for (int dy = -3; dy <= 3; ++dy)
+                            for (int dx = -3; dx <= 3; ++dx) {
+                                double error = 0;
+                                for (int y = region.top(); y <= region.bottom();
+                                     ++y)
+                                    for (int x = region.left();
+                                         x <= region.right(); ++x)
+                                        error += std::abs(
+                                            qGray(nativeImage.pixel(x, y)) -
+                                            qGray(
+                                                preview.pixel(x + dx, y + dy)));
+                                if (error < best) {
+                                    best = error;
+                                    displacement = QPoint(dx, dy);
+                                }
+                            }
+                        auto energy = [&](const QImage &image) {
+                            double sum = 0;
+                            for (int y = region.top(); y < region.bottom(); ++y)
+                                for (int x = region.left(); x < region.right();
+                                     ++x) {
+                                    const int value = qGray(image.pixel(x, y));
+                                    const int dx =
+                                        value - qGray(image.pixel(x + 1, y));
+                                    const int dy =
+                                        value - qGray(image.pixel(x, y + 1));
+                                    sum += dx * dx + dy * dy;
+                                }
+                            return sum;
+                        };
+                        const double nativeEnergy = energy(nativeImage);
+                        QVERIFY(nativeEnergy > 0);
+                        const double sharpness = energy(preview) / nativeEnergy;
+                        const double error =
+                            best / (region.width() * region.height());
+                        qInfo() << "Handoff "
+                                   "mode/size/zoom/run/offset/sharpness/error"
+                                << inverted << size << zoom << run
+                                << displacement << sharpness << error;
+                        if (!output.isEmpty()) {
+                            const auto prefix =
+                                QString("%1/handoff-%2-%3x%4-%5-%6")
+                                    .arg(output)
+                                    .arg(inverted)
+                                    .arg(size.width())
+                                    .arg(size.height())
+                                    .arg(zoom, 0, 'g', 17)
+                                    .arg(run);
+                            preview.save(prefix + "-preview.png");
+                            nativeImage.save(prefix + "-native.png");
+                        }
+                        // A whole-region match can hide a single shifted line.
+                        // Check each fractional baseline independently.
+                        int comparedLines = 0;
+                        for (int line = 0; line < 36; ++line) {
+                            const double baseline = 675.0 - line * 10.125;
+                            NSRect box = [pdf
+                                convertRect:NSMakeRect(48, baseline - 2, 350,
+                                                       9.5)
+                                   fromPage:[pdf.document pageAtIndex:index]];
+                            box = [pdf.superview convertRect:box fromView:pdf];
+                            if (!pdf.superview.isFlipped)
+                                box.origin.y = NSHeight(pdf.superview.bounds) -
+                                               NSMaxY(box);
+                            QRect band(qCeil(NSMinX(box) * backing),
+                                       qCeil(NSMinY(box) * backing),
+                                       qFloor(NSWidth(box) * backing),
+                                       qFloor(NSHeight(box) * backing));
+                            band.setLeft(std::max(band.left(), 4));
+                            band.setRight(std::min(band.right(),
+                                                   nativeImage.width() - 5));
+                            if (!nativeImage.rect()
+                                     .adjusted(4, 4, -4, -4)
+                                     .contains(band))
+                                continue;
+                            ++comparedLines;
+                            double bestLine =
+                                std::numeric_limits<double>::infinity();
+                            QPoint lineOffset;
+                            for (int dy = -2; dy <= 2; ++dy)
+                                for (int dx = -2; dx <= 2; ++dx) {
+                                    double difference = 0;
+                                    for (int y = band.top(); y <= band.bottom();
+                                         ++y)
+                                        for (int x = band.left();
+                                             x <= band.right(); ++x)
+                                            difference += std::abs(
+                                                qGray(nativeImage.pixel(x, y)) -
+                                                qGray(preview.pixel(x + dx,
+                                                                    y + dy)));
+                                    if (difference < bestLine) {
+                                        bestLine = difference;
+                                        lineOffset = QPoint(dx, dy);
+                                    }
+                                }
+                            QVERIFY2(
+                                lineOffset == QPoint(),
+                                qPrintable(QString("Text line %1 shifted by "
+                                                   "%2,%3 pixels at %4%")
+                                               .arg(line)
+                                               .arg(lineOffset.x())
+                                               .arg(lineOffset.y())
+                                               .arg(zoom * 100)));
+                        }
+                        QVERIFY(comparedLines > 0);
+                        QCOMPARE(displacement, QPoint());
+                        QVERIFY2(sharpness > .98 && sharpness < 1.05,
+                                 "Preview text changes sharpness when clicked");
+                        QVERIFY2(error < 2, "Preview text differs from PDFKit");
+                    }
+                }
             }
         }
     }

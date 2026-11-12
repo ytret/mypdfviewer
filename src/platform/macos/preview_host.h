@@ -20,6 +20,8 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view);
          towardFirst:(BOOL)towardFirst;
 - (void)setHandoffFailed:(BOOL)failed;
 - (void)purgeRasterCache;
+// Displayed page bounds in this surface's top-left coordinates.
+- (NSRect)frameForPageAtIndex:(NSUInteger)index;
 @property(nonatomic, copy) void (^pagesReady)(void);
 @property(nonatomic, readonly) NSUInteger displayedPageCount;
 @property(nonatomic, readonly) NSUInteger cachedRasterBytes;

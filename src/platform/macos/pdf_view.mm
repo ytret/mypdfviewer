@@ -125,6 +125,25 @@ std::pair<size_t, size_t> pageBitmapSize(NSSize size, double &scale) {
             static_cast<size_t>(std::ceil(h * scale - 1e-7))};
 }
 
+// PDFKit's tile transforms can differ from the requested scale by a few
+// floating-point units. Glyphs on pixel boundaries then snap differently from
+// the worker's tiles. Use the same device grid for both drawing paths.
+void alignPageRasterTransform(CGContextRef context) {
+    const auto original = CGContextGetCTM(context);
+    auto aligned = original;
+    const auto scale = [](double value) {
+        return std::round(value * 1e9) / 1e9;
+    };
+    aligned.a = scale(original.a);
+    aligned.b = scale(original.b);
+    aligned.c = scale(original.c);
+    aligned.d = scale(original.d);
+    aligned.tx = std::round(original.tx);
+    aligned.ty = std::round(original.ty);
+    CGContextConcatCTM(context, CGAffineTransformInvert(original));
+    CGContextConcatCTM(context, aligned);
+}
+
 void paintPageBitmap(CGContextRef context, size_t width, size_t height,
                      double scale, void (^draw)(CGContextRef)) {
     CGContextSetRGBFillColor(context, 1, 1, 1, 1);
@@ -285,6 +304,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
                                       page.pageRef, kCGPDFCropBox,
                                       CGRectMake(0, 0, size.width, size.height),
                                       0, true));
+      alignPageRasterTransform(context);
       CGContextDrawPDFPage(context, page.pageRef);
 
       if (inverted) invertBitmap(context);
@@ -362,11 +382,16 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
       CGContextTranslateCTM(context, -NSMinX(slice), -sliceTop);
       CGContextClipToRect(context, CGRectMake(NSMinX(slice), sliceTop,
                                               NSWidth(slice), NSHeight(slice)));
+      alignPageRasterTransform(context);
       CGContextDrawPDFPage(context, page.pageRef);
 
       if (inverted) invertBitmap(context);
     };
-    const NSSize sliceSize = NSMakeSize(NSWidth(slice), NSHeight(slice));
+    // Match the rounded layer height, including the final partial tile.
+    // Ceil adds a row at its top in the bottom-up bitmap and shifts glyphs
+    // below this boundary relative to the full tiles above it.
+    const NSSize sliceSize =
+        NSMakeSize(NSWidth(slice), std::round(NSHeight(slice) * scale) / scale);
     id pixels = drawScrollPageSurface(sliceSize, density, space, draw);
 
     if (!pixels)
@@ -501,6 +526,9 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 }
 - (NSUInteger)displayedPageCount {
     return _pages.count;
+}
+- (NSRect)frameForPageAtIndex:(NSUInteger)index {
+    return _pages[@(index)] ? _pages[@(index)].frame : NSZeroRect;
 }
 - (NSUInteger)cachedRasterBytes {
     return _bytes;
@@ -708,12 +736,9 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 
     if (!(pageWidth > 0) || !(pageHeight > 0)) return;
     CGRect seen = CGRectIntersection(pageRect, viewport);
-    // A sliver at a page break is not worth a full ring of tiles; the page
-    // raster already covers it and the page fills the viewport after one more
-    // scroll step.
-    const double tileOnScreen = tilePixels / layout.backingScale;
-
-    if (NSWidth(seen) < tileOnScreen || NSHeight(seen) < tileOnScreen) {
+    // A narrow pane still needs sharp text. Only skip pages that are entirely
+    // outside the viewport; a visible area smaller than one tile is valid.
+    if (CGRectIsEmpty(seen)) {
         [self dropTilesForPage:index];
 
         return;
@@ -1352,6 +1377,8 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     NSTrackingArea *_hoverTracking;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
+    CGContextSaveGState(context);
+    alignPageRasterTransform(context);
     const BOOL inverted = self.invertPageColors;
 
     if (inverted) {
@@ -1372,12 +1399,16 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         CGContextEndTransparencyLayer(context);
         CGContextRestoreGState(context);
     }
+    CGContextRestoreGState(context);
     [self reportTileDraw:page];
 }
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context {
+    CGContextSaveGState(context);
+    alignPageRasterTransform(context);
     [super drawPage:page toContext:context];
 
     if (self.invertPageColors) invertBitmap(context);
+    CGContextRestoreGState(context);
 }
 - (void)reportTileDraw:(PDFPage *)page {
     // PDFKit renders tiles on its own threads. The hook is nil unless a
@@ -2022,6 +2053,8 @@ class MacPdfView final : public PdfView {
     void installNativeView() {
         observers_ = [NSMutableArray new];
         view_ = [[ReadOnlyPDFView alloc] initWithFrame:host_.bounds];
+        // Match the shadow-free page layers used during scrolling.
+        [view_ enablePageShadows:NO];
         // PDFKit registers as a file drop target by default. Let the host
         // receive those drops so they open tabs in the reader window.
         [view_ unregisterDraggedTypes];
@@ -2718,6 +2751,9 @@ class MacPdfView final : public PdfView {
                                  fromView:clipView(view_)];
         __weak ReadOnlyPDFView *weakView = view_;
         preview_.pagesReady = ^{ [weakView completeResizeHandoff]; };
+        // Native pixel alignment must not move the scrolling surface.
+        frame.origin.x -= view_.frame.origin.x - host_.bounds.origin.x;
+        frame.origin.y -= view_.frame.origin.y - host_.bounds.origin.y;
         preview_.frame = frame;
         preview_.hidden = !session_.previewsVisible();
         [view_ setPreviewOffset:session_.offset()];
@@ -2822,17 +2858,55 @@ class MacPdfView final : public PdfView {
         [clip scrollToPoint:expectedOrigin_];
         [clip.enclosingScrollView reflectScrolledClipView:clip];
         applying_ = false;
+        alignmentAttempts_ = 0;
         [probe_ resetAtCurrentViewport];
     }
-    bool nativeReady() const {
-        return view_.document == expectedDocument_ &&
-               view_.scaleFactor == expectedScale_ &&
-               std::abs(clipView(view_).bounds.origin.x - expectedOrigin_.x) <
-                   .001 &&
-               std::abs(clipView(view_).bounds.origin.y - expectedOrigin_.y) <
-                   .001 &&
-               [probe_ isReadyForSignal:PdfReadinessSignalPageContents];
+    bool nativeReady() {
+        const bool ready =
+            view_.document == expectedDocument_ &&
+            view_.scaleFactor == expectedScale_ &&
+            std::abs(clipView(view_).bounds.origin.x - expectedOrigin_.x) <
+                .001 &&
+            std::abs(clipView(view_).bounds.origin.y - expectedOrigin_.y) <
+                .001 &&
+            [probe_ isReadyForSignal:PdfReadinessSignalPageContents];
+        if (!ready) return false;
+        NSRect expected = NSZeroRect, displayed = NSZeroRect;
+        double largestArea = 0;
+        for (unsigned index :
+             geometry_->visible(session_.offset(), viewport())) {
+            const NSRect frame = [preview_ frameForPageAtIndex:index];
+            const NSRect visible = NSIntersectionRect(frame, preview_.bounds);
+            const double area = NSWidth(visible) * NSHeight(visible);
+            if (area <= largestArea) continue;
+            const NSRect native =
+                [probe_ displayRectForPage:[view_.document pageAtIndex:index]];
+            if (NSIsEmptyRect(native)) continue;
+            expected = frame;
+            displayed = native;
+            largestArea = area;
+        }
+        if (NSIsEmptyRect(displayed)) return true;
+        const NSRect actual = [preview_ convertRect:displayed fromView:view_];
+        const double backing = view_.window.backingScaleFactor;
+        const auto delta =
+            preview::aligned({expected.origin.x - actual.origin.x,
+                              expected.origin.y - actual.origin.y},
+                             backing);
+        if (delta.x == 0 && delta.y == 0) return true;
+        if (alignmentAttempts_++ >= 4) return false;
+        // PDFKit snaps page views independently of its logical page rects.
+        // Align the page occupying most of the viewport, rather than a sliver
+        // at the previous page's bottom edge. Move the native surface by the
+        // remaining screen pixels without quantizing its scroll position a
+        // second time. AppKit coordinate conversion keeps input aligned too.
+        NSPoint origin = view_.frame.origin;
+        origin.x += delta.x;
+        origin.y += host_.isFlipped ? delta.y : -delta.y;
+        [view_ setFrameOrigin:origin];
+        return false;
     }
+
     void completeSync(bool ok) {
         syncTimer_.stop();
 
@@ -3214,6 +3288,7 @@ class MacPdfView final : public PdfView {
     std::uint64_t layoutGeneration_ = 0;
     QElapsedTimer clock_;
     QTimer syncTimer_, scrollIdle_;
+    int alignmentAttempts_ = 0;
     NSEvent *__strong queuedClick_, *__strong queuedRelease_;
     bool rasterFailure_ = false, replayingClick_ = false,
          updatingOverlay_ = false, towardFirst_ = false,
