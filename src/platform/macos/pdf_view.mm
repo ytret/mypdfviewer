@@ -279,6 +279,16 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
     return layouts;
 }
 
+// Bitmap dimensions include fractional edge padding. Preserve their pixel
+// pitch instead of stretching that padding across the entire paper layer.
+static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
+    page.contentsGravity = raster.rasterScale < raster.requestedScale
+                               ? kCAGravityResize
+                               : kCAGravityBottomLeft;
+    page.masksToBounds = YES;
+    page.contents = raster.pixels;
+}
+
 // Independent of PDFKit's private page-layer tree. All layer/cache work is
 // main-thread only.
 @implementation PreviewHost {
@@ -330,6 +340,9 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
 }
 - (NSUInteger)displayedPageCount {
     return _pages.count;
+}
+- (NSUInteger)cachedRasterBytes {
+    return _bytes;
 }
 - (void)setPageLayouts:(std::vector<preview::PageLayout>)pages {
     NSAssert(NSThread.isMainThread, @"Main thread required");
@@ -403,6 +416,7 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
         const auto size = preview::aligned(
             {it->crop.size.width, it->crop.size.height}, it->backingScale);
         page.frame = CGRectMake(a.x, a.y, size.x, size.y);
+        page.contentsScale = it->backingScale;
         page.backgroundColor =
             (inverted ? NSColor.blackColor : NSColor.whiteColor).CGColor;
         [requests addObject:index];
@@ -433,8 +447,7 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
         CALayer *page = _pages[index];
         if (![page.name isEqual:key]) page.contents = nil;
         page.name = key;
-        if (raster) page.contents = raster.pixels;
-        page.contentsGravity = kCAGravityResize;
+        if (raster) installPreviewRaster(page, raster);
         if (!raster && !page.contents) [missing addObject:index];
     }
     [self setHandoffFailed:_failed];
@@ -485,9 +498,12 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
                     host->_generation != generation ||
                     host->_request != request)
                     return;
-                double density = raster.rasterScale;
-                const auto [w, h] = pageBitmapSize(raster.bounds.size, density);
-                const size_t cost = w * h * 4;
+                CFTypeRef pixels = (__bridge CFTypeRef)raster.pixels;
+                const size_t cost =
+                    CFGetTypeID(pixels) == IOSurfaceGetTypeID()
+                        ? IOSurfaceGetAllocSize((IOSurfaceRef)pixels)
+                        : CGImageGetBytesPerRow((CGImageRef)pixels) *
+                              CGImageGetHeight((CGImageRef)pixels);
                 constexpr size_t budget = 128 * 1024 * 1024;
                 while (host->_bytes + cost > budget && host->_lru.count) {
                     NSString *oldest = host->_lru.firstObject;
@@ -504,7 +520,7 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
                 }
                 [CATransaction begin];
                 [CATransaction setDisableActions:YES];
-                host->_pages[index].contents = raster.pixels;
+                installPreviewRaster(host->_pages[index], raster);
                 host->_pages[index].sublayers = nil;
                 [CATransaction commit];
               });

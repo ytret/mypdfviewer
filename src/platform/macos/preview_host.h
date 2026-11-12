@@ -21,5 +21,6 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view);
 - (void)setHandoffFailed:(BOOL)failed;
 - (void)purgeRasterCache;
 @property(nonatomic, readonly) NSUInteger displayedPageCount;
+@property(nonatomic, readonly) NSUInteger cachedRasterBytes;
 @property(nonatomic, copy) void (^rasterFailed)(std::uint64_t generation);
 @end

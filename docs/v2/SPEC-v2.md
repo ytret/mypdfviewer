@@ -456,7 +456,8 @@ Measured on the 5,332-page A64 manual and the 16,825-page ARM manual at 120 Hz:
    pixel and sustained-scroll cases listed in section 14. Measure the section
    13 budgets on both large manuals at 120 Hz. Verify the short-pause restart
    with a physical mouse and trackpad and complete the interaction and visual
-   checks in section 14 before packaging v2.
+   checks in section 14 before packaging v2. Progress and reproducible commands
+   are recorded in [acceptance.md](acceptance.md).
 
 ## 16. Explicitly removed behavior
 
