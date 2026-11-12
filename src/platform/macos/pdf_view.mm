@@ -46,6 +46,9 @@
 - (BOOL)usesBrowseTool;
 - (void)setPointerTool:(PointerTool)tool;
 - (void)cancelPan;
+- (void)refreshHoverArea;
+- (void)setPreviewOffset:(preview::Point)preview;
+- (void)setNativeOffset:(preview::Point)native;
 - (void)setPaneResizeActive:(BOOL)active;
 - (void)finishResizePreview;
 @end
@@ -1213,6 +1216,14 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     NSEvent *_panPress;
     NSPoint _panOrigin;
     BOOL _panned;
+    PDFAreaOfInterest _hoverArea;
+    // The preview surface draws the document at one offset while the frozen
+    // PDFView still holds another. Hit tests must ask about the offset that is
+    // on screen, so both are kept here.
+    preview::Point _previewOffset;
+    preview::Point _nativeOffset;
+    BOOL _havePreviewOffset;
+    BOOL _haveNativeOffset;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     const BOOL inverted = self.invertPageColors;
@@ -1355,7 +1366,10 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 // being panned. Cursor rects own the state, so leaving the pane (or the window)
 // restores the arrow instead of leaving a grabbing hand behind.
 - (NSCursor *)browseCursor {
-    return _panPress ? NSCursor.closedHandCursor : NSCursor.openHandCursor;
+    if (_panPress) return NSCursor.closedHandCursor;
+    // A Browse click follows links, so hovering one promises that.
+    if (_hoverArea & kPDFLinkArea) return NSCursor.pointingHandCursor;
+    return NSCursor.openHandCursor;
 }
 - (void)updateBrowseCursor {
     if (_pointerTool != PointerTool::Browse) return;
@@ -1369,9 +1383,42 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (void)setCursorForAreaOfInterest:(PDFAreaOfInterest)area {
     if (_pointerTool == PointerTool::Browse)
-        [self updateBrowseCursor];
+        [self refreshHoverArea];
     else
         [super setCursorForAreaOfInterest:area];
+}
+- (void)setPreviewOffset:(preview::Point)preview {
+    _previewOffset = preview;
+    _havePreviewOffset = YES;
+}
+- (void)setNativeOffset:(preview::Point)native {
+    _nativeOffset = native;
+    _haveNativeOffset = YES;
+}
+// PDFKit hit-tests the frozen viewport, which may be showing a different part
+// of the document than the preview surface on top of it. Shift the point by the
+// difference between the two offsets so the answer describes what is visible.
+- (PDFAreaOfInterest)displayedAreaOfInterestAtPoint:(NSPoint)point {
+    NSPoint query = point;
+    if (_havePreviewOffset && _haveNativeOffset) {
+        query.x += _previewOffset.x - _nativeOffset.x;
+        query.y += _previewOffset.y - _nativeOffset.y;
+    }
+    return [self areaOfInterestForPoint:query];
+}
+// Preview handoffs move the page under a stationary pointer, and PDFKit only
+// re-tests the area of interest when the mouse moves. Ask again once the native
+// viewport has caught up so the cursor never describes where the page was.
+- (void)refreshHoverArea {
+    if (_pointerTool != PointerTool::Browse) return;
+    NSWindow *window = self.window;
+    if (!window.isKeyWindow) return;
+    const NSPoint point =
+        [self convertPoint:window.mouseLocationOutsideOfEventStream
+                  fromView:nil];
+    if (!NSPointInRect(point, self.visibleRect)) return;
+    _hoverArea = [self displayedAreaOfInterestAtPoint:point];
+    [self updateBrowseCursor];
 }
 - (BOOL)followLink:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
@@ -1633,6 +1680,7 @@ class MacPdfView final : public PdfView {
         connect(&scrollIdle_, &QTimer::timeout, this, [this] {
             session_.tick(now());
             if (session_.state() == preview::State::PreviewIdle) {
+                [view_ refreshHoverArea];
                 emit stateChanged();
                 if (rasterFailure_) {
                     rasterFailure_ = false;
@@ -2323,6 +2371,7 @@ class MacPdfView final : public PdfView {
                                  fromView:clipView(view_)];
         preview_.frame = frame;
         preview_.hidden = !session_.previewsVisible();
+        [view_ setPreviewOffset:session_.offset()];
         [preview_
             updateOffset:session_.offset()
                 viewport:viewport()
@@ -2421,6 +2470,7 @@ class MacPdfView final : public PdfView {
         expectedScale_ = view_.scaleFactor;
         applying_ = true;
         [clip scrollToPoint:expectedOrigin_];
+        [view_ setNativeOffset:p];
         [clip.enclosingScrollView reflectScrolledClipView:clip];
         applying_ = false;
         [probe_ resetAtCurrentViewport];
@@ -2458,6 +2508,7 @@ class MacPdfView final : public PdfView {
             [NSApp sendEvent:click];
             replayingClick_ = false;
         }
+        [view_ refreshHoverArea];
         emit stateChanged();
     }
     void demandSync() {

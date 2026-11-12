@@ -2330,6 +2330,109 @@ class AdapterTest : public QObject {
         QVERIFY2(soft <= 2,
                  qPrintable(QString("Edge smeared over %1 rows").arg(soft)));
     }
+    void browseLinkCursor() {
+        // Browse hovers with an open hand, a pointing hand over a link, and
+        // grabs the page only while panning. Form fields are not links.
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(false, 6), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 700);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        view->restoreState(
+            {{0, {0.1, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        auto *pdf = native(view.get());
+        QVERIFY(pdf);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 3000);
+        activateNativeWindow(&window);
+        view->setPointerTool(PointerTool::Browse);
+
+        PDFPage *page = [pdf.document pageAtIndex:0];
+        auto hoverPoint = [&](NSPoint pagePoint) {
+            return [pdf convertPoint:[pdf convertPoint:pagePoint fromPage:page]
+                              toView:nil];
+        };
+        auto mouseEvent = [&](NSEventType type, NSPoint point) {
+            return [NSEvent
+                mouseEventWithType:type
+                          location:point
+                     modifierFlags:0
+                         timestamp:NSProcessInfo.processInfo.systemUptime
+                      windowNumber:pdf.window.windowNumber
+                           context:nil
+                       eventNumber:1
+                        clickCount:1
+                          pressure:1];
+        };
+        // Keep the physical pointer on the event location: the cursor is
+        // re-tested from it, because PDFKit's own hit test describes the frozen
+        // viewport rather than the preview drawn over it.
+        auto sendMouse = [&](NSEventType type, NSPoint point) {
+            const NSPoint screen = [pdf.window convertPointToScreen:point];
+            QCursor::setPos(
+                qRound(screen.x),
+                qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+            QTest::qWait(20);
+            [pdf.window sendEvent:mouseEvent(type, point)];
+        };
+        // Synthetic mouse events are routed through the tracking view, so put
+        // the physical pointer inside the pane first, and restore it on exit.
+        const NSPoint paneCenter =
+            [pdf convertPoint:NSMakePoint(NSMidX(pdf.visibleRect),
+                                          NSMidY(pdf.visibleRect))
+                       toView:nil];
+        const QPoint savedCursor = QCursor::pos();
+        auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
+        const NSPoint centerScreen =
+            [pdf.window convertPointToScreen:paneCenter];
+        QCursor::setPos(qRound(centerScreen.x),
+                        qRound(NSMaxY(NSScreen.screens.firstObject.frame) -
+                               centerScreen.y));
+        QTest::qWait(50);
+
+        // /Dest link, then the read-only form widget, then bare paper.
+        const NSPoint link = hoverPoint(NSMakePoint(100, 625));
+        sendMouse(NSEventTypeMouseMoved, link);
+        QVERIFY2(NSCursor.currentCursor == NSCursor.pointingHandCursor,
+                 "a link must show the pointing hand");
+        sendMouse(NSEventTypeMouseMoved, hoverPoint(NSMakePoint(100, 525)));
+        QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
+                 "a form field must not show the pointing hand");
+        sendMouse(NSEventTypeMouseMoved, hoverPoint(NSMakePoint(450, 300)));
+        QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
+                 "bare paper must not show the pointing hand");
+
+        // Pressing anywhere in Browse mode grabs the page.
+        sendMouse(NSEventTypeMouseMoved, link);
+        sendMouse(NSEventTypeLeftMouseDown, link);
+        QVERIFY2(NSCursor.currentCursor == NSCursor.closedHandCursor,
+                 "a pan press on a link must grab the page");
+        sendMouse(NSEventTypeLeftMouseUp, link);
+        QVERIFY2(NSCursor.currentCursor == NSCursor.pointingHandCursor,
+                 "the link must reopen the finger after the press");
+
+        // A wheel scroll moves the page under the stationary pointer, and
+        // PDFKit only re-tests the area of interest when the mouse moves. The
+        // handoff must re-test so the cursor describes the new content.
+        const auto anchorBefore = view->captureState().anchor;
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -600);
+        CGEventSetLocation(
+            wheel, NSPointToCGPoint([pdf.window convertPointToScreen:link]));
+        [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            std::abs(view->captureState().anchor.position.y() -
+                     anchorBefore.position.y()) > .1,
+            3000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            NSCursor.currentCursor == NSCursor.openHandCursor, 3000);
+    }
     void browsePanAfterZoom() {
         // Panning must follow the pointer from the first event, even at a zoom
         // where every page needs a sharp crop. Crops are snapped in page space,
