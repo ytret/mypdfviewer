@@ -2344,6 +2344,76 @@ class AdapterTest : public QObject {
         QVERIFY2(soft <= 2,
                  qPrintable(QString("Edge smeared over %1 rows").arg(soft)));
     }
+    void browseCursorAfterFill() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("cursor-fill.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture(false, 6));
+        file.close();
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        auto *window = application_->windowFor(tab);
+        window->resize(880, 700);
+        activateNativeWindow(window);
+        QTRY_VERIFY(tab->view()->isReady());
+        auto *pdf = native(tab->view());
+        tab->view()->setPointerTool(PointerTool::Browse);
+        tab->view()->restoreState(
+            {{0, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        QTRY_VERIFY(previewSurface(pdf).hidden);
+
+        const QPoint savedCursor = QCursor::pos();
+        auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
+        auto sendMouse = [&](NSEventType type, NSPoint pagePoint) {
+            PDFPage *page = [pdf.document pageAtIndex:0];
+            const NSPoint point = [pdf convertPoint:[pdf convertPoint:pagePoint
+                                                             fromPage:page]
+                                             toView:nil];
+            const NSPoint screen = [pdf.window convertPointToScreen:point];
+            QCursor::setPos(
+                qRound(screen.x),
+                qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+            [NSApp
+                sendEvent:[NSEvent mouseEventWithType:type
+                                             location:point
+                                        modifierFlags:0
+                                            timestamp:NSProcessInfo.processInfo
+                                                          .systemUptime
+                                         windowNumber:pdf.window.windowNumber
+                                              context:nil
+                                          eventNumber:1
+                                           clickCount:1
+                                             pressure:1]];
+            // Check the settled cursor: a direct set can flash the right hand
+            // before AppKit replaces it when cursor rectangles are disabled.
+            QTest::qWait(100);
+        };
+        // Exercise the native menu resize action in both directions. The
+        // application shell matters: a bare adapter window does not reproduce
+        // the disabled cursor rectangles left after the live resize handoff.
+        for (int cycle = 0; cycle < 2; ++cycle) {
+            const NSRect before = pdf.window.frame;
+            [pdf.window performZoom:nil];
+            QTRY_VERIFY(!NSEqualRects(before, pdf.window.frame));
+            QTRY_VERIFY(!pdf.window.inLiveResize);
+            QTRY_VERIFY(pdf.window.areCursorRectsEnabled);
+            sendMouse(NSEventTypeMouseMoved, NSMakePoint(450, 700));
+            QVERIFY(NSCursor.currentCursor == NSCursor.openHandCursor);
+            sendMouse(NSEventTypeLeftMouseDown, NSMakePoint(450, 700));
+            QVERIFY(NSCursor.currentCursor == NSCursor.closedHandCursor);
+            sendMouse(NSEventTypeLeftMouseUp, NSMakePoint(450, 700));
+            QVERIFY(NSCursor.currentCursor == NSCursor.openHandCursor);
+            sendMouse(NSEventTypeMouseMoved, NSMakePoint(100, 625));
+            QVERIFY(NSCursor.currentCursor == NSCursor.pointingHandCursor);
+        }
+        tab->view()->setPointerTool(PointerTool::SelectText);
+        PDFPage *page = [pdf.document pageAtIndex:0];
+        const NSRect letter = [page characterBoundsAtIndex:0];
+        sendMouse(NSEventTypeMouseMoved,
+                  NSMakePoint(NSMidX(letter), NSMidY(letter)));
+        QVERIFY(NSCursor.currentCursor == NSCursor.IBeamCursor);
+    }
     void browseLinkCursor() {
         // Browse hovers with an open hand, a pointing hand over a link, and
         // grabs the page only while panning. Form fields are not links.
@@ -4797,6 +4867,8 @@ class AdapterTest : public QObject {
         QCOMPARE(menu->actions()[0]->text(), QString("Collapse section"));
         QCOMPARE(menu->actions()[1]->text(), QString("Expand subsections"));
         QCOMPARE(menu->actions()[2]->text(), QString("Collapse subsections"));
+        tree->setExpanded(root, false);
+        QVERIFY(!tree->isExpanded(root));
         trigger(menu, 1);
         QVERIFY(tree->isExpanded(root));
         QVERIFY(tree->isExpanded(child));

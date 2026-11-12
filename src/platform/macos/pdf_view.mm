@@ -1454,6 +1454,11 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 
     if (!_paneResize) [self finishResizePreview];
     [CATransaction commit];
+    // PDFKit's resize handoff can leave cursor rectangles disabled after a
+    // native Fill/Zoom action. Restore tracking after the final geometry so
+    // AppKit does not replace a briefly displayed hand with the arrow.
+    [self.window enableCursorRects];
+    [self refreshHoverArea];
 }
 - (void)setPaneResizeActive:(BOOL)active {
     _paneResize = active;
