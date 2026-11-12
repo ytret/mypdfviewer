@@ -7,6 +7,7 @@
 #include "platform/macos/pdf_readiness.h"
 #include "platform/macos/preview_host.h"
 #include <QAction>
+#include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QCursor>
 #include <QDoubleSpinBox>
@@ -19,6 +20,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
@@ -2024,7 +2026,7 @@ class AdapterTest : public QObject {
             QTest::mouseRelease(handle, Qt::LeftButton, {},
                                 handle->rect().center());
             QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
-            QVERIFY([NSStringFromClass(host.subviews.lastObject.class)
+            QTRY_VERIFY([NSStringFromClass(host.subviews.lastObject.class)
                 isEqualToString:@"OverlayScrollView"]);
             QCOMPARE(tab->view()->captureState().zoom.mode, mode);
             if (mode == ZoomMode::Manual)
@@ -2196,13 +2198,18 @@ class AdapterTest : public QObject {
             QVERIFY(std::abs(row - scrolled) <= 24);
         }
         const auto handoff = view->captureState().anchor;
+        NSView *cover = host.subviews.lastObject;
         [pdf viewDidEndLiveResize];
+        // Updating geometry clears the sibling raster layers and starts an
+        // asynchronous render. The existing cover must survive that gap.
+        QVERIFY(cover.superview == host);
         QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
         QCOMPARE(view->captureState().anchor.page, anchor.page);
         QVERIFY(std::abs(view->captureState().anchor.position.y() -
                          handoff.position.y()) < .002);
         QVERIFY(std::abs(markerRow(snapshot(host)) -
                          (288.0 - handoff.position.y() * 800.0) * scale) <= 3);
+        QTRY_VERIFY_WITH_TIMEOUT(cover.superview == nil, 5000);
     }
     void zoomedCropsStaySharp() {
         // A whole page at high zoom cannot fit the raster budget, so previews
@@ -4721,6 +4728,125 @@ class AdapterTest : public QObject {
         QTRY_COMPARE(opened->view()->currentPage(), 4);
         QCOMPARE(tab->captureState().anchor.page, departure.anchor.page);
         QCOMPARE(tree->currentIndex(), selection);
+    }
+
+    void outlineExpansionMenu() {
+        QString error;
+        auto source = preparePdfDocumentBytes(fixture(), 1, error);
+        QVERIFY2(source, qPrintable(error));
+        QVector<OutlineNode> outline{
+            {1,
+             "Root",
+             {},
+             {{2,
+               "Child",
+               {},
+               {{3, "Grandchild", {}, {{4, "Leaf", {}, {}}}}}}}},
+            {5, "Other", {}, {{6, "Other leaf", {}, {}}}}};
+        auto document = std::make_shared<DocumentRecord>();
+        document->revision = std::make_shared<PdfDocument>(
+            1, source->bytes(), source->pageLabels(), std::move(outline));
+        document->outline = std::make_shared<OutlineModel>(document->revision);
+        DocumentRegistry registry;
+        TabController tab(document, registry);
+        tab.resize(900, 700);
+        tab.show();
+        if (!tab.sidebarVisible()) tab.toggleSidebar();
+        auto *tree = tab.findChild<QTreeView *>();
+        QVERIFY(tree);
+        QTRY_VERIFY(tab.view()->isReady());
+        const auto root = tree->model()->index(0, 0);
+        const auto child = tree->model()->index(0, 0, root);
+        const auto grandchild = tree->model()->index(0, 0, child);
+        const auto other = tree->model()->index(1, 0);
+        tree->collapseAll();
+        const auto point = tree->visualRect(root).center();
+        for (bool expanded : {false, true}) {
+            tree->setExpanded(root, expanded);
+            QTest::mouseClick(tree->viewport(), Qt::RightButton, {}, point);
+            QTest::mouseDClick(tree->viewport(), Qt::RightButton, {}, point);
+            QCOMPARE(tree->isExpanded(root), expanded);
+        }
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, point);
+        QTest::mouseDClick(tree->viewport(), Qt::LeftButton, {}, point);
+        QVERIFY(!tree->isExpanded(root));
+        auto openMenu = [&](const QModelIndex &index) {
+            const auto at = tree->visualRect(index).center();
+            QContextMenuEvent event(QContextMenuEvent::Mouse, at,
+                                    tree->viewport()->mapToGlobal(at));
+            QApplication::sendEvent(tree->viewport(), &event);
+            return tree->findChild<QMenu *>();
+        };
+        auto trigger = [](QMenu *menu, int action) {
+            menu->actions()[action]->trigger();
+            menu->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        };
+        auto *menu = openMenu(root);
+        QVERIFY(menu);
+        QCOMPARE(menu->actions()[0]->text(), QString("Expand section"));
+        trigger(menu, 0);
+        QVERIFY(tree->isExpanded(root));
+        QVERIFY(!tree->isExpanded(child));
+        menu = openMenu(root);
+        QCOMPARE(menu->actions()[0]->text(), QString("Collapse section"));
+        QCOMPARE(menu->actions()[1]->text(), QString("Expand subsections"));
+        QCOMPARE(menu->actions()[2]->text(), QString("Collapse subsections"));
+        trigger(menu, 1);
+        QVERIFY(tree->isExpanded(root));
+        QVERIFY(tree->isExpanded(child));
+        QVERIFY(tree->isExpanded(grandchild));
+        QVERIFY(!tree->isExpanded(other));
+        trigger(openMenu(root), 2);
+        QVERIFY(tree->isExpanded(root));
+        QVERIFY(!tree->isExpanded(child));
+        QVERIFY(!tree->isExpanded(grandchild));
+        menu = openMenu(child);
+        QVERIFY(menu->actions()[0]->isEnabled());
+        trigger(menu, 0);
+        const auto leaf = tree->model()->index(0, 0, grandchild);
+        tree->expand(grandchild);
+        menu = openMenu(leaf);
+        QVERIFY(menu);
+        for (int action = 0; action < 3; ++action)
+            QVERIFY(!menu->actions()[action]->isEnabled());
+        QVERIFY(menu->actions()[3]->isSeparator());
+        QCOMPARE(menu->actions()[4]->text(), QString("Expand all"));
+        QCOMPARE(menu->actions()[5]->text(), QString("Collapse all"));
+        QVERIFY(menu->actions()[4]->isEnabled());
+        QVERIFY(menu->actions()[5]->isEnabled());
+        trigger(menu, 4);
+        for (const auto &index : {root, child, grandchild, other})
+            QVERIFY(tree->isExpanded(index));
+        trigger(openMenu(leaf), 5);
+        for (const auto &index : {root, child, grandchild, other})
+            QVERIFY(!tree->isExpanded(index));
+        auto *pdf = native(tab.view());
+        QVERIFY(pdf);
+        const auto at = [pdf convertPoint:NSMakePoint(100, 100) toView:nil];
+        for (const auto type :
+             {NSEventTypeLeftMouseDown, NSEventTypeRightMouseDown,
+              NSEventTypeOtherMouseDown}) {
+            menu = openMenu(root);
+            QVERIFY(menu);
+            QTRY_VERIFY(menu->isVisible());
+            QVERIFY(QApplication::activePopupWidget() == menu);
+            NSEvent *press = [NSEvent
+                mouseEventWithType:type
+                          location:at
+                     modifierFlags:0
+                         timestamp:NSProcessInfo.processInfo.systemUptime
+                      windowNumber:pdf.window.windowNumber
+                           context:nil
+                       eventNumber:1
+                        clickCount:1
+                          pressure:1];
+            QPointer<QMenu> popup(menu);
+            [NSApp sendEvent:press];
+            QTRY_VERIFY(!popup || !popup->isVisible());
+            QVERIFY(!QApplication::activePopupWidget());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
     }
 
     void outlineFollowsReading() {

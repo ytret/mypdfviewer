@@ -52,6 +52,7 @@
 @property(nonatomic, copy) preview::Point (^nativeOffsetProvider)(void);
 - (void)setPaneResizeActive:(BOOL)active;
 - (void)finishResizePreview;
+- (void)completeResizeHandoff;
 @end
 
 namespace {
@@ -454,6 +455,12 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     if (_cancel) _cancel->store(true);
     if (_memoryPressure) dispatch_source_cancel(_memoryPressure);
 }
+- (void)reportPagesReady {
+    if (!_pages.count) return;
+    for (CALayer *page in _pages.allValues)
+        if (!page.contents) return;
+    if (self.pagesReady) self.pagesReady();
+}
 - (NSUInteger)displayedPageCount {
     return _pages.count;
 }
@@ -811,6 +818,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         [NSString stringWithFormat:@"%@:%a:%@:%d:%llu", requests, scale,
                                    space.ICCProfileData, inverted,
                                    (unsigned long long)generation];
+    [self reportPagesReady];
     if ([_signature isEqual:signature]) return;
     _signature = signature;
     if (_cancel) _cancel->store(true);
@@ -858,6 +866,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                 [CATransaction setDisableActions:YES];
                 installPreviewRaster(host->_pages[index], raster);
                 host->_pages[index].sublayers = nil;
+                [host reportPagesReady];
                 [CATransaction commit];
               });
           }
@@ -1211,6 +1220,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 
 @implementation ReadOnlyPDFView {
     ResizePreview *_resizePreview;
+    ResizePreview *_resizeHandoffPreview;
     BOOL _liveResize;
     BOOL _paneResize;
     PointerTool _pointerTool;
@@ -1296,6 +1306,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
                                                           state:*state];
         if (_resizePreview) {
             _resizePreview.anchorSource = self.currentAnchor;
+            [self completeResizeHandoff];
             [self.superview addSubview:_resizePreview
                             positioned:NSWindowAbove
                             relativeTo:nil];
@@ -1327,10 +1338,19 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     if (!_resizePreview) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    [self setNativeFrameSize:_resizePreview.frame.size];
-    [_resizePreview removeFromSuperview];
+    [_resizePreview resizeTo:_resizePreview.frame.size];
+    const NSSize size = _resizePreview.frame.size;
+    // Geometry is ready before PDFKit tiles or sibling rasters are drawable.
+    // Keep the composed pages above both until the native readiness barrier.
+    [self completeResizeHandoff];
+    _resizeHandoffPreview = _resizePreview;
     _resizePreview = nil;
+    [self setNativeFrameSize:size];
     [CATransaction commit];
+}
+- (void)completeResizeHandoff {
+    [_resizeHandoffPreview removeFromSuperview];
+    _resizeHandoffPreview = nil;
 }
 - (void)layout {
     [super layout];
@@ -1388,8 +1408,10 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     // Never overwrite the cursor belonging to another view or window.
     NSWindow *window = self.window;
     if (!window.isKeyWindow ||
-        !NSPointInRect([self convertPoint:window.mouseLocationOutsideOfEventStream
-                                fromView:nil], self.visibleRect))
+        !NSPointInRect([self
+                           convertPoint:window.mouseLocationOutsideOfEventStream
+                               fromView:nil],
+                       self.visibleRect))
         return;
     [self.browseCursor set];
 }
@@ -1431,8 +1453,9 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     }
     // Cursor updates can run inside AppKit's structural update cycle. Set the
     // cursor directly here without invalidating cursor rects again.
-    NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream
-                             fromView:nil];
+    NSPoint point =
+        [self convertPoint:self.window.mouseLocationOutsideOfEventStream
+                  fromView:nil];
     if (!self.window.isKeyWindow || !NSPointInRect(point, self.visibleRect))
         return;
     _hoverArea = [self displayedAreaOfInterestAtPoint:point];
@@ -1469,8 +1492,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         query.x += _previewOffset.x - native.x;
         // Scroll offsets grow downward; PDFView normally grows upward.
         // Applying the same sign would move the hit region against the page.
-        query.y += (self.isFlipped ? 1 : -1) *
-                   (_previewOffset.y - native.y);
+        query.y += (self.isFlipped ? 1 : -1) * (_previewOffset.y - native.y);
     }
     return [self areaOfInterestForPoint:query];
 }
@@ -1969,6 +1991,7 @@ class MacPdfView final : public PdfView {
         overlay_.inputBegan = nil;
         overlay_.acceptWheel = nil;
         preview_.rasterFailed = nil;
+        preview_.pagesReady = nil;
         [preview_ removeFromSuperview];
         preview_ = nil;
         [overlay_ removeFromSuperview];
@@ -2010,6 +2033,7 @@ class MacPdfView final : public PdfView {
         clearGestureZoom();
         [view_ finishResizePreview];
         demandSync();
+        [view_ completeResizeHandoff];
         ready_ = false;
         middleDragY_.reset();
         appliedAnchor_.reset();
@@ -2456,6 +2480,8 @@ class MacPdfView final : public PdfView {
         if (!geometry_ || !preview_) return;
         NSRect frame = [host_ convertRect:clipView(view_).bounds
                                  fromView:clipView(view_)];
+        __weak ReadOnlyPDFView *weakView = view_;
+        preview_.pagesReady = ^{ [weakView completeResizeHandoff]; };
         preview_.frame = frame;
         preview_.hidden = !session_.previewsVisible();
         [view_ setPreviewOffset:session_.offset()];
@@ -2582,6 +2608,7 @@ class MacPdfView final : public PdfView {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         preview_.hidden = YES;
+        [view_ completeResizeHandoff];
         // With the previews gone the native viewport is what the reader sees,
         // so the hit-test offset must collapse to zero.
         [view_ setPreviewOffset:session_.offset()];
@@ -2610,6 +2637,21 @@ class MacPdfView final : public PdfView {
         if (sync_->demand(now())) syncTimer_.start();
     }
     bool routeInput(NSEvent *event) {
+        const bool mouseDown = event.type == NSEventTypeLeftMouseDown ||
+                               event.type == NSEventTypeRightMouseDown ||
+                               event.type == NSEventTypeOtherMouseDown;
+        if (mouseDown && isVisible() && event.window == view_.window) {
+            const auto point = [host_ convertPoint:event.locationInWindow
+                                          fromView:nil];
+            if (NSPointInRect(point, host_.bounds)) {
+                // Foreign native views bypass Qt's popup mouse handling.
+                // Consume the outside press just as a Qt widget would.
+                if (auto *popup = QApplication::activePopupWidget()) {
+                    popup->close();
+                    return true;
+                }
+            }
+        }
         if (replayingClick_ || !ready_ || !geometry_ || !isVisible() ||
             event.window != view_.window)
             return false;

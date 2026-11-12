@@ -20,6 +20,7 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view);
          towardFirst:(BOOL)towardFirst;
 - (void)setHandoffFailed:(BOOL)failed;
 - (void)purgeRasterCache;
+@property(nonatomic, copy) void (^pagesReady)(void);
 @property(nonatomic, readonly) NSUInteger displayedPageCount;
 @property(nonatomic, readonly) NSUInteger cachedRasterBytes;
 // Number of device-resolution crops rendered for the reading area. Stays flat

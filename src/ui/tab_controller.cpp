@@ -3,6 +3,7 @@
 #include "tab_controller.h"
 #include <QApplication>
 #include <QCache>
+#include <QContextMenuEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -13,6 +14,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
@@ -67,6 +69,61 @@ class OutlineTree final : public QTreeView {
     }
 
   protected:
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        if (event->button() != Qt::LeftButton) {
+            event->accept();
+            return;
+        }
+        QTreeView::mouseDoubleClickEvent(event);
+    }
+
+    void contextMenuEvent(QContextMenuEvent *event) override {
+        const QPersistentModelIndex index =
+            event->reason() == QContextMenuEvent::Keyboard
+                ? currentIndex()
+                : indexAt(event->pos());
+        if (!index.isValid()) return;
+        auto *menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        const bool expanded = isExpanded(index);
+        auto *section = menu->addAction(expanded ? tr("Collapse section")
+                                                 : tr("Expand section"));
+        section->setEnabled(model()->hasChildren(index));
+        connect(section, &QAction::triggered, this, [this, index, expanded] {
+            if (index.isValid()) setExpanded(index, !expanded);
+        });
+        for (const bool expand : {true, false}) {
+            auto *action = menu->addAction(expand ? tr("Expand subsections")
+                                                  : tr("Collapse subsections"));
+            bool hasSubsections = false;
+            for (int row = 0; row < model()->rowCount(index); ++row)
+                hasSubsections |=
+                    model()->hasChildren(model()->index(row, 0, index));
+            action->setEnabled(hasSubsections);
+            connect(action, &QAction::triggered, this, [this, index, expand] {
+                if (!index.isValid()) return;
+                // Change descendants without changing the section itself.
+                QList<QModelIndex> pending{index};
+                while (!pending.isEmpty()) {
+                    const auto parent = pending.takeLast();
+                    for (int row = 0; row < model()->rowCount(parent); ++row) {
+                        const auto child = model()->index(row, 0, parent);
+                        if (!model()->hasChildren(child)) continue;
+                        setExpanded(child, expand);
+                        pending.append(child);
+                    }
+                }
+            });
+        }
+        menu->addSeparator();
+        connect(menu->addAction(tr("Expand all")), &QAction::triggered, this,
+                &QTreeView::expandAll);
+        connect(menu->addAction(tr("Collapse all")), &QAction::triggered, this,
+                &QTreeView::collapseAll);
+        menu->popup(event->globalPos());
+        event->accept();
+    }
+
     int sizeHintForColumn(int column) const override {
         // Keep short rows clickable across the full sidebar width.
         return std::max(viewport()->width(),
