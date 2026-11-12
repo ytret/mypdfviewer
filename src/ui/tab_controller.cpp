@@ -549,10 +549,25 @@ void TabController::filterOutline(const QString &text) {
 }
 void TabController::updateOutline() {
     if (!isLoaded() || filtering_ || !document_->outline) return;
+    const auto index = filter_->mapFromSource(
+        document_->outline->section(captureState().anchor));
+    if (!index.isValid()) {
+        tree_->selectionModel()->clearCurrentIndex();
+        return;
+    }
+    if (index == tree_->currentIndex()) return;
+    // The section matching the reading position is usually nested, and
+    // QTreeView cannot scroll to a row inside a collapsed branch. Reveal the
+    // branch so the contents panel follows the page instead of silently
+    // highlighting an invisible row.
+    for (auto parent = index.parent(); parent.isValid();
+         parent = parent.parent()) {
+        if (!tree_->isExpanded(parent)) tree_->setExpanded(parent, true);
+    }
     tree_->selectionModel()->setCurrentIndex(
-        filter_->mapFromSource(
-            document_->outline->section(captureState().anchor)),
-        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    // Setting the current index does not move the tree on its own.
+    tree_->scrollTo(index, QAbstractItemView::PositionAtCenter);
 }
 bool TabController::eventFilter(QObject *watched, QEvent *event) {
     if (watched == splitter_->handle(1)) {

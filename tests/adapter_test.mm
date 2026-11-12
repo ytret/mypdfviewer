@@ -26,6 +26,7 @@
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QStyleHints>
@@ -4504,6 +4505,77 @@ class AdapterTest : public QObject {
         clickLink(pdf, 0);
         QTRY_VERIFY(!page->hasFocus());
         QTRY_COMPARE(page->text(), QString("21"));
+    }
+    void outlineFollowsReading() {
+        // The contents panel selects the section at the reading position and
+        // reveals it: a matching section nested under a collapsed branch is
+        // invisible until its ancestors open, and QTreeView cannot scroll to
+        // it.
+        QTemporaryDir temp;
+        auto path = temp.filePath("outline.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        // Six pages, so the reading position can pass the last section.
+        file.write(fixture(true, 6));
+        file.close();
+        auto &app = *application_;
+        auto *window = app.createWindow();
+        auto *tab = app.openFile(path, window);
+        auto *view = tab->view();
+        QTRY_VERIFY(view->isReady());
+        activateNativeWindow(window);
+        QTRY_VERIFY(window->isActiveWindow());
+        if (!tab->sidebarVisible()) tab->toggleSidebar();
+        auto *tree = tab->findChild<QTreeView *>();
+        QVERIFY(tree);
+        // The fixture's sections start at page 1, nested under a collapsed
+        // branch, and the first page belongs to none of them.
+        const auto branch = tree->model()->index(0, 0);
+        QVERIFY(branch.isValid());
+        QCOMPARE(branch.data().toString(), QString("Last section"));
+        QVERIFY(!tree->isExpanded(branch));
+        QVERIFY(!tree->currentIndex().isValid());
+
+        tab->restoreState(
+            {{1, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        QTRY_COMPARE_WITH_TIMEOUT(tab->captureState().anchor.page, 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(tree->currentIndex().isValid(), 5000);
+        const auto nested = tree->currentIndex();
+        QCOMPARE(nested.data().toString(), QString("Second section"));
+        QVERIFY2(tree->isExpanded(tree->model()->index(0, 0)),
+                 "the matching branch must be revealed");
+        QVERIFY2(!tree->visualRect(nested).isEmpty(),
+                 "the matching section must be visible in the sidebar");
+
+        // A wheel scroll moves the selection with the page.
+        auto *pdf = native(view);
+        const NSPoint center =
+            [pdf convertPoint:NSMakePoint(NSMidX(pdf.visibleRect),
+                                          NSMidY(pdf.visibleRect))
+                       toView:nil];
+        auto wheel = [&](int pixels) {
+            CGEventRef event = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, pixels);
+            CGEventSetLocation(event, NSPointToCGPoint([pdf.window
+                                          convertPointToScreen:center]));
+            [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:event]];
+            CFRelease(event);
+        };
+        for (int i = 0; i < 12; ++i) {
+            wheel(-800);
+            QTest::qWait(12);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(tab->captureState().anchor.page > 3, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(tree->currentIndex().data().toString(),
+                                  QString("Last section"), 5000);
+        QVERIFY(!tree->visualRect(tree->currentIndex()).isEmpty());
+
+        for (int i = 0; i < 12; ++i) {
+            wheel(800);
+            QTest::qWait(12);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(tab->captureState().anchor.page, 0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!tree->currentIndex().isValid(), 5000);
     }
     void readingNavigation() {
         QTemporaryDir temp;
