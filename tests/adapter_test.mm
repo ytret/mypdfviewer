@@ -2417,9 +2417,60 @@ class AdapterTest : public QObject {
         QVERIFY2(NSCursor.currentCursor == NSCursor.pointingHandCursor,
                  "the link must reopen the finger after the press");
 
-        // A wheel scroll moves the page under the stationary pointer, and
-        // PDFKit only re-tests the area of interest when the mouse moves. The
-        // handoff must re-test so the cursor describes the new content.
+        // Hovering straight after a scroll, with previews still on screen, is
+        // the everyday case: the native viewport is frozen elsewhere and the
+        // link is where the preview draws it.
+        for (int i = 0; i < 3; ++i) {
+            CGEventRef step = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, -120);
+            CGEventSetLocation(step, NSPointToCGPoint([pdf.window
+                                         convertPointToScreen:paneCenter]));
+            [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:step]];
+            CFRelease(step);
+            QTest::qWait(15);
+        }
+        QTest::qWait(300);
+        QVERIFY(!previewSurface(pdf).hidden);
+        // The link has travelled up with the page, so the old position must
+        // lose the finger and wherever the page draws it must gain one.
+        sendMouse(NSEventTypeMouseMoved, link);
+        QVERIFY2(NSCursor.currentCursor == NSCursor.openHandCursor,
+                 "the finger must follow the page, not stay behind");
+        auto sweepLink = [&]() -> int {
+            for (int y = 20; y <= 280; y += 10) {
+                sendMouse(NSEventTypeMouseMoved, NSMakePoint(link.x, y));
+                if (NSCursor.currentCursor == NSCursor.pointingHandCursor)
+                    return y;
+            }
+            return -1;
+        };
+        const int beforePan = sweepLink();
+        QVERIFY2(beforePan >= 0,
+                 "a link must show the pointing hand while previews are up, "
+                 "without touching the page first");
+
+        // A Browse pan moves the page under the pointer by the drag distance,
+        // so the link region has to travel with it.
+        NSClipView *clip = scrollSurface(pdf).contentView;
+        const NSRect bounds = clip.bounds;
+        const NSPoint from =
+            [clip convertPoint:NSMakePoint(NSMidX(bounds), NSMidY(bounds))
+                        toView:nil];
+        const NSPoint to = NSMakePoint(from.x, from.y - 60);
+        sendMouse(NSEventTypeLeftMouseDown, from);
+        sendMouse(NSEventTypeLeftMouseDragged, to);
+        sendMouse(NSEventTypeLeftMouseUp, to);
+        QVERIFY(!previewSurface(pdf).hidden);
+        const int afterPan = sweepLink();
+        QVERIFY2(afterPan >= 0, "the link must keep its finger after a pan");
+        // Window coordinates grow upward: dragging the pointer 60 points down
+        // moves the page up, so the link must land 60 points higher.
+        QVERIFY2(std::abs((afterPan - beforePan) - 60) <= 2,
+                 qPrintable(QString("Link region moved %1 points for a 60 "
+                                    "point pan")
+                                .arg(afterPan - beforePan)));
+
+        // A wheel scroll moves the page under a stationary pointer too.
         const auto anchorBefore = view->captureState().anchor;
         CGEventRef wheel = CGEventCreateScrollWheelEvent(
             nullptr, kCGScrollEventUnitPixel, 1, -600);
@@ -2433,6 +2484,87 @@ class AdapterTest : public QObject {
             3000);
         QTRY_VERIFY_WITH_TIMEOUT(
             NSCursor.currentCursor == NSCursor.openHandCursor, 3000);
+    }
+    void browseLinkCursorZoomed() {
+        // Zoomed in, the page is wider than the pane, so the link lives at the
+        // far edge and only a horizontal pan brings it into view. Its hit area
+        // has to travel with the page.
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(false, 6), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 700);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        view->restoreState(
+            {{0, {0, .1}}, {ZoomMode::Manual, 3}, AppearanceMode::Normal});
+        auto *pdf = native(view.get());
+        QVERIFY(pdf);
+        QTRY_VERIFY(std::abs(pdf.scaleFactor - 3) < .01);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 3000);
+        activateNativeWindow(&window);
+        view->setPointerTool(PointerTool::Browse);
+
+        auto mouseEvent = [&](NSEventType type, NSPoint point) {
+            return [NSEvent
+                mouseEventWithType:type
+                          location:point
+                     modifierFlags:0
+                         timestamp:NSProcessInfo.processInfo.systemUptime
+                      windowNumber:pdf.window.windowNumber
+                           context:nil
+                       eventNumber:1
+                        clickCount:1
+                          pressure:1];
+        };
+        auto sendMouse = [&](NSEventType type, NSPoint point) {
+            [pdf.window sendEvent:mouseEvent(type, point)];
+        };
+        auto isFinger = [&] {
+            return NSCursor.currentCursor == NSCursor.pointingHandCursor;
+        };
+        // The link sits near the left edge of the zoomed page, a quarter of the
+        // way down it.
+        int linkY = -1, linkX = -1;
+        for (int y = 40; y < 620 && linkY < 0; y += 10) {
+            sendMouse(NSEventTypeMouseMoved, NSMakePoint(200, y));
+            if (isFinger()) linkY = y;
+        }
+        QVERIFY2(linkY >= 0, "the link must be hoverable at this zoom");
+        for (int x = 20; x < 820; x += 10) {
+            sendMouse(NSEventTypeMouseMoved, NSMakePoint(x, linkY));
+            if (isFinger()) {
+                linkX = x;
+                break;
+            }
+        }
+        QVERIFY2(linkX >= 0, "the link must span horizontally");
+
+        // Drag left by 120 points: the page follows the pointer, so the link
+        // moves left by the same amount.
+        const NSPoint from = NSMakePoint(500, linkY);
+        const NSPoint to = NSMakePoint(380, linkY);
+        sendMouse(NSEventTypeLeftMouseDown, from);
+        sendMouse(NSEventTypeLeftMouseDragged, to);
+        sendMouse(NSEventTypeLeftMouseUp, to);
+        QVERIFY(!previewSurface(pdf).hidden);
+        int pannedX = -1;
+        for (int x = 20; x < 820; x += 10) {
+            sendMouse(NSEventTypeMouseMoved, NSMakePoint(x, linkY));
+            if (isFinger()) {
+                pannedX = x;
+                break;
+            }
+        }
+        QVERIFY2(pannedX >= 0, "the link must keep its finger after a pan");
+        QVERIFY2(std::abs((linkX - pannedX) - 120) <= 2,
+                 qPrintable(QString("Link region moved %1 points for a 120 "
+                                    "point horizontal pan")
+                                .arg(linkX - pannedX)));
     }
     void browsePanAfterZoom() {
         // Panning must follow the pointer from the first event, even at a zoom
