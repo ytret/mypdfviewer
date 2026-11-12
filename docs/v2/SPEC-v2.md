@@ -432,6 +432,8 @@ Measured on the 5,332-page A64 manual and the 16,825-page ARM manual at 120 Hz:
    spanning two pages. Confirm that every visible page is drawable when the
    preview is removed. Resolve any inconclusive results before switching
    production input. The timeout bounds the wait described in section 9.
+   Resolved: [readiness.md](readiness.md) selects the page-contents check and
+   records cold, cached, and two-page measurements.
 2. **Build and test the preview surface and state machine.** Reuse the
    `PageRasterSource` worker and existing bitmap code for a sibling
    `PreviewHost`. Build the logical page geometry and bounded raster cache,
@@ -470,7 +472,9 @@ These are implementation validation items, not product decisions:
 - Whether the overlay can share AppKit's native scroller appearance closely
   enough without custom drawing.
 - Which PDFKit readiness signal reliably identifies drawable pages in cold and
-  cached handoffs. Validate it in the first implementation step.
+  cached handoffs. Validate it in the first implementation step. Resolved:
+  page layers of every viewport page carrying image contents, together with one
+  run-loop turn; see [readiness.md](readiness.md).
 - Whether selection can be rendered over the preview host during active scroll;
   until then, selection is hidden and restored at settle.
 - Whether the page-raster cache can meet memory limits on the 16,825-page manual

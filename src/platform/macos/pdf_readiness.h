@@ -1,0 +1,62 @@
+#pragma once
+
+#import <Foundation/Foundation.h>
+#import <PDFKit/PDFKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+// Validation instrumentation for choosing PDFKit's handoff readiness signal.
+// See docs/v2/SPEC-v2.md sections 9 and 15. Nothing on the production scroll
+// path uses this yet: the probe is attached explicitly by tests.
+//
+// PDFKit draws tiles for any thread. A view that reports tile draws calls the
+// block from its -drawPage:toContext: override, after the page was drawn.
+
+typedef void (^PdfTileDrawBlock)(PDFPage *page);
+
+@protocol PdfTileDrawReporting <NSObject>
+@property(nonatomic, copy, nullable) PdfTileDrawBlock pageTileDrawn;
+@end
+
+// Candidate evidence that PDFView is drawable at its current clip origin.
+typedef NS_ENUM(NSInteger, PdfReadinessSignal) {
+    // PDFKit's own page layers for the viewport hold image contents, either
+    // tiles or a temporary page image. Inspects PDFKit's private layer tree
+    // once per evaluation; installs no observers.
+    PdfReadinessSignalPageContents = 0,
+    // Every geometrically visible page was drawn through
+    // -[PDFView drawPage:toContext:] since the last reset.
+    PdfReadinessSignalTileDrawn,
+    // PDFKit's visiblePages reports every geometrically visible page.
+    PdfReadinessSignalVisiblePages,
+    PdfReadinessSignalCount,
+};
+
+/// Candidate name for reports: "pageContents", "tileDrawn", "visiblePages".
+NSString *PdfReadinessSignalName(PdfReadinessSignal signal);
+@interface PdfReadinessProbe : NSObject
+
+/// Returns nil when the view does not report tile draws, which is the case
+/// for a plain PDFView.
++ (nullable instancetype)probeWithView:(PDFView *)view;
+
+@property(nonatomic, readonly) BOOL reportsTileDraws;
+
+/// Starts a new attempt. Call on the main thread immediately after writing
+/// the clip origin of a handoff target.
+- (void)resetAtCurrentViewport;
+
+/// Page indexes whose crop-box rect intersects the current viewport, in
+/// document order.
+- (NSArray<NSNumber *> *)visiblePageIndexes;
+
+/// Evaluates one candidate signal against the current view state. Main thread
+/// only. Returns NO when the viewport cannot be measured.
+- (BOOL)isReadyForSignal:(PdfReadinessSignal)signal;
+
+/// Seconds since reset, or -1 before the first reset.
+- (double)secondsSinceReset;
+
+@end
+
+NS_ASSUME_NONNULL_END

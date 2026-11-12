@@ -1,0 +1,214 @@
+#include "pdf_readiness.h"
+
+#include <algorithm>
+#include <mutex>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#import <QuartzCore/QuartzCore.h>
+
+namespace {
+
+NSRect pageRectInDocument(PDFView *view, PDFPage *page) {
+    if (!page) return NSZeroRect;
+    const NSRect rect =
+        [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                 fromPage:page];
+    return [view.documentView convertRect:rect fromView:view];
+}
+
+// Mirrors the binary search the scroll path uses to find the first page whose
+// top edge is at or after `top` in document coordinates.
+std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
+    PDFDocument *document = view.document;
+    const bool flipped = view.documentView.isFlipped;
+    NSUInteger lower = 0;
+    NSUInteger upper = document.pageCount;
+    while (lower < upper) {
+        const auto middle = lower + (upper - lower) / 2;
+        const NSRect rect = pageRectInDocument(view, [document pageAtIndex:middle]);
+        if (NSIsEmptyRect(rect)) return std::nullopt;
+        const bool before = flipped ? NSMaxY(rect) <= top : NSMinY(rect) >= top;
+        if (before)
+            lower = middle + 1;
+        else
+            upper = middle;
+    }
+    return lower;
+}
+
+std::vector<NSUInteger> pagesInViewport(PDFView *view) {
+    std::vector<NSUInteger> pages;
+    PDFDocument *document = view.document;
+    NSView *documentView = view.documentView;
+    NSClipView *clip = documentView.enclosingScrollView.contentView;
+    if (!document || !documentView || !clip) return pages;
+    const NSRect visible = clip.documentVisibleRect;
+    if (NSIsEmptyRect(visible)) return pages;
+    const bool flipped = documentView.isFlipped;
+    const auto start = firstPageAtTop(
+        view, flipped ? NSMinY(visible) : NSMaxY(visible));
+    if (!start) return pages;
+    for (auto index = *start; index < document.pageCount; ++index) {
+        const NSRect rect = pageRectInDocument(view, [document pageAtIndex:index]);
+        if (NSIsEmptyRect(rect)) break;
+        if (flipped ? NSMinY(rect) >= NSMaxY(visible)
+                    : NSMaxY(rect) <= NSMinY(visible))
+            break;
+        if (NSIntersectsRect(rect, visible)) pages.push_back(index);
+    }
+    return pages;
+}
+
+// True when the layer or any nearby descendant holds drawable image contents.
+// PDFKit puts tiles either in the page layer or in child layers.
+bool layerOrDescendantsHaveContents(CALayer *layer, int depth) {
+    if (!layer || layer.hidden) return false;
+    if (layer.contents) return true;
+    if (depth <= 0) return false;
+    for (CALayer *child in layer.sublayers)
+        if (layerOrDescendantsHaveContents(child, depth - 1)) return true;
+    return false;
+}
+
+CALayer *pageLayerAt(CALayer *root, CGRect pageRect) {
+    constexpr CGFloat tolerance = 1;
+    for (CALayer *layer in root.sublayers) {
+        const CGRect rect = [root convertRect:layer.bounds fromLayer:layer];
+        if (std::abs(rect.origin.x - pageRect.origin.x) > tolerance ||
+            std::abs(rect.origin.y - pageRect.origin.y) > tolerance ||
+            std::abs(rect.size.width - pageRect.size.width) > tolerance ||
+            std::abs(rect.size.height - pageRect.size.height) > tolerance)
+            continue;
+        return layer;
+    }
+    return nil;
+}
+
+} // namespace
+
+NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
+    switch (signal) {
+    case PdfReadinessSignalPageContents:
+        return @"pageContents";
+    case PdfReadinessSignalTileDrawn:
+        return @"tileDrawn";
+    case PdfReadinessSignalVisiblePages:
+        return @"visiblePages";
+    case PdfReadinessSignalCount:
+        break;
+    }
+    return @"unknown";
+}
+
+@implementation PdfReadinessProbe {
+    __weak PDFView *_view;
+    std::mutex _drawLock;
+    // Page pointer and CACurrentMediaTime() of each completed tile draw.
+    std::vector<std::pair<const void *, double>> _draws;
+    double _resetTime;
+}
+
++ (instancetype)probeWithView:(PDFView *)view {
+    if (![view respondsToSelector:@selector(setPageTileDrawn:)]) return nil;
+    return [[PdfReadinessProbe alloc] initWithView:view];
+}
+
+- (instancetype)initWithView:(PDFView *)view {
+    if ((self = [super init])) {
+        _view = view;
+        _resetTime = -1;
+        __weak PdfReadinessProbe *weakSelf = self;
+        [(id<PdfTileDrawReporting>)view
+            setPageTileDrawn:^(PDFPage *page) { [weakSelf recordDraw:page]; }];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [(id<PdfTileDrawReporting>)_view setPageTileDrawn:nil];
+}
+
+- (BOOL)reportsTileDraws {
+    return [self->_view respondsToSelector:@selector(pageTileDrawn)];
+}
+
+- (void)recordDraw:(PDFPage *)page {
+    if (!page) return;
+    const void *key = (__bridge const void *)page;
+    const double now = CACurrentMediaTime();
+    std::lock_guard lock(_drawLock);
+    _draws.emplace_back(key, now);
+    // The probe only serves bounded experiments.
+    if (_draws.size() > 8192) _draws.erase(_draws.begin(), _draws.begin() + 4096);
+}
+
+- (void)resetAtCurrentViewport {
+    {
+        std::lock_guard lock(_drawLock);
+        _draws.clear();
+    }
+    _resetTime = CACurrentMediaTime();
+}
+
+- (double)secondsSinceReset {
+    if (_resetTime < 0) return -1;
+    return CACurrentMediaTime() - _resetTime;
+}
+
+- (NSArray<NSNumber *> *)visiblePageIndexes {
+    PDFView *view = _view;
+    if (!view) return @[];
+    NSMutableArray<NSNumber *> *indexes = [NSMutableArray array];
+    for (NSUInteger index : pagesInViewport(view)) [indexes addObject:@(index)];
+    return indexes;
+}
+
+- (BOOL)wasDrawnSinceReset:(PDFPage *)page {
+    if (_resetTime < 0) return NO;
+    const void *key = (__bridge const void *)page;
+    std::lock_guard lock(_drawLock);
+    return std::any_of(_draws.begin(), _draws.end(), [&](const auto &draw) {
+        return draw.first == key && draw.second >= _resetTime;
+    });
+}
+
+- (BOOL)isReadyForSignal:(PdfReadinessSignal)signal {
+    PDFView *view = _view;
+    if (!view || !view.document) return NO;
+    const auto indexes = pagesInViewport(view);
+    if (indexes.empty()) return NO;
+    switch (signal) {
+    case PdfReadinessSignalVisiblePages: {
+        NSArray<PDFPage *> *visible = view.visiblePages;
+        for (NSUInteger index : indexes)
+            if (![visible containsObject:[view.document pageAtIndex:index]])
+                return NO;
+        return YES;
+    }
+    case PdfReadinessSignalTileDrawn: {
+        for (NSUInteger index : indexes)
+            if (![self wasDrawnSinceReset:[view.document pageAtIndex:index]])
+                return NO;
+        return YES;
+    }
+    case PdfReadinessSignalPageContents: {
+        CALayer *root = view.documentView.layer;
+        if (!root) return NO;
+        for (NSUInteger index : indexes) {
+            PDFPage *page = [view.document pageAtIndex:index];
+            const NSRect rect = pageRectInDocument(view, page);
+            if (NSIsEmptyRect(rect)) return NO;
+            CALayer *layer = pageLayerAt(root, rect);
+            if (!layer || !layerOrDescendantsHaveContents(layer, 4)) return NO;
+        }
+        return YES;
+    }
+    case PdfReadinessSignalCount:
+        break;
+    }
+    return NO;
+}
+
+@end

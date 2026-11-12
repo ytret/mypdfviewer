@@ -4,6 +4,7 @@
 #include "ui/tab_controller.h"
 
 #include "navigation/outline_model.h"
+#include "platform/macos/pdf_readiness.h"
 #include <QAction>
 #include <QCryptographicHash>
 #include <QDoubleSpinBox>
@@ -35,8 +36,10 @@
 #include <QVBoxLayout>
 #include <QtMath>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <vector>
@@ -197,6 +200,587 @@ int whitePaperBand(const QImage &frame, double left = .25, double right = .75) {
     }
     return longest;
 }
+
+// --- PDFKit handoff readiness experiment (SPEC-v2 section 15.1) ------------
+//
+// A handoff writes PDFView's clip origin and then waits for PDFKit to become
+// drawable before revealing it. These helpers capture the frames the window
+// server presents after such a move and check which candidate readiness
+// signal was already true once the frames stopped changing. See
+// docs/v2/readiness.md for the measurements and the resolved signal.
+
+// One distinct background color per page, so a captured frame shows which
+// page PDFKit actually drew, and whether it drew a page at all. Pages stay
+// below the production large-document threshold and avoid crop boxes and
+// rotation, so page space, document space, and the reference bitmap agree.
+QByteArray readinessFixture(int pages) {
+    static const double palette[][3] = {
+        {0.85, 0.25, 0.25}, {0.20, 0.65, 0.30}, {0.25, 0.35, 0.80},
+        {0.85, 0.70, 0.15}, {0.60, 0.25, 0.70}, {0.20, 0.70, 0.70},
+        {0.80, 0.45, 0.20}, {0.45, 0.45, 0.45}};
+    QList<QByteArray> objects;
+    QByteArray kids;
+    for (int index = 0; index < pages; ++index)
+        kids += QByteArray::number(3 + index) + " 0 R ";
+    objects.append("<< /Type /Catalog /Pages 2 0 R >>");
+    objects.append("<< /Type /Pages /Count " + QByteArray::number(pages) +
+                   " /Kids [" + kids + "] >>");
+    const QByteArray font = QByteArray::number(3 + 2 * pages) + " 0 R";
+    for (int index = 0; index < pages; ++index) {
+        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] "
+                       "/Resources << /Font << /F1 " +
+                       font + " >> >> /Contents " +
+                       QByteArray::number(3 + pages + index) + " 0 R >>");
+    }
+    for (int index = 0; index < pages; ++index) {
+        const auto &color = palette[index % 8];
+        const QByteArray content =
+            QByteArray::number(color[0]) + ' ' + QByteArray::number(color[1]) +
+            ' ' + QByteArray::number(color[2]) +
+            " rg 0 0 600 800 re f\n"
+            "1 1 1 rg 24 372 552 56 re f\n"
+            "0 0 0 rg BT /F1 96 Tf 40 600 Td (p" +
+            QByteArray::number(index) +
+            ") Tj ET\n"
+            "0 0 0 rg 0 96 600 4 re f\n";
+        objects.append("<< /Length " + QByteArray::number(content.size()) +
+                       " >>\nstream\n" + content + "endstream");
+    }
+    objects.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    QByteArray pdf = "%PDF-1.7\n";
+    QList<int> offsets{0};
+    for (int index = 0; index < objects.size(); ++index) {
+        offsets.append(pdf.size());
+        pdf += QByteArray::number(index + 1) + " 0 obj\n" + objects[index] +
+               "\nendobj\n";
+    }
+    const int xref = pdf.size();
+    pdf += "xref\n0 " + QByteArray::number(objects.size() + 1) +
+           "\n0000000000 65535 f \n";
+    for (int index = 1; index < offsets.size(); ++index)
+        pdf += QByteArray::number(offsets[index]).rightJustified(10, '0') +
+               " 00000 n \n";
+    pdf += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) +
+           " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) +
+           "\n%%EOF\n";
+    return pdf;
+}
+
+// Most frequent color in an area, quantized so antialiasing and color
+// management cannot split one page background into many buckets.
+QRgb dominantColor(const QImage &image, const QRect &region) {
+    if (region.isEmpty()) return qRgb(255, 255, 255);
+    QHash<QRgb, int> counts;
+    QRgb best = qRgb(255, 255, 255);
+    int bestCount = 0;
+    for (int y = region.top(); y < region.bottom(); y += 2) {
+        for (int x = region.left(); x < region.right(); x += 2) {
+            const QRgb pixel = image.pixel(x, y);
+            const QRgb bucket =
+                qRgb(qRed(pixel) & 0xf0, qGreen(pixel) & 0xf0,
+                     qBlue(pixel) & 0xf0);
+            const int count = ++counts[bucket];
+            if (count > bestCount) {
+                bestCount = count;
+                best = bucket;
+            }
+        }
+    }
+    return qRgb(qRed(best) + 8, qGreen(best) + 8, qBlue(best) + 8);
+}
+
+// Fraction of an area painted near `target`. A blank page is white, a stale
+// frame shows the previous page, and a page PDFKit drew matches its own
+// background, so this separates those three cases without depending on where
+// fine content falls inside the area.
+double colorShare(const QImage &image, const QRect &region, QRgb target,
+                  int tolerance = 24) {
+    if (region.isEmpty()) return 0;
+    int matching = 0, samples = 0;
+    for (int y = region.top(); y < region.bottom(); y += 2) {
+        for (int x = region.left(); x < region.right(); x += 2) {
+            const QRgb pixel = image.pixel(x, y);
+            ++samples;
+            if (std::abs(qRed(pixel) - qRed(target)) <= tolerance &&
+                std::abs(qGreen(pixel) - qGreen(target)) <= tolerance &&
+                std::abs(qBlue(pixel) - qBlue(target)) <= tolerance)
+                ++matching;
+        }
+    }
+    return samples ? double(matching) / samples : 0;
+}
+
+// The page as PDFKit draws it outside its tile pipeline, which is also what
+// the preview raster pipeline shows. Used as the reference for a handoff.
+QImage referencePage(PDFPage *page) {
+    const NSRect box = [page boundsForBox:kPDFDisplayBoxCropBox];
+    const int width = std::max(1, int(std::lround(box.size.width)));
+    const int height = std::max(1, int(std::lround(box.size.height)));
+    QImage image(width, height, QImage::Format_ARGB32);
+    image.fill(Qt::white);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(
+        image.bits(), width, height, 8, image.bytesPerLine(), space,
+        static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
+            kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(space);
+    if (!context) return {};
+    CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+    CGContextFillRect(context, CGRectMake(0, 0, width, height));
+    [page drawWithBox:kPDFDisplayBoxCropBox toContext:context];
+    CGContextRelease(context);
+    return image;
+}
+
+// Page geometry in document coordinates, independent of the clip origin.
+NSRect pageDocumentRect(PDFView *pdf, PDFPage *page) {
+    const NSRect rect = [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                                fromPage:page];
+    return [pdf.documentView convertRect:rect fromView:pdf];
+}
+
+// Pages intersecting a document-space rect. Unlike a viewport query this
+// does not depend on where the clip currently is.
+QList<NSUInteger> pagesInDocumentRect(PDFView *pdf, NSRect target) {
+    QList<NSUInteger> pages;
+    PDFDocument *document = pdf.document;
+    NSView *documentView = pdf.documentView;
+    if (!document || !documentView || NSIsEmptyRect(target)) return pages;
+    const bool flipped = documentView.isFlipped;
+    const double top = flipped ? NSMinY(target) : NSMaxY(target);
+    NSUInteger lower = 0, upper = document.pageCount;
+    while (lower < upper) {
+        const auto middle = lower + (upper - lower) / 2;
+        const NSRect rect = pageDocumentRect(pdf, [document pageAtIndex:middle]);
+        if (NSIsEmptyRect(rect)) return pages;
+        const bool before = flipped ? NSMaxY(rect) <= top : NSMinY(rect) >= top;
+        if (before)
+            lower = middle + 1;
+        else
+            upper = middle;
+    }
+    for (auto index = lower; index < document.pageCount; ++index) {
+        const NSRect rect = pageDocumentRect(pdf, [document pageAtIndex:index]);
+        if (NSIsEmptyRect(rect)) break;
+        if (flipped ? NSMinY(rect) >= NSMaxY(target)
+                    : NSMaxY(rect) <= NSMinY(target))
+            break;
+        if (NSIntersectsRect(rect, target)) pages.append(index);
+    }
+    return pages;
+}
+
+struct HandoffPage {
+    NSUInteger index = 0;
+    NSRect viewRect = NSZeroRect; // PDFView coordinates, unflipped
+    QImage reference;
+    QRgb background = 0;          // dominant color of the visible portion
+};
+
+struct HandoffRun {
+    QString name;
+    QList<NSUInteger> pages;
+    int framesCaptured = 0;
+    int framesAfterAction = 0;
+    double convergence = -1; // seconds from the clip move to the first drawn frame
+    double worstShare = 1; // lowest page-color share once drawn
+    QMap<QString, double> fires;        // signal -> seconds after the move
+    QMap<QString, int> falsePositives;  // signal -> undrawn frames after it fired
+    QString details;                    // last frame, per page
+};
+
+// Visible portion of a page as a fraction of its crop box, measured from the
+// page's top edge.
+void visibleFractions(NSRect pageRect, NSRect viewport, double &top,
+                      double &bottom) {
+    const NSRect visible = NSIntersectionRect(pageRect, viewport);
+    if (NSIsEmptyRect(visible) || pageRect.size.height <= 0) {
+        top = 0;
+        bottom = 1;
+        return;
+    }
+    top = (NSMaxY(pageRect) - NSMaxY(visible)) / pageRect.size.height;
+    bottom = (NSMaxY(pageRect) - NSMinY(visible)) / pageRect.size.height;
+}
+
+QRect referenceArea(const QImage &reference, double top, double bottom) {
+    if (reference.isNull()) return {};
+    const double height = reference.height();
+    const QRect area(0, qRound(top * height), reference.width(),
+                     qRound((bottom - top) * height));
+    return area.intersected(reference.rect());
+}
+
+// Maps a page rect in PDFView coordinates onto captured frame pixels.
+QRect frameRegion(PDFView *pdf, NSRect viewRect, NSRect sourceRect,
+                  double density, QSize frameSize) {
+    const NSRect visible = NSIntersectionRect(viewRect, pdf.bounds);
+    if (NSIsEmptyRect(visible)) return {};
+    const NSRect inWindow = [pdf convertRect:visible toView:nil];
+    const double windowHeight = pdf.window.frame.size.height;
+    const QRect region(
+        qRound((NSMinX(inWindow) - sourceRect.origin.x) * density),
+        qRound((windowHeight - NSMaxY(inWindow) - sourceRect.origin.y) *
+               density),
+        qRound(inWindow.size.width * density),
+        qRound(inWindow.size.height * density));
+    return region.intersected(QRect(QPoint(0, 0), frameSize));
+}
+
+// ScreenCaptureKit only delivers a frame when the window changes, so a
+// static handoff would produce a single frame. Keep a tiny off-page square
+// alternating to force recomposition during the capture.
+struct FrameFlicker {
+    NSView *__strong view = nil;
+    NSTimer *__strong timer = nil;
+    ~FrameFlicker() {
+        [timer invalidate];
+        [view removeFromSuperview];
+    }
+};
+
+std::unique_ptr<FrameFlicker> startFlicker(NSView *host, NSView *pdf) {
+    auto flicker = std::make_unique<FrameFlicker>();
+    flicker->view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    flicker->view.wantsLayer = YES;
+    flicker->view.layer.backgroundColor = NSColor.redColor.CGColor;
+    [host addSubview:flicker->view positioned:NSWindowAbove relativeTo:pdf];
+    FrameFlicker *raw = flicker.get();
+    __block BOOL bright = YES;
+    flicker->timer = [NSTimer
+        scheduledTimerWithTimeInterval:.004
+                               repeats:YES
+                                 block:^(NSTimer *) {
+                                   bright = !bright;
+                                   raw->view.layer.backgroundColor =
+                                       (bright ? NSColor.redColor
+                                               : NSColor.greenColor)
+                                           .CGColor;
+                                 }];
+    return flicker;
+}
+
+// Captures the window for `duration` seconds after running `action`.
+std::shared_ptr<CapturedFrames>
+captureHandoff(PDFView *pdf, double density, double duration,
+               void (^action)(void), NSRect &sourceRect, QString &error,
+               int captureRate = 60) {
+    FrameCollector *collector = [FrameCollector new];
+    collector->captured = std::make_shared<CapturedFrames>();
+    const auto windowId = pdf.window.windowNumber;
+    const int displayRate = pdf.window.screen.maximumFramesPerSecond;
+    const int frameRate =
+        displayRate > 0 ? std::min(captureRate, displayRate) : captureRate;
+    NSRect rect = [pdf convertRect:pdf.bounds toView:nil];
+    rect.origin.y = pdf.window.frame.size.height - NSMaxY(rect);
+    sourceRect = rect;
+
+    QEventLoop capture;
+    QPointer<QEventLoop> loop(&capture);
+    SCStream *__block stream = nil;
+    NSTimer *__block actionTimer = nil;
+    NSTimer *__block stopTimer = nil;
+    QString __block failure;
+    const char *__block stage = "finding the test window";
+    bool __block completed = false;
+    auto finish = ^(NSError *captureError) {
+      if (!loop) return;
+      if (captureError)
+          failure = QString::fromNSString(captureError.localizedDescription);
+      completed = true;
+      loop->quit();
+    };
+    auto stop = ^(NSTimer *) {
+      stage = "stopping the stream";
+      [stream stopCaptureWithCompletionHandler:^(NSError *captureError) {
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(captureError); });
+      }];
+    };
+    auto startCapture = ^(SCWindow *window) {
+      stage = "starting the stream";
+      SCContentFilter *filter = [[SCContentFilter alloc]
+          initWithDesktopIndependentWindow:window];
+      SCStreamConfiguration *config = [SCStreamConfiguration new];
+      config.sourceRect = rect;
+      config.width = std::max(2, qRound(rect.size.width * density));
+      config.height = std::max(2, qRound(rect.size.height * density));
+      config.minimumFrameInterval = CMTimeMake(1, frameRate);
+      config.pixelFormat = kCVPixelFormatType_32BGRA;
+      config.showsCursor = NO;
+      config.ignoreShadowsSingleWindow = YES;
+      stream = [[SCStream alloc] initWithFilter:filter
+                                  configuration:config
+                                       delegate:nil];
+      NSError *captureError = nil;
+      if (![stream addStreamOutput:collector
+                              type:SCStreamOutputTypeScreen
+                sampleHandlerQueue:dispatch_queue_create("handoff.probe",
+                                                         DISPATCH_QUEUE_SERIAL)
+                             error:&captureError]) {
+          finish(captureError);
+          return;
+      }
+      [stream startCaptureWithCompletionHandler:^(NSError *startError) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (!loop) {
+              if (!startError) [stream stopCaptureWithCompletionHandler:nil];
+              return;
+          }
+          if (startError) {
+              finish(startError);
+              return;
+          }
+          stage = "moving the view";
+          actionTimer = [NSTimer scheduledTimerWithTimeInterval:.25
+                                                       repeats:NO
+                                                         block:^(NSTimer *) {
+                                                           action();
+                                                           stopTimer =
+                                                               [NSTimer
+                                                                   scheduledTimerWithTimeInterval:
+                                                                       duration
+                                                                                  repeats:NO
+                                                                                    block:stop];
+                                                         }];
+        });
+      }];
+    };
+    auto findWindow = ^(SCShareableContent *content, NSError *captureError) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (!loop) return;
+        if (captureError) {
+            finish(captureError);
+            return;
+        }
+        for (SCWindow *window in content.windows) {
+            if (window.windowID != windowId) continue;
+            startCapture(window);
+            return;
+        }
+        failure = QStringLiteral("Test window unavailable for capture");
+        finish(nil);
+      });
+    };
+    auto requestWindow = ^(NSTimer *) {
+      [SCShareableContent
+          getCurrentProcessShareableContentWithCompletionHandler:findWindow];
+    };
+    NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.5
+                                                      repeats:NO
+                                                        block:requestWindow];
+    QTimer::singleShot(20000, &capture, &QEventLoop::quit);
+    capture.exec();
+    [warmup invalidate];
+    [actionTimer invalidate];
+    [stopTimer invalidate];
+    if (!completed) {
+        [stream stopCaptureWithCompletionHandler:nil];
+        failure = QStringLiteral("Native capture timed out while %1")
+                      .arg(QString::fromLatin1(stage));
+    }
+    error = failure;
+    if (!failure.isEmpty()) return {};
+    return collector->captured;
+}
+
+// Writes a new clip origin for `page` the way a demand sync will, then
+// measures which readiness signals fire and which presented frames are
+// incomplete. `pageFraction` places that fraction of the page above the
+// viewport's top edge.
+HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
+                      double pageFraction, const QString &name,
+                      QString &error) {
+    HandoffRun run;
+    run.name = name;
+    __block double actionTime = 0;
+    __block double fireLimit = 0;
+    __block QList<NSUInteger> pageNumbers;
+    __block NSMutableArray<NSValue *> *viewRects = [NSMutableArray array];
+    __block NSMutableDictionary<NSString *, NSNumber *> *fires =
+        [NSMutableDictionary dictionary];
+    __block NSTimer *poller = nil;
+    NSRect sourceRect = NSZeroRect;
+    auto captured = captureHandoff(
+        pdf, pdf.window.backingScaleFactor, .5,
+        ^{  NSClipView *clip = pdf.documentView.enclosingScrollView.contentView;
+            NSView *document = pdf.documentView;
+            PDFPage *target = [pdf.document pageAtIndex:page];
+            const NSRect documentRect = pageDocumentRect(pdf, target);
+            const double top =
+                document.isFlipped
+                    ? NSMinY(documentRect) +
+                          pageFraction * documentRect.size.height
+                    : NSMaxY(documentRect) -
+                          pageFraction * documentRect.size.height;
+            NSRect bounds = clip.bounds;
+            bounds.origin = NSMakePoint(NSMinX(documentRect),
+                                        document.isFlipped
+                                            ? top
+                                            : top - bounds.size.height);
+            bounds = [clip constrainBoundsRect:bounds];
+            // The target page set comes from document geometry, not from a
+            // layout PDFKit may not have produced yet.
+            pageNumbers = pagesInDocumentRect(pdf, bounds);
+            [probe resetAtCurrentViewport];
+            actionTime =
+                CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
+            fireLimit = actionTime + .4;
+            [clip scrollToPoint:bounds.origin];
+            [[document enclosingScrollView] reflectScrolledClipView:clip];
+            for (NSUInteger index : pageNumbers) {
+                PDFPage *visible = [pdf.document pageAtIndex:index];
+                [viewRects
+                    addObject:[NSValue
+                                  valueWithRect:
+                                      [pdf convertRect:pageDocumentRect(pdf,
+                                                                        visible)
+                                                fromView:document]]];
+            }
+            // A run-loop turn in place of PDFKit's own readiness callback.
+            poller = [NSTimer
+                scheduledTimerWithTimeInterval:.002
+                                       repeats:YES
+                                         block:^(NSTimer *timer) {
+                                           for (int signal = 0;
+                                                signal <
+                                                PdfReadinessSignalCount;
+                                                ++signal) {
+                                               NSString *key =
+                                                   PdfReadinessSignalName(
+                                                       (PdfReadinessSignal)
+                                                           signal);
+                                               if (fires[key]) continue;
+                                               if ([probe
+                                                       isReadyForSignal:
+                                                           (PdfReadinessSignal)
+                                                               signal])
+                                                   fires[key] = @(CMTimeGetSeconds(
+                                                       CMClockGetTime(
+                                                           CMClockGetHostTimeClock())));
+                                           }
+                                           const double now = CMTimeGetSeconds(
+                                               CMClockGetTime(
+                                                   CMClockGetHostTimeClock()));
+                                           if (now > fireLimit ||
+                                               probe.secondsSinceReset > .4)
+                                               [timer invalidate];
+                                         }];
+        },
+        sourceRect, error);
+    [poller invalidate];
+    if (!captured || captured->frames.empty()) return run;
+
+    QList<HandoffPage> pages;
+    for (int i = 0; i < pageNumbers.size(); ++i) {
+        HandoffPage entry;
+        entry.index = pageNumbers[i];
+        entry.viewRect = [viewRects[i] rectValue];
+        entry.reference = referencePage([pdf.document pageAtIndex:entry.index]);
+        double top = 0, bottom = 1;
+        visibleFractions(entry.viewRect, pdf.bounds, top, bottom);
+        entry.background =
+            dominantColor(entry.reference, referenceArea(entry.reference, top,
+                                                         bottom));
+        pages.append(entry);
+        run.pages.append(entry.index);
+    }
+
+    const double density = pdf.window.backingScaleFactor;
+    const double frameInterval =
+        1.0 / std::max(1, int(pdf.window.screen.maximumFramesPerSecond));
+    QVector<double> frameTimes;
+    QVector<bool> frameDrawn;
+    {
+        std::lock_guard lock(captured->mutex);
+        const QSize frameSize = captured->frames.front().size();
+        for (size_t index = 0; index < captured->frames.size(); ++index) {
+            const double time = captured->times[index];
+            if (time < actionTime) continue;
+            bool drawn = !pages.isEmpty();
+            double worst = 1;
+            for (const HandoffPage &entry : pages) {
+                const QRect region = frameRegion(pdf, entry.viewRect, sourceRect,
+                                                 density, frameSize);
+                const double share =
+                    colorShare(captured->frames[index], region,
+                               entry.background);
+                if (region.isEmpty() || share < .5) drawn = false;
+                worst = std::min(worst, share);
+                if (index + 1 == captured->frames.size()) {
+                    run.details +=
+                        QStringLiteral("p%1 view=%2,%3 %4x%5 region=%6,%7 "
+                                       "%8x%9 background=%10,%11,%12 "
+                                       "share=%13 ")
+                            .arg(entry.index)
+                            .arg(NSMinX(entry.viewRect), 0, 'f', 0)
+                            .arg(NSMinY(entry.viewRect), 0, 'f', 0)
+                            .arg(entry.viewRect.size.width, 0, 'f', 0)
+                            .arg(entry.viewRect.size.height, 0, 'f', 0)
+                            .arg(region.x())
+                            .arg(region.y())
+                            .arg(region.width())
+                            .arg(region.height())
+                            .arg(qRed(entry.background))
+                            .arg(qGreen(entry.background))
+                            .arg(qBlue(entry.background))
+                            .arg(share, 0, 'f', 2);
+                }
+            }
+            frameTimes.append(time);
+            frameDrawn.append(drawn);
+            if (drawn) run.worstShare = std::min(run.worstShare, worst);
+        }
+    }
+    run.framesCaptured = int(captured->frames.size());
+    run.framesAfterAction = frameTimes.size();
+    for (int index = 0; index < frameTimes.size(); ++index) {
+        if (!frameDrawn[index]) continue;
+        run.convergence = frameTimes[index] - actionTime;
+        break;
+    }
+    for (NSString *key in fires) {
+        const double fire = [fires[key] doubleValue];
+        const QString name = QString::fromNSString(key);
+        run.fires[name] = fire - actionTime;
+        int falsePositives = 0;
+        for (int index = 0; index < frameTimes.size(); ++index) {
+            if (frameTimes[index] < fire + frameInterval * .5) continue;
+            if (!frameDrawn[index]) ++falsePositives;
+        }
+        run.falsePositives[name] = falsePositives;
+    }
+    for (int signal = 0; signal < PdfReadinessSignalCount; ++signal) {
+        const QString key = QString::fromNSString(
+            PdfReadinessSignalName(static_cast<PdfReadinessSignal>(signal)));
+        if (!run.fires.contains(key)) run.fires[key] = -1;
+        if (!run.falsePositives.contains(key)) run.falsePositives[key] = -1;
+    }
+    return run;
+}
+
+QString describeHandoff(const HandoffRun &run) {
+    QString fires, falsePositives;
+    for (auto it = run.fires.cbegin(); it != run.fires.cend(); ++it)
+        fires += QStringLiteral("%1=%2ms ").arg(
+                     it.key()).arg(it.value() * 1000, 0, 'f', 1);
+    for (auto it = run.falsePositives.cbegin();
+         it != run.falsePositives.cend(); ++it)
+        falsePositives +=
+            QStringLiteral("%1=%2 ").arg(it.key()).arg(it.value());
+    return QStringLiteral(
+               "handoff %1 pages=%2 frames=%3/%8 convergence=%4ms "
+               "share=%5 fires[%6] falsePositives[%7]")
+        .arg(run.name)
+        .arg(run.pages.size())
+        .arg(run.framesAfterAction)
+        .arg(run.convergence * 1000, 0, 'f', 1)
+        .arg(run.worstShare, 0, 'f', 2)
+        .arg(fires, falsePositives)
+        .arg(run.framesCaptured) +
+           (run.convergence < 0 ? QStringLiteral(" [%1]").arg(run.details)
+                                : QString());
+}
+
 // Keep AppKit running continuously through warmup, capture, and scrolling.
 // ScreenCaptureKit only records the test process's window.
 std::shared_ptr<CapturedFrames>
@@ -1584,6 +2168,83 @@ class AdapterTest : public QObject {
             qInfo() << "Prepared page mode/error/vertical shift" << inverted
                     << pixelError << verticalShift;
             QVERIFY(pixelError < 1);
+        }
+    }
+
+    void pdfkitReadiness() {
+        // SPEC-v2 section 15.1: validate a PDFKit readiness signal against
+        // captured handoff frames before production input moves to the
+        // overlay. Each scenario writes a clip origin and checks which
+        // candidate signal was true before the presented frames were
+        // complete. Keep every page below the large-document gate so the
+        // legacy page-layer instrumentation stays inert.
+        QString error;
+        auto revision = preparePdfDocumentBytes(readinessFixture(200), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(900, 760);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        activateNativeWindow(&window);
+        PDFView *pdf = native(view.get());
+        QVERIFY(pdf);
+        auto *probe = [PdfReadinessProbe probeWithView:pdf];
+        QVERIFY(probe);
+        QVERIFY(probe.reportsTileDraws);
+        QCOMPARE([probe visiblePageIndexes].count, 1ul);
+        auto flicker = startFlicker(pdf.superview, pdf);
+
+        view->restoreState(
+            {{0, {0, 0}}, {ZoomMode::Manual, 1.0}, AppearanceMode::Normal});
+        QTest::qWait(300);
+
+        // A page that was never laid out at this zoom and document viewport.
+        const auto cold = runHandoff(pdf, probe, 150, 0, "cold jump", error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY2(cold.framesAfterAction >= 5, qPrintable(describeHandoff(cold)));
+        qInfo().noquote() << describeHandoff(cold);
+
+        // Return to pages PDFKit already drew earlier in the session.
+        QVERIFY(view->navigate({{150, {0, 0}}, std::nullopt}));
+        QTest::qWait(400);
+        QVERIFY(view->navigate({{40, {0, 0}}, std::nullopt}));
+        QTest::qWait(400);
+        const auto cached =
+            runHandoff(pdf, probe, 150, 0, "cached return", error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY2(cached.framesAfterAction >= 5,
+                 qPrintable(describeHandoff(cached)));
+        qInfo().noquote() << describeHandoff(cached);
+
+        // A viewport that spans a page boundary.
+        view->setScaleFactor(.55);
+        QTest::qWait(300);
+        const auto spanning =
+            runHandoff(pdf, probe, 100, .25, "two-page viewport", error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY2(spanning.framesAfterAction >= 5,
+                 qPrintable(describeHandoff(spanning)));
+        qInfo().noquote() << describeHandoff(spanning);
+        QCOMPARE(spanning.pages.size(), qsizetype(2));
+
+        for (const HandoffRun &run : {cold, cached, spanning}) {
+            // The 250 ms readiness wait from section 9 must cover the gap
+            // between writing the clip origin and PDFKit drawing the target.
+            QVERIFY2(run.convergence > 0 && run.convergence <= .25,
+                     qPrintable(describeHandoff(run)));
+            // Resolved signal (docs/v2/readiness.md): the page layers of
+            // every visible page hold image contents. It must fire inside
+            // the same budget, and no presented frame may stay incomplete
+            // once it fires.
+            QVERIFY2(run.fires.value("pageContents") >= 0 &&
+                         run.fires.value("pageContents") <= .25,
+                     qPrintable(describeHandoff(run)));
+            QVERIFY2(run.falsePositives.value("pageContents") == 0,
+                     qPrintable(describeHandoff(run)));
         }
     }
 

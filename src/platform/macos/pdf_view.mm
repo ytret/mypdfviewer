@@ -1,4 +1,5 @@
 #include "documents/file_snapshot.h"
+#include "pdf_readiness.h"
 #include "pdf_view.h"
 
 #include <QApplication>
@@ -26,7 +27,8 @@ static char pageLayerObservation;
 
 @class NativePageLayers;
 
-@interface ReadOnlyPDFView : PDFView
+@interface ReadOnlyPDFView : PDFView <PdfTileDrawReporting>
+@property(nonatomic, copy, nullable) PdfTileDrawBlock pageTileDrawn;
 @property(nonatomic, copy) void (^linkIntent)
     (PDFDestination *, NSEventModifierFlags);
 @property(nonatomic, copy) void (^geometryChanged)(void);
@@ -1289,10 +1291,17 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         CGContextEndTransparencyLayer(context);
         CGContextRestoreGState(context);
     }
+    [self reportTileDraw:page];
 }
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context {
     [super drawPage:page toContext:context];
     if (self.invertPageColors) invertBitmap(context);
+}
+- (void)reportTileDraw:(PDFPage *)page {
+    // PDFKit renders tiles on its own threads. The hook is nil unless a
+    // readiness experiment attached one.
+    auto report = self.pageTileDrawn;
+    if (report) report(page);
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     (void)event;
