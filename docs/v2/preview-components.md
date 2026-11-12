@@ -44,9 +44,13 @@ discards queued clicks. Preview-idle clicks are replayed only after readiness
 and only if the pointer has not moved. Resumed input cancels the pending attempt.
 
 Resize, navigation, zoom, activation and revision changes rebuild geometry or
-request a controlled handoff. Appearance changes update the worker requests
-without rebuilding PDFView during active scrolling; native drawing is refreshed
-under stationary previews when a handoff is demanded. Native selection remains
+request a controlled handoff. The resize and interactive-zoom previews derive
+the scroll position from the logical anchor rather than from PDFKit's frozen
+clip, and the resize preview keeps following that anchor while the drag runs,
+so preview-idle PDFView cannot make them show an older reading position.
+Appearance changes update the worker requests without rebuilding PDFView during
+active scrolling; native drawing is refreshed under stationary previews when a
+handoff is demanded. Native selection remains
 on the PDFDocument. Cache ownership is purged by AppKit memory-pressure events;
 visible layers retain their pixels. A worker retries failed rasters once and
 requests fallback synchronization after scrolling has stopped.

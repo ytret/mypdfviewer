@@ -2007,6 +2007,129 @@ class AdapterTest : public QObject {
         QVERIFY(std::abs(NSWidth(previewPage) - NSWidth(rect)) < 2);
         QVERIFY(std::abs(NSHeight(previewPage) - NSHeight(rect)) < 2);
     }
+    void liveResizeAfterScroll() {
+        // A colored band gives the page's on-screen position from a real
+        // window capture. Resizing after scrolling must compose from the
+        // reading position, not from PDFKit's last synchronized position.
+        const auto drawing = "0.1 0.8 0.1 rg 0 500 600 12 re f\n";
+        QString error;
+        auto revision =
+            preparePdfDocumentBytes(fixture(false, 6, drawing), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 700);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        QSignalSpy changed(view.get(), &PdfView::stateChanged);
+        view->restoreState(
+            {{0, {0, .2}}, {ZoomMode::Manual, 1.0}, AppearanceMode::Normal});
+        QTRY_VERIFY(!changed.isEmpty());
+        auto *pdf = native(view.get());
+        QVERIFY(pdf);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        NSView *host = pdf.superview;
+        NSScrollView *overlay = scrollSurface(pdf);
+        NSClipView *clip = [pdf.documentView enclosingScrollView].contentView;
+        QVERIFY(overlay);
+        QVERIFY(clip);
+        auto markerRow = [](const QImage &image) {
+            const int x = image.width() / 2;
+            for (int y = 0; y < image.height(); ++y) {
+                const QRgb color = image.pixel(x, y);
+                if (qGreen(color) - qRed(color) > 80 &&
+                    qGreen(color) - qBlue(color) > 80)
+                    return y;
+            }
+            return -1;
+        };
+        const int resting = markerRow(snapshot(host));
+        QVERIFY(resting >= 0);
+
+        // Scroll within the page. Previews cover the view and PDFView stays
+        // frozen until a demand sync.
+        const NSPoint frozen = clip.bounds.origin;
+        const NSPoint start = overlay.contentView.bounds.origin;
+        const NSPoint at = [overlay convertPoint:NSMakePoint(100, 100)
+                                          toView:nil];
+        for (int step = 0; step < 4; ++step) {
+            CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, -30);
+            CGEventSetLocation(
+                wheel, NSPointToCGPoint([pdf.window convertPointToScreen:at]));
+            [overlay scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+            CFRelease(wheel);
+            QCoreApplication::processEvents();
+        }
+        QTRY_VERIFY(!NSEqualPoints(start, overlay.contentView.bounds.origin));
+        QTRY_VERIFY_WITH_TIMEOUT(!previewSurface(pdf).hidden, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            ([&] {
+                for (CALayer *layer in previewSurface(pdf).layer.sublayers)
+                    if (layer.contents) return true;
+                return false;
+            })(),
+            3000);
+        QTest::qWait(200); // PreviewIdle; stopping never starts a handoff.
+        QVERIFY(NSEqualPoints(frozen, clip.bounds.origin));
+        // The clip can keep nudging while AppKit finishes the scroll; wait for
+        // the preview and the logical offset to settle before measuring.
+        NSPoint settled = overlay.contentView.bounds.origin;
+        for (int stable = 0; stable < 3;) {
+            QTest::qWait(40);
+            const NSPoint now = overlay.contentView.bounds.origin;
+            stable = NSEqualPoints(now, settled) ? stable + 1 : 0;
+            settled = now;
+        }
+        const int scrolled = markerRow(snapshot(host));
+        QVERIFY(scrolled >= 0);
+        QVERIFY(std::abs(scrolled - resting) > 100);
+
+        // The resize preview composes the page position implied by the
+        // reader's anchor. AppKit also nudges the hidden overlay while it
+        // flashes scroller knobs, so compare against the captured state
+        // rather than against a second window capture.
+        const NSSize initialFrame = pdf.frame.size;
+        const double scale = pdf.window.backingScaleFactor;
+        [pdf viewWillStartLiveResize];
+        window.resize(880, 640);
+        QVERIFY(NSEqualSizes(pdf.frame.size, initialFrame));
+        const auto anchor = view->captureState().anchor;
+        QCOMPARE(anchor.page, 0);
+        // The green band starts 288 points below the crop-box top.
+        const double expected = (288.0 - anchor.position.y() * 800.0) * scale;
+        for (const int height : {760, 700}) {
+            window.resize(880, height);
+            QVERIFY(NSEqualSizes(pdf.frame.size, initialFrame));
+            // AppKit can nudge the hidden overlay while it flashes scroller
+            // knobs, so allow one knob-flash step of slack.
+            const auto live = view->captureState().anchor;
+            QCOMPARE(live.page, 0);
+            const double want = (288.0 - live.position.y() * 800.0) * scale;
+            const int row = markerRow(snapshot(host));
+            QVERIFY2(std::abs(row - want) <= 20,
+                     qPrintable(QString("Marker %1 expected %2 at height %3")
+                                    .arg(row)
+                                    .arg(want)
+                                    .arg(height)));
+            QVERIFY2(std::abs(row - expected) <= 20,
+                     qPrintable(QString("Marker %1 drifted from %2")
+                                    .arg(row)
+                                    .arg(expected)));
+            QVERIFY(std::abs(row - scrolled) <= 24);
+        }
+        const auto handoff = view->captureState().anchor;
+        [pdf viewDidEndLiveResize];
+        QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
+        QCOMPARE(view->captureState().anchor.page, anchor.page);
+        QVERIFY(std::abs(view->captureState().anchor.position.y() -
+                         handoff.position.y()) < .002);
+        QVERIFY(std::abs(markerRow(snapshot(host)) -
+                         (288.0 - handoff.position.y() * 800.0) * scale) <= 3);
+    }
     void aboutDialog() {
         const auto originalVersion = QApplication::applicationVersion();
         const auto restoreVersion = qScopeGuard(

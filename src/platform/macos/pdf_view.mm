@@ -33,6 +33,7 @@
 @property(nonatomic, copy) void (^geometryWillChange)(void);
 @property(nonatomic, copy) void (^frameSizeChanged)(void);
 @property(nonatomic, copy) std::optional<ViewState> (^resizePreviewState)(void);
+@property(nonatomic, copy) std::optional<Anchor> (^currentAnchor)(void);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
 @property(nonatomic, weak) NSScrollView *scrollSurface;
@@ -640,6 +641,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 // blocks AppKit's resize loop. Keep the native layout frozen during the drag.
 // Compose the visible pages at the new size, then hand back to PDFKit once.
 @interface ResizePreview : NSView
+@property(nonatomic, copy) std::optional<Anchor> (^anchorSource)(void);
 - (instancetype)initWithPDFView:(ReadOnlyPDFView *)view
                           state:(const ViewState &)state;
 - (void)resizeTo:(NSSize)size;
@@ -653,6 +655,11 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     NSCache<NSNumber *, CALayer *> *_pages;
     double _rasterScale;
     double _initialScale;
+    // Reading position inside the captured document layout. PDFKit's own clip
+    // is stale while previews cover it, so the scroll comes from the logical
+    // anchor instead of the native document frame.
+    double _scrollTop;
+    double _scrollLeft;
     NSEdgeInsets _insets;
     ZoomMode _mode;
     NSSize _fitPageSize;
@@ -667,6 +674,12 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     if (viewport.size.width < 2 || viewport.size.height < 2 ||
         view.scaleFactor <= 0)
         return nil;
+    PDFPage *page = [view.document pageAtIndex:state.anchor.page];
+    if (!page) return nil;
+    const NSRect pageFrame =
+        [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                 fromPage:page];
+    if (NSIsEmptyRect(pageFrame)) return nil;
     if ((self = [super initWithFrame:view.frame])) {
         _pdf = view;
         _mode = state.zoom.mode;
@@ -674,6 +687,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         _document = [view convertRect:view.documentView.bounds
                              fromView:view.documentView];
         _initialScale = view.scaleFactor;
+        [self seekToAnchor:state.anchor];
         _insets.left = NSMinX(viewport) - NSMinX(view.bounds);
         _insets.right = NSMaxX(view.bounds) - NSMaxX(viewport);
         _insets.top = view.isFlipped ? NSMinY(viewport) - NSMinY(view.bounds)
@@ -682,10 +696,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
             view.bounds.size.height - viewport.size.height - _insets.top;
         _rasterScale = view.window.backingScaleFactor * _initialScale;
         if (_mode == ZoomMode::FitPage) {
-            PDFPage *page = [view.document pageAtIndex:state.anchor.page];
-            if (!page) return nil;
-            const auto box = [page boundsForBox:kPDFDisplayBoxCropBox];
-            _fitPageSize = [view convertRect:box fromPage:page].size;
+            _fitPageSize = pageFrame.size;
             if (_fitPageSize.width <= 0 || _fitPageSize.height <= 0) return nil;
         }
         if (_mode != ZoomMode::Manual) {
@@ -703,6 +714,30 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         self.layer.backgroundColor = view.backgroundColor.CGColor;
     }
     return self;
+}
+// The native document frame still carries PDFKit's last synchronized scroll
+// position, which lags behind the reader while previews cover the view. Derive
+// the scroll from the logical anchor instead; page offsets inside the document
+// are unaffected by scrolling.
+- (void)seekToAnchor:(const Anchor &)anchor {
+    PDFPage *page = [_pdf.document pageAtIndex:anchor.page];
+    if (!page) return;
+    const NSRect pageFrame =
+        [_pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                 fromPage:page];
+    if (NSIsEmptyRect(pageFrame)) return;
+    const bool flipped = _pdf.isFlipped;
+    const double direction = flipped ? 1.0 : -1.0;
+    const double documentTop = flipped ? NSMinY(_document) : NSMaxY(_document);
+    const double pageTop = flipped ? NSMinY(pageFrame) : NSMaxY(pageFrame);
+    _scrollTop = std::clamp(
+        direction * (pageTop - documentTop) +
+            anchor.position.y() * NSHeight(pageFrame),
+        0.0, std::max(0.0, NSHeight(_document) - NSHeight(_viewport)));
+    _scrollLeft =
+        std::clamp(NSMinX(pageFrame) - NSMinX(_document) +
+                       anchor.position.x() * NSWidth(pageFrame),
+                   0.0, std::max(0.0, NSWidth(_document) - NSWidth(_viewport)));
 }
 - (NSView *)hitTest:(NSPoint)point {
     (void)point;
@@ -728,6 +763,9 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 }
 - (void)resizeTo:(NSSize)size {
     [self setFrameSize:size];
+    // Follow the reader's anchor while the drag runs; the handoff applies it.
+    if (self.anchorSource)
+        if (auto anchor = self.anchorSource()) [self seekToAnchor:*anchor];
     PDFView *view = _pdf;
     const double width =
         std::max(1.0, size.width - _insets.left - _insets.right);
@@ -747,21 +785,19 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     ratio = std::clamp(ratio, view.minScaleFactor / _initialScale,
                        view.maxScaleFactor / _initialScale);
     const bool flipped = view.isFlipped;
-    const double documentTop = flipped ? NSMinY(_document) : NSMaxY(_document);
-    const double viewportTop = flipped ? NSMinY(_viewport) : NSMaxY(_viewport);
     const double direction = flipped ? 1.0 : -1.0;
     // Keep the original top PDF coordinate under the viewport edge. The
     // document ends constrain that anchor in the same way as the clip view.
     const double offset =
-        std::clamp(direction * (viewportTop - documentTop) * ratio, 0.0,
+        std::clamp(_scrollTop * ratio, 0.0,
                    std::max(0.0, _document.size.height * ratio - height));
     double xOrigin = _insets.left + width / 2 - NSMidX(_viewport) * ratio;
     if (_mode == ZoomMode::Manual) {
         // At fixed zoom keep the left reading coordinate while there is room
         // to pan. Center the document once it fits in the viewport.
         const double extraWidth = width - NSWidth(_document);
-        const double scrollX = std::clamp(NSMinX(_viewport) - NSMinX(_document),
-                                          0.0, std::max(0.0, -extraWidth));
+        const double scrollX =
+            std::clamp(_scrollLeft, 0.0, std::max(0.0, -extraWidth));
         xOrigin = _insets.left + std::max(0.0, extraWidth / 2) - scrollX -
                   NSMinX(_document);
     }
@@ -771,19 +807,21 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     PDFView *view = _pdf;
     const double ratio = scale / _initialScale;
     const double direction = view.isFlipped ? 1 : -1;
-    const double documentTop =
-        view.isFlipped ? NSMinY(_document) : NSMaxY(_document);
     const double viewportTop =
         view.isFlipped ? NSMinY(_viewport) : NSMaxY(_viewport);
     const double height = NSHeight(_viewport);
     const double width = NSWidth(_viewport);
-    const double offset = std::clamp(
-        direction * ((point.y - documentTop) * ratio - (point.y - viewportTop)),
-        0.0, std::max(0.0, NSHeight(_document) * ratio - height));
+    // Keep the document point under the cursor fixed. The scroll comes from
+    // the logical anchor, not from PDFKit's frozen clip.
+    const double cursorTop = direction * (point.y - viewportTop);
+    const double offset =
+        std::clamp((_scrollTop + cursorTop) * ratio - cursorTop, 0.0,
+                   std::max(0.0, NSHeight(_document) * ratio - height));
     const double extraWidth = width - NSWidth(_document) * ratio;
-    const double scrollX = std::clamp((point.x - NSMinX(_document)) * ratio -
-                                          (point.x - NSMinX(_viewport)),
-                                      0.0, std::max(0.0, -extraWidth));
+    const double cursorLeft = point.x - NSMinX(_viewport);
+    const double scrollX =
+        std::clamp((_scrollLeft + cursorLeft) * ratio - cursorLeft, 0.0,
+                   std::max(0.0, -extraWidth));
     const double xOrigin = _insets.left + std::max(0.0, extraWidth / 2) -
                            scrollX - NSMinX(_document) * ratio;
     // Interactive zoom only needs a preview; PDFKit draws the sharp result.
@@ -915,10 +953,12 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     if (state) {
         _resizePreview = [[ResizePreview alloc] initWithPDFView:self
                                                           state:*state];
-        if (_resizePreview)
+        if (_resizePreview) {
+            _resizePreview.anchorSource = self.currentAnchor;
             [self.superview addSubview:_resizePreview
                             positioned:NSWindowAbove
                             relativeTo:nil];
+        }
     }
     if (resizing && _resizePreview) {
         [_resizePreview resizeTo:size];
@@ -1355,8 +1395,12 @@ class MacPdfView final : public PdfView {
         view_.resizePreviewState = ^std::optional<ViewState> {
             if (!ready_ || applying_ || pending_ || !isVisible())
                 return std::nullopt;
-            preview_.hidden = YES;
             return captureState();
+        };
+        view_.currentAnchor = ^std::optional<Anchor> {
+            if (!geometry_ || !ready_ || applying_ || pending_)
+                return std::nullopt;
+            return captureState().anchor;
         };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
         view_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -1446,6 +1490,7 @@ class MacPdfView final : public PdfView {
         view_.geometryWillChange = nil;
         view_.frameSizeChanged = nil;
         view_.resizePreviewState = nil;
+        view_.currentAnchor = nil;
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
@@ -1658,7 +1703,9 @@ class MacPdfView final : public PdfView {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         if (!zoomPreview_) {
-            ViewState state;
+            // Anchor the interactive preview at the reading position; PDFKit's
+            // clip may still be catching up with the pending demand sync.
+            ViewState state = captureState();
             state.zoom.mode = ZoomMode::Manual;
             zoomPreview_ = [[ResizePreview alloc] initWithPDFView:view_
                                                             state:state];
