@@ -3,6 +3,7 @@
 #include "documents/document_registry.h"
 #include "navigation/navigation_history.h"
 #include "state/state_store.h"
+#include <QJsonArray>
 #include <QSet>
 #include <QWidget>
 
@@ -85,5 +86,9 @@ class TabController final : public QWidget {
     ViewState state_;
     QString attachError_;
     QJsonObject savedSidebar_;
+    // Expansion changes independently of the reading position. Checkpoints
+    // must not walk a large outline each time scrolling pauses.
+    mutable bool sidebarExpansionDirty_ = true;
+    mutable QJsonArray expandedPaths_, baselinePaths_;
     void restoreSidebar();
 };

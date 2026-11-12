@@ -1275,6 +1275,61 @@ class AdapterTest : public QObject {
         QVERIFY(host.layer.sublayers.firstObject.contents == nil);
     }
 
+    void readingSnapshotLatency() {
+        QString error;
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        auto revision = path.isEmpty()
+                            ? preparePdfDocumentBytes(fixture(), 1, error)
+                            : preparePdfDocument(path, 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        if (path.isEmpty()) {
+            QVector<OutlineNode> outline;
+            for (int i = 0; i < 16000; ++i)
+                outline.append({quint64(i + 1), QString("Section %1").arg(i),
+                                Destination{{i % 4, {0, 0}}, {}}, {}});
+            revision = std::make_shared<PdfDocument>(
+                1, revision->bytes(), revision->pageLabels(), std::move(outline));
+        }
+        auto document = std::make_shared<DocumentRecord>();
+        document->revision = revision;
+        document->outline = std::make_shared<OutlineModel>(revision);
+        DocumentRegistry registry;
+        // Keep this diagnostic hidden; no physical scroll input is needed.
+        TabController tab(document, registry);
+        auto *tree = tab.findChild<QTreeView *>();
+        QVERIFY(tree);
+        tree->expand(tree->model()->index(0, 0));
+        QElapsedTimer timer;
+        timer.start();
+        auto reading = tab.captureReading();
+        const double elapsed = timer.nsecsElapsed() / 1e6;
+        qInfo() << "Reading snapshot milliseconds" << elapsed;
+        QVERIFY(!reading.sidebar["expanded"].toArray().isEmpty());
+        QVERIFY2(elapsed < 16.7, "Reading-state checkpoint blocked a display frame");
+        // A checkpoint captures each tab for both its window and its document
+        // resume record. Repeated scroll-only saves must reuse expansion data.
+        timer.restart();
+        for (int i = 0; i < 10; ++i)
+            QCOMPARE(tab.captureReading().sidebar, reading.sidebar);
+        const double repeated = timer.nsecsElapsed() / 1e6;
+        qInfo() << "Ten unchanged snapshots milliseconds" << repeated;
+        QVERIFY2(repeated < 16.7, "Repeated checkpoints walked an unchanged outline");
+
+        auto *search = tab.findChild<QLineEdit *>();
+        QVERIFY(search);
+        search->setText(tree->model()->index(0, 0).data().toString());
+        const auto filtered = tab.captureReading();
+        QCOMPARE(filtered.sidebar["baseline"], reading.sidebar["expanded"]);
+        search->clear();
+        QCOMPARE(tab.captureReading().sidebar["expanded"],
+                 reading.sidebar["expanded"]);
+        tree->collapse(tree->model()->index(0, 0));
+        QVERIFY(tab.captureReading().sidebar["expanded"].toArray().isEmpty());
+        tab.restoreReading(reading);
+        QCOMPARE(tab.captureReading().sidebar["expanded"],
+                 reading.sidebar["expanded"]);
+    }
+
     void initTestCase() {
         application_ = std::make_unique<ApplicationController>();
         // A test executable is not launched by Finder as a foreground .app.

@@ -1,8 +1,10 @@
 # v2 acceptance record
 
-Status: not accepted for packaging. A repeated ARM performance run exceeded
-the frame-gap p99 limit; physical-input/visual checks also remain pending. A pending manual check has no deadline and
-is not a pass.
+Status: not accepted for packaging. The user reported restart stutter after a
+pause or teleport. A checkpoint stall has been corrected, pending physical
+retest. A repeated ARM performance run also exceeded the frame-gap p99 limit;
+remaining physical-input/visual checks are pending. Manual checks have no
+deadline and are not passes until observations are recorded.
 
 ## Environment
 
@@ -113,6 +115,35 @@ appearances, short-pause restart, page-gap traversal, prefetch traversal, and
 high-zoom previews. Worst mean pixel error was **0.227/255** (limit 1/255).
 Physical input, interaction, Preview comparison, and visual observations remain
 pending; these automated results do not close those checks.
+
+## Restart stutter follow-up
+
+The user still observed a stutter when starting scrolling after stopping,
+waiting, or teleporting. This is a failed manual observation; device/display
+details have not yet been supplied.
+
+The automated swipe test did not exercise persistence. The production save
+timer fires 600 ms after a state change, and checkpoints capture each tab twice
+(window state and document resume state). Each capture previously serialized a
+path for every outline entry, including collapsed entries. A hidden-tab probe
+on the ARM manual measured **21.341 ms for one capture**, exceeding a display
+frame before counting the second capture, other tabs, or the file write.
+
+Outline expansion paths are now cached until expansion, collapse, filtering,
+restoration, or a replacement outline changes them. Only entries included in
+the saved expansion/baseline receive serialized paths. Reading position and
+selection still update on every capture. The ARM probe now measures **0.365 ms
+for the first capture and 0.025 ms for ten unchanged captures together**.
+The regression also verifies collapse, filter baseline preservation, clearing
+the filter, and restoring expansion. A synthetic 16,000-entry outline runs in
+the regular persistence suite. After this correction, CTest passed all **9/9
+suites** in 83.09 seconds; the separate ARM snapshot regression also passed.
+
+This establishes and removes one source of UI-thread stalls. It does not yet
+establish that every observed restart stutter is fixed. Retest the updated
+binary with the user's pause/teleport sequence; the existing manual window
+continues running its previous binary until restarted. These measurements do
+not replace or waive the frame-gap failure above.
 
 ## Physical and visual checks — pending
 

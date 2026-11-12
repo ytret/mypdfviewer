@@ -352,8 +352,14 @@ TabController::TabController(DocumentHandle document,
             sidebarWidth_ = splitter_->sizes()[0];
         emit changed();
     });
-    connect(tree_, &QTreeView::expanded, this, [this] { emit changed(); });
-    connect(tree_, &QTreeView::collapsed, this, [this] { emit changed(); });
+    connect(tree_, &QTreeView::expanded, this, [this] {
+        sidebarExpansionDirty_ = true;
+        emit changed();
+    });
+    connect(tree_, &QTreeView::collapsed, this, [this] {
+        sidebarExpansionDirty_ = true;
+        emit changed();
+    });
     connect(tree_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this] { emit changed(); });
     bindDocument();
@@ -500,6 +506,7 @@ void TabController::activateOutline() {
         navigate(*node->destination, QApplication::keyboardModifiers());
 }
 void TabController::filterOutline(const QString &text) {
+    sidebarExpansionDirty_ = true;
     const bool entering = !filtering_ && !text.isEmpty();
     auto visit = [&](auto &&self, const QModelIndex &parent,
                      auto action) -> void {
@@ -711,26 +718,34 @@ ReadingState TabController::captureReading() const {
     ReadingState result{captureState(), savedSidebar_};
     // Keep pending sidebar state intact until a missing document is recovered.
     if (!document_->outline) return result;
-    QJsonArray expanded, baseline;
-    auto visit = [&](auto &&self, QModelIndex parent) -> void {
-        for (int i = 0; i < document_->outline->rowCount(parent); ++i) {
-            auto index = document_->outline->index(i, 0, parent);
-            auto path = outlinePath(index);
-            if (tree_->isExpanded(filter_->mapFromSource(index)))
-                expanded.append(path);
-            if (expansion_.contains(document_->outline->node(index)->id))
-                baseline.append(path);
-            self(self, index);
-        }
-    };
-    visit(visit, {});
+    if (sidebarExpansionDirty_) {
+        expandedPaths_ = {};
+        baselinePaths_ = {};
+        auto visit = [&](auto &&self, QModelIndex parent) -> void {
+            for (int i = 0; i < document_->outline->rowCount(parent); ++i) {
+                auto index = document_->outline->index(i, 0, parent);
+                const bool expanded =
+                    tree_->isExpanded(filter_->mapFromSource(index));
+                const bool baseline = filtering_ &&
+                    expansion_.contains(document_->outline->node(index)->id);
+                if (expanded || baseline) {
+                    const auto path = outlinePath(index);
+                    if (expanded) expandedPaths_.append(path);
+                    if (baseline) baselinePaths_.append(path);
+                }
+                self(self, index);
+            }
+        };
+        visit(visit, {});
+        sidebarExpansionDirty_ = false;
+    }
     result.sidebar = {
         {"visible", sidebarVisible()},
         {"width", splitter_->sizes().value(0) > 0 ? splitter_->sizes()[0]
                                                   : sidebarWidth_},
         {"filter", search_->text()},
-        {"expanded", expanded},
-        {"baseline", filtering_ ? baseline : expanded},
+        {"expanded", expandedPaths_},
+        {"baseline", filtering_ ? baselinePaths_ : expandedPaths_},
         {"selection", outlinePath(filter_->mapToSource(tree_->currentIndex()))},
         {"scroll", tree_->verticalScrollBar()->value()}};
     return result;
@@ -742,6 +757,7 @@ void TabController::restoreReading(const ReadingState &state) {
 }
 void TabController::restoreSidebar() {
     if (savedSidebar_.isEmpty()) return;
+    sidebarExpansionDirty_ = true;
     const auto s = savedSidebar_;
     sidebar_->setVisible(s["visible"].toBool(true));
     int width = sidebarWidth_ = std::clamp(s["width"].toInt(260), 160, 2000);
