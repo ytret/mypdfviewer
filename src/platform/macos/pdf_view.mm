@@ -1,7 +1,7 @@
 #include "documents/file_snapshot.h"
 #include "pdf_readiness.h"
-#include "preview_host.h"
 #include "pdf_view.h"
+#include "preview_host.h"
 
 #include <QApplication>
 #include <QFileInfo>
@@ -22,11 +22,8 @@
 #import <AppKit/AppKit.h>
 #import <IOSurface/IOSurface.h>
 #import <PDFKit/PDFKit.h>
+#include <QElapsedTimer>
 #import <QuartzCore/QuartzCore.h>
-
-static char pageLayerObservation;
-
-@class NativePageLayers;
 
 @interface ReadOnlyPDFView : PDFView <PdfTileDrawReporting>
 @property(nonatomic, copy, nullable) PdfTileDrawBlock pageTileDrawn;
@@ -38,7 +35,9 @@ static char pageLayerObservation;
 @property(nonatomic, copy) std::optional<ViewState> (^resizePreviewState)(void);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
-@property(nonatomic, strong) NativePageLayers *pageLayers;
+@property(nonatomic, weak) NSScrollView *scrollSurface;
+@property(nonatomic, copy) void (^scrollIntent)(void);
+@property(nonatomic, copy) BOOL (^interactionReady)(void);
 @property(atomic) BOOL invertPageColors;
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
 - (void)setPointerTool:(PointerTool)tool;
@@ -48,11 +47,6 @@ static char pageLayerObservation;
 @end
 
 namespace {
-constexpr int largeDocumentPages = 4000;
-constexpr NSUInteger liveScrollLookahead = 1;
-constexpr NSUInteger defaultScrollLookahead = 2;
-constexpr NSUInteger wideScrollLookahead = 11;
-
 NSClipView *clipView(PDFView *view) {
     return view.documentView.enclosingScrollView.contentView;
 }
@@ -81,82 +75,6 @@ std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
             upper = middle;
     }
     return lower;
-}
-
-bool supportsScrollRaster(PDFPage *page) {
-    return page && page.rotation % 360 == 0 &&
-           NSEqualPoints([page boundsForBox:kPDFDisplayBoxCropBox].origin,
-                         NSZeroPoint);
-}
-
-NSArray<PDFPage *> *pagesInViewport(PDFView *view, NSRect viewport) {
-    // PDFKit's visiblePages enumerates the document. For a continuous
-    // vertical layout, the current page and its neighbors usually suffice.
-    PDFDocument *document = view.document;
-    PDFPage *current = view.currentPage;
-    if (!current || current.document != document) return view.visiblePages;
-    const auto index = [document indexForPage:current];
-    const auto count = document.pageCount;
-    if (index >= count || !NSIntersectsRect(pageRect(view, current), viewport))
-        return view.visiblePages;
-    NSMutableArray<PDFPage *> *pages = [NSMutableArray arrayWithObject:current];
-    const bool flipped = view.documentView.isFlipped;
-    constexpr NSUInteger neighborLimit = 8;
-    for (bool before : {true, false}) {
-        const auto available = before ? index : count - 1 - index;
-        for (NSUInteger offset = 1; offset <= available; ++offset) {
-            if (offset > neighborLimit) return view.visiblePages;
-            PDFPage *page =
-                [document pageAtIndex:before ? index - offset : index + offset];
-            const auto rect = pageRect(view, page);
-            if (NSIsEmptyRect(rect)) return view.visiblePages;
-            const bool above = before == flipped;
-            if (above ? NSMaxY(rect) <= NSMinY(viewport)
-                      : NSMinY(rect) >= NSMaxY(viewport))
-                break;
-            if (NSIntersectsRect(rect, viewport)) {
-                if (before)
-                    [pages insertObject:page atIndex:0];
-                else
-                    [pages addObject:page];
-            }
-        }
-    }
-    return pages;
-}
-
-PDFPage *pageForLayer(PDFView *view, CGRect documentRect) {
-    PDFDocument *document = view.document;
-    if (document.pageCount < largeDocumentPages) return nil;
-    PDFPage *page = view.currentPage;
-    if (!page) return nil;
-    const auto matches = [documentRect](NSRect rect) {
-        return std::abs(NSMinX(rect) - NSMinX(documentRect)) < .5 &&
-               std::abs(NSMinY(rect) - NSMinY(documentRect)) < .5 &&
-               std::abs(rect.size.width - documentRect.size.width) < .5 &&
-               std::abs(rect.size.height - documentRect.size.height) < .5;
-    };
-    const auto currentRect = pageRect(view, page);
-    if (matches(currentRect)) return page;
-    const auto index = [document indexForPage:page];
-    if (index >= document.pageCount) return nil;
-    const bool towardFirst = (NSMidY(documentRect) < NSMidY(currentRect)) ==
-                             view.documentView.isFlipped;
-    if (towardFirst ? index == 0 : index + 1 >= document.pageCount) return nil;
-    PDFPage *neighbor =
-        [document pageAtIndex:towardFirst ? index - 1 : index + 1];
-    return matches(pageRect(view, neighbor)) ? neighbor : nil;
-}
-
-bool isPaperWhite(CGColorRef color) {
-    if (!color || CGColorGetAlpha(color) != 1) return false;
-    CGColorSpaceRef space = CGColorGetColorSpace(color);
-    if (!space) return false;
-    const auto model = CGColorSpaceGetModel(space);
-    const auto *components = CGColorGetComponents(color);
-    if (model == kCGColorSpaceModelMonochrome) return components[0] == 1;
-    return model == kCGColorSpaceModelRGB && components[0] == 1 &&
-           components[1] == 1 && components[2] == 1;
 }
 
 constexpr auto pageBitmapFormat =
@@ -262,40 +180,14 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 } // namespace
 
 @interface NativePageImage : NSObject
-@property(nonatomic, strong) NSImage *source;
 @property(nonatomic, strong) id pixels;
 @property(nonatomic, strong) NSColorSpace *colorSpace;
-@property(nonatomic, weak) PDFPage *page;
-@property(nonatomic, weak) CALayer *targetLayer;
 @property(nonatomic) double requestedScale;
 @property(nonatomic) double rasterScale;
 @property(nonatomic) CGRect bounds;
-@property(nonatomic) CGRect documentRect;
-@property(nonatomic, weak) CALayer *documentLayer;
 @property(nonatomic) BOOL inverted;
 @end
 @implementation NativePageImage
-@end
-
-@interface NativePagePreview : CALayer
-@property(nonatomic, weak) CALayer *thumbnail;
-@property(nonatomic) float thumbnailOpacity;
-@end
-@implementation NativePagePreview
-@end
-
-@interface PreparedScrollPage : CALayer
-@property(nonatomic, strong) NativePageImage *raster;
-@end
-@implementation PreparedScrollPage
-- (void)setRaster:(NativePageImage *)raster {
-    _raster = raster;
-    self.contentsScale = raster.rasterScale;
-    self.contentsGravity = raster.rasterScale < raster.requestedScale
-                               ? kCAGravityResize
-                               : kCAGravityBottomLeft;
-    self.contents = raster.pixels;
-}
 @end
 
 // Only the worker queue opens and renders this copy of the document. It
@@ -303,11 +195,10 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 @interface PageRasterSource : NSObject
 - (instancetype)initWithRevision:(PdfRevision)revision;
 - (BOOL)hasRevision:(const PdfRevision &)revision;
-- (NativePageImage *)previewRasterAtIndex:(NSUInteger)index scale:(double)scale colorSpace:(NSColorSpace *)colorSpace inverted:(BOOL)inverted;
-- (NativePageImage *)rasterAtIndex:(NSUInteger)index
-                             scale:(double)scale
-                        colorSpace:(NSColorSpace *)colorSpace
-                          inverted:(BOOL)inverted;
+- (NativePageImage *)previewRasterAtIndex:(NSUInteger)index
+                                    scale:(double)scale
+                               colorSpace:(NSColorSpace *)colorSpace
+                                 inverted:(BOOL)inverted;
 @end
 @implementation PageRasterSource {
     PdfRevision _revision;
@@ -320,38 +211,10 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 - (BOOL)hasRevision:(const PdfRevision &)revision {
     return _revision == revision;
 }
-- (NativePageImage *)rasterAtIndex:(NSUInteger)index
-                             scale:(double)scale
-                        colorSpace:(NSColorSpace *)colorSpace
-                          inverted:(BOOL)inverted {
-    if (!_document) _document = makeRasterDocument(_revision);
-    PDFPage *page = [_document pageAtIndex:index];
-    if (!supportsScrollRaster(page)) return nil;
-    const NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
-    auto draw = ^(CGContextRef context) {
-      [page drawWithBox:kPDFDisplayBoxCropBox toContext:context];
-      if (inverted) invertBitmap(context);
-    };
-    // Share the worker's pixel buffer with Core Animation so a newly visible
-    // page does not need a full bitmap upload in the scroll frame.
-    double density = scale;
-    id pixels = drawScrollPageSurface(bounds.size, density, colorSpace, draw);
-    if (!pixels) {
-        CGImageRef image =
-            drawPageImage(bounds.size, density, colorSpace.CGColorSpace, draw);
-        pixels = CFBridgingRelease(image);
-        if (!pixels) return nil;
-    }
-    NativePageImage *raster = [NativePageImage new];
-    raster.pixels = pixels;
-    raster.colorSpace = colorSpace;
-    raster.requestedScale = scale;
-    raster.rasterScale = density;
-    raster.inverted = inverted;
-    raster.bounds = bounds;
-    return raster;
-}
-- (NativePageImage *)previewRasterAtIndex:(NSUInteger)index scale:(double)scale colorSpace:(NSColorSpace *)space inverted:(BOOL)inverted {
+- (NativePageImage *)previewRasterAtIndex:(NSUInteger)index
+                                    scale:(double)scale
+                               colorSpace:(NSColorSpace *)space
+                                 inverted:(BOOL)inverted {
     if (!_document) _document = makeRasterDocument(_revision);
     PDFPage *page = [_document pageAtIndex:index];
     if (!page || !page.pageRef) return nil;
@@ -362,18 +225,25 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     if (rotation == 90 || rotation == 270) std::swap(size.width, size.height);
     double density = scale;
     auto draw = ^(CGContextRef context) {
-        CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(page.pageRef, kCGPDFCropBox,
-            CGRectMake(0, 0, size.width, size.height), 0, true));
-        CGContextDrawPDFPage(context, page.pageRef);
-        if (inverted) invertBitmap(context);
+      CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(
+                                      page.pageRef, kCGPDFCropBox,
+                                      CGRectMake(0, 0, size.width, size.height),
+                                      0, true));
+      CGContextDrawPDFPage(context, page.pageRef);
+      if (inverted) invertBitmap(context);
     };
     id pixels = drawScrollPageSurface(size, density, space, draw);
-    if (!pixels) pixels = CFBridgingRelease(drawPageImage(size, density, space.CGColorSpace, draw));
+    if (!pixels)
+        pixels = CFBridgingRelease(
+            drawPageImage(size, density, space.CGColorSpace, draw));
     if (!pixels) return nil;
     NativePageImage *raster = [NativePageImage new];
-    raster.pixels = pixels; raster.bounds = CGRectMake(0, 0, size.width, size.height);
-    raster.rasterScale = density; raster.requestedScale = scale;
-    raster.colorSpace = space; raster.inverted = inverted;
+    raster.pixels = pixels;
+    raster.bounds = CGRectMake(0, 0, size.width, size.height);
+    raster.rasterScale = density;
+    raster.requestedScale = scale;
+    raster.colorSpace = space;
+    raster.inverted = inverted;
     return raster;
 }
 
@@ -383,18 +253,34 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
     NSCAssert(NSThread.isMainThread, @"Main thread required");
     std::vector<preview::PageLayout> layouts;
     const double height = NSHeight(view.documentView.bounds);
+    const double factor = NSWidth([view convertRect:view.documentView.bounds
+                                           fromView:view.documentView]) /
+                          NSWidth(view.documentView.bounds);
+    NSClipView *clip = clipView(view);
+    const double padX = std::max(
+        0.0, (NSWidth(clip.bounds) - NSWidth(view.documentView.bounds)) *
+                 factor / 2);
+    const double padY = std::max(
+        0.0, (NSHeight(clip.bounds) - NSHeight(view.documentView.bounds)) *
+                 factor / 2);
     for (NSUInteger i = 0; i < view.document.pageCount; ++i) {
         PDFPage *page = [view.document pageAtIndex:i];
         NSRect rect = pageRect(view, page);
-        auto origin = preview::fromNative({rect.origin.x, rect.origin.y}, height,
-                                          rect.size.height, view.documentView.isFlipped);
-        layouts.push_back({static_cast<unsigned>(i), {origin, {rect.size.width, rect.size.height}},
-                           static_cast<int>(page.rotation), view.window ? view.window.backingScaleFactor : 1});
+        auto origin =
+            preview::fromNative({rect.origin.x, rect.origin.y}, height,
+                                rect.size.height, view.documentView.isFlipped);
+        layouts.push_back(
+            {static_cast<unsigned>(i),
+             {{origin.x * factor + padX, origin.y * factor + padY},
+              {rect.size.width * factor, rect.size.height * factor}},
+             static_cast<int>(page.rotation),
+             view.window ? view.window.backingScaleFactor : 1});
     }
     return layouts;
 }
 
-// Independent of PDFKit's private page-layer tree. All layer/cache work is main-thread only.
+// Independent of PDFKit's private page-layer tree. All layer/cache work is
+// main-thread only.
 @implementation PreviewHost {
     std::vector<preview::PageLayout> _layouts;
     PageRasterSource *_source;
@@ -408,31 +294,60 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
     std::shared_ptr<std::atomic_bool> _cancel;
     std::uint64_t _generation, _request;
     BOOL _failed;
+    dispatch_source_t _memoryPressure;
 }
 - (instancetype)initWithFrame:(NSRect)frame revision:(PdfRevision)revision {
     if ((self = [super initWithFrame:frame])) {
         self.wantsLayer = YES;
-        _source = [[PageRasterSource alloc] initWithRevision:std::move(revision)];
-        _queue = dispatch_queue_create("pdf.sibling.preview", DISPATCH_QUEUE_SERIAL);
+        _source =
+            [[PageRasterSource alloc] initWithRevision:std::move(revision)];
+        _queue =
+            dispatch_queue_create("pdf.sibling.preview", DISPATCH_QUEUE_SERIAL);
         _cache = [NSMutableDictionary new];
-        _costs = [NSMutableDictionary new]; _lru = [NSMutableArray new];
+        _costs = [NSMutableDictionary new];
+        _lru = [NSMutableArray new];
         _pages = [NSMutableDictionary new];
+        _memoryPressure = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+            DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+            dispatch_get_main_queue());
+        __weak PreviewHost *weakSelf = self;
+        dispatch_source_set_event_handler(_memoryPressure,
+                                          ^{ [weakSelf purgeRasterCache]; });
+        dispatch_resume(_memoryPressure);
     }
     return self;
 }
-- (BOOL)isFlipped { return YES; }
-- (BOOL)isOpaque { return YES; }
-- (void)dealloc { if (_cancel) _cancel->store(true); }
-- (NSUInteger)displayedPageCount { return _pages.count; }
+- (BOOL)isFlipped {
+    return YES;
+}
+- (BOOL)isOpaque {
+    return YES;
+}
+- (void)dealloc {
+    if (_cancel) _cancel->store(true);
+    if (_memoryPressure) dispatch_source_cancel(_memoryPressure);
+}
+- (NSUInteger)displayedPageCount {
+    return _pages.count;
+}
 - (void)setPageLayouts:(std::vector<preview::PageLayout>)pages {
     NSAssert(NSThread.isMainThread, @"Main thread required");
     if (_cancel) _cancel->store(true);
-    ++_request; _signature = nil;
+    ++_request;
+    _signature = nil;
     _layouts = std::move(pages);
-    for (CALayer *page in _pages.allValues) [page removeFromSuperlayer];
+    for (CALayer *page in _pages.allValues)
+        [page removeFromSuperlayer];
     [_pages removeAllObjects];
 }
-- (void)purgeRasterCache { [_cache removeAllObjects]; [_costs removeAllObjects]; [_lru removeAllObjects]; _bytes = 0; _signature = nil; }
+- (void)purgeRasterCache {
+    [_cache removeAllObjects];
+    [_costs removeAllObjects];
+    [_lru removeAllObjects];
+    _bytes = 0;
+    _signature = nil;
+}
 - (void)setHandoffFailed:(BOOL)failed {
     _failed = failed;
     for (CALayer *page in _pages.allValues) {
@@ -448,42 +363,60 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
         }
     }
 }
-- (void)updateOffset:(preview::Point)offset viewport:(preview::Size)viewport
-              scale:(double)scale colorSpace:(NSColorSpace *)space
-           inverted:(BOOL)inverted generation:(std::uint64_t)generation
-        towardFirst:(BOOL)towardFirst {
+- (void)updateOffset:(preview::Point)offset
+            viewport:(preview::Size)viewport
+               scale:(double)scale
+          colorSpace:(NSColorSpace *)space
+            inverted:(BOOL)inverted
+          generation:(std::uint64_t)generation
+         towardFirst:(BOOL)towardFirst {
     NSAssert(NSThread.isMainThread, @"Main thread required");
     if (!std::isfinite(scale) || scale <= 0 || !space) return;
-    auto first = std::lower_bound(_layouts.begin(), _layouts.end(), offset.y,
-        [](const preview::PageLayout &p, double y) {
-            return p.crop.origin.y + p.crop.size.height <= y;
-        });
+    auto first =
+        std::lower_bound(_layouts.begin(), _layouts.end(), offset.y,
+                         [](const preview::PageLayout &p, double y) {
+                             return p.crop.origin.y + p.crop.size.height <= y;
+                         });
     auto end = first;
-    while (end != _layouts.end() && end->crop.origin.y < offset.y + viewport.height) ++end;
+    while (end != _layouts.end() &&
+           end->crop.origin.y < offset.y + viewport.height)
+        ++end;
     NSMutableSet<NSNumber *> *visible = [NSMutableSet new];
     NSMutableArray<NSNumber *> *requests = [NSMutableArray new];
-    NSMutableDictionary<NSNumber *, NSString *> *keys = [NSMutableDictionary new];
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    NSMutableDictionary<NSNumber *, NSString *> *keys =
+        [NSMutableDictionary new];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
     for (auto it = first; it != end; ++it) {
         NSNumber *index = @(it->index);
         [visible addObject:index];
         CALayer *page = _pages[index];
-        if (!page) { page = [CALayer layer]; _pages[index] = page; [self.layer addSublayer:page]; }
-        const auto a = preview::aligned({it->crop.origin.x - offset.x, it->crop.origin.y - offset.y}, it->backingScale);
-        const auto b = preview::aligned({it->crop.origin.x + it->crop.size.width - offset.x,
-                                        it->crop.origin.y + it->crop.size.height - offset.y}, it->backingScale);
-        page.frame = CGRectMake(a.x, a.y, b.x-a.x, b.y-a.y);
-        page.backgroundColor = (inverted ? NSColor.blackColor : NSColor.whiteColor).CGColor;
+        if (!page) {
+            page = [CALayer layer];
+            _pages[index] = page;
+            [self.layer addSublayer:page];
+        }
+        const auto a = preview::aligned(
+            {it->crop.origin.x - offset.x, it->crop.origin.y - offset.y},
+            it->backingScale);
+        const auto size = preview::aligned(
+            {it->crop.size.width, it->crop.size.height}, it->backingScale);
+        page.frame = CGRectMake(a.x, a.y, size.x, size.y);
+        page.backgroundColor =
+            (inverted ? NSColor.blackColor : NSColor.whiteColor).CGColor;
         [requests addObject:index];
     }
-    for (NSNumber *index in _pages.allKeys) if (![visible containsObject:index]) {
-        [_pages[index] removeFromSuperlayer]; [_pages removeObjectForKey:index];
-    }
+    for (NSNumber *index in _pages.allKeys)
+        if (![visible containsObject:index]) {
+            [_pages[index] removeFromSuperlayer];
+            [_pages removeObjectForKey:index];
+        }
     // Visible pages first, followed by two neighbors in the travel direction.
     for (int distance = 1; distance <= 2; ++distance) {
         for (bool before : {bool(towardFirst), !bool(towardFirst)}) {
-            auto available = before ? first - _layouts.begin() : _layouts.end() - end;
+            auto available =
+                before ? first - _layouts.begin() : _layouts.end() - end;
             if (distance <= available) {
                 auto it = before ? first - distance : end + distance - 1;
                 [requests addObject:@(it->index)];
@@ -492,713 +425,134 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view) {
     }
     NSMutableArray<NSNumber *> *missing = [NSMutableArray new];
     for (NSNumber *index in requests) {
-        NSString *key = [NSString stringWithFormat:@"%@:%a:%@:%d", index, scale, space.ICCProfileData, inverted];
+        NSString *key =
+            [NSString stringWithFormat:@"%@:%a:%@:%d", index, scale,
+                                       space.ICCProfileData, inverted];
         keys[index] = key;
         NativePageImage *raster = [_cache objectForKey:key];
         CALayer *page = _pages[index];
-        page.contents = raster.pixels;
+        if (![page.name isEqual:key]) page.contents = nil;
+        page.name = key;
+        if (raster) page.contents = raster.pixels;
         page.contentsGravity = kCAGravityResize;
-        if (!raster) [missing addObject:index];
+        if (!raster && !page.contents) [missing addObject:index];
     }
     [self setHandoffFailed:_failed];
     [CATransaction commit];
-    NSString *signature = [NSString stringWithFormat:@"%@:%a:%@:%d:%llu", requests, scale, space.ICCProfileData, inverted, (unsigned long long)generation];
+    NSString *signature =
+        [NSString stringWithFormat:@"%@:%a:%@:%d:%llu", requests, scale,
+                                   space.ICCProfileData, inverted,
+                                   (unsigned long long)generation];
     if ([_signature isEqual:signature]) return;
     _signature = signature;
     if (_cancel) _cancel->store(true);
     auto cancel = std::make_shared<std::atomic_bool>(false);
-    _cancel = cancel; _generation = generation;
+    _cancel = cancel;
+    _generation = generation;
     const auto request = ++_request;
     PageRasterSource *source = _source;
     __weak PreviewHost *weakSelf = self;
     dispatch_async(_queue, ^{
-        for (NSNumber *index in missing) {
-            if (cancel->load()) break;
-            @autoreleasepool {
-                NativePageImage *raster = [source previewRasterAtIndex:index.unsignedIntegerValue scale:scale colorSpace:space inverted:inverted];
-                if (!raster || cancel->load()) continue;
-                dispatch_async(dispatch_get_main_queue(), ^{
+      for (NSNumber *index in missing) {
+          if (cancel->load()) break;
+          @autoreleasepool {
+              NativePageImage *raster =
+                  [source previewRasterAtIndex:index.unsignedIntegerValue
+                                         scale:scale
+                                    colorSpace:space
+                                      inverted:inverted];
+              if (!raster && !cancel->load())
+                  raster =
+                      [source previewRasterAtIndex:index.unsignedIntegerValue
+                                             scale:scale
+                                        colorSpace:space
+                                          inverted:inverted];
+              if (cancel->load()) continue;
+              if (!raster) {
+                  dispatch_async(dispatch_get_main_queue(), ^{
                     PreviewHost *host = weakSelf;
-                    if (!host || cancel->load() || host->_generation != generation || host->_request != request) return;
-                    double density = raster.rasterScale;
-                    const auto [w,h] = pageBitmapSize(raster.bounds.size, density);
-                    const size_t cost = w*h*4;
-                    constexpr size_t budget = 128 * 1024 * 1024;
-                    while (host->_bytes + cost > budget && host->_lru.count) {
-                        NSString *oldest = host->_lru.firstObject;
-                        host->_bytes -= host->_costs[oldest].unsignedLongLongValue;
-                        [host->_cache removeObjectForKey:oldest];
-                        [host->_costs removeObjectForKey:oldest];
-                        [host->_lru removeObjectAtIndex:0];
-                    }
-                    if (cost <= budget) {
-                        host->_cache[keys[index]] = raster;
-                        host->_costs[keys[index]] = @(cost);
-                        [host->_lru addObject:keys[index]];
-                        host->_bytes += cost;
-                    }
-                    [CATransaction begin]; [CATransaction setDisableActions:YES];
-                    host->_pages[index].contents = raster.pixels;
-                    host->_pages[index].sublayers = nil;
-                    [CATransaction commit];
-                });
-            }
-        }
+                    if (host && !cancel->load() &&
+                        host->_generation == generation &&
+                        host->_request == request && host->_pages[index] &&
+                        host.rasterFailed)
+                        host.rasterFailed(generation);
+                  });
+                  continue;
+              }
+              dispatch_async(dispatch_get_main_queue(), ^{
+                PreviewHost *host = weakSelf;
+                if (!host || cancel->load() ||
+                    host->_generation != generation ||
+                    host->_request != request)
+                    return;
+                double density = raster.rasterScale;
+                const auto [w, h] = pageBitmapSize(raster.bounds.size, density);
+                const size_t cost = w * h * 4;
+                constexpr size_t budget = 128 * 1024 * 1024;
+                while (host->_bytes + cost > budget && host->_lru.count) {
+                    NSString *oldest = host->_lru.firstObject;
+                    host->_bytes -= host->_costs[oldest].unsignedLongLongValue;
+                    [host->_cache removeObjectForKey:oldest];
+                    [host->_costs removeObjectForKey:oldest];
+                    [host->_lru removeObjectAtIndex:0];
+                }
+                if (cost <= budget) {
+                    host->_cache[keys[index]] = raster;
+                    host->_costs[keys[index]] = @(cost);
+                    [host->_lru addObject:keys[index]];
+                    host->_bytes += cost;
+                }
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                host->_pages[index].contents = raster.pixels;
+                host->_pages[index].sublayers = nil;
+                [CATransaction commit];
+              });
+          }
+      }
     });
 }
 @end
 
-// PDFKit shows a paper background and a temporary page image independently of
-// its tile drawing hook. Match these layers to PDF pages using their geometry.
-@interface NativePageLayers : NSObject {
-    NSHashTable<CALayer *> *_layers;
-    NSMapTable<CALayer *, NativePageImage *> *_images;
-    NSMapTable<CALayer *, id> *_paperColors;
-    NSMapTable<CALayer *, NativePagePreview *> *_previews;
-    PageRasterSource *_rasterSource;
-    dispatch_queue_t _rasterQueue;
-    NSMutableDictionary<NSNumber *, NativePageImage *> *_preparedRasters;
-    NSMutableDictionary<NSNumber *, PreparedScrollPage *> *_scrollPreviews;
-    NSArray<NSNumber *> *_nearbyPages;
-    NSColorSpace *_rasterColorSpace;
-    double _rasterScale;
-    std::shared_ptr<std::atomic_bool> _rasterCancellation;
-    BOOL _inverted;
-    BOOL _updating;
-}
-@property(nonatomic, weak) ReadOnlyPDFView *pdfView;
-- (void)watchLayer:(CALayer *)layer;
-- (void)setInverted:(BOOL)inverted;
-- (void)prefetchNearVisiblePages:(PdfRevision)revision
-                     towardFirst:(BOOL)towardFirst;
-- (void)prefetch:(PdfRevision)revision
-        fromPage:(NSUInteger)first
-          toPage:(NSUInteger)last
-     towardFirst:(BOOL)towardFirst
-      liveScroll:(BOOL)liveScroll;
-- (void)resetRasterSource;
-- (BOOL)showScrollPreview:(NSUInteger)index inRect:(NSRect)rect;
-- (void)removeScrollPreviewAtIndex:(NSUInteger)index;
-- (void)removeScrollPreviews;
+// The only native scroll surface. Page hits pass through while its scrollers
+// remain interactive; the input router forwards wheel/key events here.
+@interface ScrollDocument : NSView
 @end
-@implementation NativePageLayers
-- (instancetype)init {
-    if ((self = [super init])) {
-        _layers = [NSHashTable weakObjectsHashTable];
-        _images = [NSMapTable weakToStrongObjectsMapTable];
-        _paperColors = [NSMapTable weakToStrongObjectsMapTable];
-        _previews = [NSMapTable weakToStrongObjectsMapTable];
-        _scrollPreviews = [NSMutableDictionary new];
-    }
-    return self;
-}
-- (void)dealloc {
-    if (_rasterCancellation) _rasterCancellation->store(true);
-    for (CALayer *layer in _previews) {
-        for (NSString *key in @[ @"opacity", @"hidden" ])
-            [layer removeObserver:self
-                       forKeyPath:key
-                          context:&pageLayerObservation];
-    }
-    for (CALayer *layer in _layers.allObjects) {
-        [layer removeObserver:self
-                   forKeyPath:@"contents"
-                      context:&pageLayerObservation];
-        [layer removeObserver:self
-                   forKeyPath:@"sublayers"
-                      context:&pageLayerObservation];
-        [layer removeObserver:self
-                   forKeyPath:@"backgroundColor"
-                      context:&pageLayerObservation];
-    }
-}
-- (void)prefetchNearVisiblePages:(PdfRevision)revision
-                     towardFirst:(BOOL)towardFirst {
-    ReadOnlyPDFView *view = self.pdfView;
-    if (_scrollPreviews.count || view.currentSelection ||
-        view.highlightedSelections.count)
-        return;
-    PDFDocument *document = view.document;
-    NSArray<PDFPage *> *visible =
-        pagesInViewport(view, clipView(view).documentVisibleRect);
-    if (!visible.count) return;
-    NSUInteger first = [document indexForPage:visible.firstObject];
-    NSUInteger last = [document indexForPage:visible.lastObject];
-    if (first >= document.pageCount || last >= document.pageCount) return;
-    if (first > last) std::swap(first, last);
-    [self prefetch:revision
-           fromPage:first
-             toPage:last
-        towardFirst:towardFirst
-         liveScroll:NO];
-}
-- (void)prefetch:(PdfRevision)revision
-        fromPage:(NSUInteger)first
-          toPage:(NSUInteger)last
-     towardFirst:(BOOL)towardFirst
-      liveScroll:(BOOL)liveScroll {
-    ReadOnlyPDFView *view = self.pdfView;
-    PDFDocument *document = view.document;
-    const auto count = document.pageCount;
-    const double scale = view.scaleFactor * view.window.backingScaleFactor;
-    NSColorSpace *colorSpace = view.window.colorSpace;
-    if (!std::isfinite(scale) || scale <= 0 || !colorSpace) return;
-    NSMutableArray<NSNumber *> *nearby = [NSMutableArray new];
-    // Prioritize visible previews. At rest, also prepare the current pages
-    // if a sideways move can expose areas PDFKit hasn't drawn yet.
-    const bool prepareForPan =
-        !liveScroll && NSWidth(view.documentView.bounds) >
-                           NSWidth(clipView(view).documentVisibleRect) + .00001;
-    for (auto index = first; index <= last; ++index) {
-        NSNumber *key = @(index);
-        if (prepareForPan || _scrollPreviews[key]) [nearby addObject:key];
-    }
-    // During a swipe, rasterize only the immediate neighbors. Prepare
-    // farther pages for jumps from a settled viewport within a byte budget.
-    const auto lookahead =
-        liveScroll ? liveScrollLookahead : wideScrollLookahead;
-    size_t extraBytes = 96 * 1024 * 1024;
-    for (NSUInteger offset = 1; offset <= lookahead; ++offset) {
-        for (bool before : {bool(towardFirst), !towardFirst}) {
-            if (before ? offset > first : offset >= count - last) continue;
-            const auto index = before ? first - offset : last + offset;
-            if (offset > defaultScrollLookahead) {
-                PDFPage *page = [document pageAtIndex:index];
-                const auto bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
-                double density = scale;
-                const auto [width, height] =
-                    pageBitmapSize(bounds.size, density);
-                if (!width || !height || density != scale) continue;
-                const auto rowBytes =
-                    IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4);
-                const auto bytes = rowBytes * height;
-                if (bytes > extraBytes) continue;
-                extraBytes -= bytes;
-            }
-            [nearby addObject:@(index)];
-        }
-    }
-    if (!_rasterQueue) {
-        _rasterQueue = dispatch_queue_create(
-            "pdf.page.preview",
-            dispatch_queue_attr_make_with_qos_class(
-                DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
-        _preparedRasters = [NSMutableDictionary new];
-    }
-    if (![_rasterSource hasRevision:revision]) {
-        _rasterSource = [[PageRasterSource alloc] initWithRevision:revision];
-        [_preparedRasters removeAllObjects];
-        _nearbyPages = nil;
-    }
-    if (scale != _rasterScale || ![_rasterColorSpace isEqual:colorSpace]) {
-        [_preparedRasters removeAllObjects];
-        _rasterScale = scale;
-        _rasterColorSpace = colorSpace;
-        _nearbyPages = nil;
-    }
-    if ([_nearbyPages isEqualToArray:nearby]) return;
-    _nearbyPages = [nearby copy];
-    // Finish the in-flight page, then prioritize the new viewport.
-    if (_rasterCancellation) _rasterCancellation->store(true);
-    // Drop rasters outside the current prefetch range.
-    for (NSNumber *index in _preparedRasters.allKeys)
-        if (![nearby containsObject:index])
-            [_preparedRasters removeObjectForKey:index];
-    [self startRasterPrefetch];
-}
-- (void)resetRasterSource {
-    if (_rasterCancellation) _rasterCancellation->store(true);
-    _rasterSource = nil;
-    _nearbyPages = nil;
-    [_preparedRasters removeAllObjects];
-}
-- (void)startRasterPrefetch {
-    if (_rasterCancellation || !_nearbyPages.count) return;
-    NSArray<NSNumber *> *pages = _nearbyPages;
-    PageRasterSource *source = _rasterSource;
-    NSColorSpace *colorSpace = _rasterColorSpace;
-    const double scale = _rasterScale;
-    const BOOL inverted = _inverted;
-    NSMutableArray<NSNumber *> *missing = [NSMutableArray new];
-    for (NSNumber *index in pages)
-        if (!_preparedRasters[index]) [missing addObject:index];
-    if (!missing.count) return;
-    auto cancellation = std::make_shared<std::atomic_bool>(false);
-    _rasterCancellation = cancellation;
-    __weak NativePageLayers *weakSelf = self;
-    dispatch_async(_rasterQueue, ^{
-      for (NSNumber *index in missing) {
-          if (cancellation->load()) break;
-          @autoreleasepool {
-              auto *raster = [source rasterAtIndex:index.unsignedIntegerValue
-                                             scale:scale
-                                        colorSpace:colorSpace
-                                          inverted:inverted];
-              if (!raster) continue;
-              // Make the leading page available as soon as it is rendered.
-              dispatch_async(dispatch_get_main_queue(), ^{
-                NativePageLayers *layers = weakSelf;
-                if (layers && source == layers->_rasterSource &&
-                    scale == layers->_rasterScale &&
-                    inverted == layers->_inverted &&
-                    [colorSpace isEqual:layers->_rasterColorSpace] &&
-                    [layers->_nearbyPages containsObject:index]) {
-                    layers->_preparedRasters[index] = raster;
-                    PreparedScrollPage *preview =
-                        layers->_scrollPreviews[index];
-                    if (preview && !preview.raster &&
-                        std::abs(NSWidth(preview.frame) -
-                                 NSWidth(raster.bounds)) <= .001 &&
-                        std::abs(NSHeight(preview.frame) -
-                                 NSHeight(raster.bounds)) <= .001) {
-                        [CATransaction begin];
-                        [CATransaction setDisableActions:YES];
-                        preview.raster = raster;
-                        [CATransaction commit];
-                    }
-                }
-              });
-          }
-      }
-      dispatch_async(dispatch_get_main_queue(), ^{
-        NativePageLayers *layers = weakSelf;
-        if (!layers) return;
-        layers->_rasterCancellation.reset();
-        if (cancellation->load()) [layers startRasterPrefetch];
-      });
-    });
-}
-- (BOOL)showScrollPreview:(NSUInteger)index inRect:(NSRect)rect {
-    if (_scrollPreviews[@(index)]) return YES;
-    ReadOnlyPDFView *view = self.pdfView;
-    NativePageImage *raster = _preparedRasters[@(index)];
-    NSView *documentView = view.documentView;
-    CALayer *root = documentView.layer;
-    const double scale = view.scaleFactor;
-    if (!root || view.currentSelection || view.highlightedSelections.count)
-        return NO;
-    if (raster &&
-        (raster.inverted != _inverted ||
-         raster.requestedScale != scale * view.window.backingScaleFactor ||
-         ![raster.colorSpace isEqual:view.window.colorSpace] ||
-         std::abs(rect.size.width - raster.bounds.size.width) > .001 ||
-         std::abs(rect.size.height - raster.bounds.size.height) > .001))
-        raster = nil;
-    PreparedScrollPage *preview = [PreparedScrollPage layer];
-    // Use the same backing pixel grid as the native page views.
-    NSRect backing = [documentView convertRectToBacking:rect];
-    backing.origin =
-        NSMakePoint(std::round(backing.origin.x), std::round(backing.origin.y));
-    rect.origin = [documentView convertRectFromBacking:backing].origin;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    preview.frame = rect;
-    preview.backgroundColor =
-        CGColorGetConstantColor(_inverted ? kCGColorBlack : kCGColorWhite);
-    if (raster) preview.raster = raster;
-    preview.masksToBounds = YES;
-    _updating = YES;
-    [root addSublayer:preview];
-    _updating = NO;
-    [CATransaction commit];
-    _scrollPreviews[@(index)] = preview;
+@implementation ScrollDocument
+- (BOOL)isFlipped {
     return YES;
 }
-- (void)removeScrollPreviewAtIndex:(NSUInteger)index {
-    NSNumber *key = @(index);
-    PreparedScrollPage *preview = _scrollPreviews[key];
-    if (!preview) return;
-    _updating = YES;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [preview removeFromSuperlayer];
-    [CATransaction commit];
-    _updating = NO;
-    // A reversal can expose this page again before PDFKit catches up.
-    if (preview.raster) _preparedRasters[key] = preview.raster;
-    [_scrollPreviews removeObjectForKey:key];
+@end
+@interface OverlayScrollView : NSScrollView
+@property(nonatomic) BOOL suppressMomentum;
+@property(nonatomic, copy) void (^inputBegan)(void);
+- (void)stopMomentum;
+@end
+@implementation OverlayScrollView
+- (void)setScrollerStyle:(NSScrollerStyle)style {
+    (void)style;
+    // AppKit reapplies the user's preferred (possibly legacy) style on attach.
+    // Keep the overlay geometry identical to the frozen native viewport.
+    [super setScrollerStyle:NSScrollerStyleOverlay];
 }
-- (void)removeScrollPreviews {
-    if (!_scrollPreviews.count) return;
-    _updating = YES;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    for (PreparedScrollPage *preview in _scrollPreviews.objectEnumerator)
-        [preview removeFromSuperlayer];
-    [CATransaction commit];
-    _updating = NO;
-    [_scrollPreviews removeAllObjects];
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    if ([hit isKindOfClass:NSScroller.class] ||
+        [hit isDescendantOf:self.verticalScroller] ||
+        [hit isDescendantOf:self.horizontalScroller])
+        return hit;
+    return nil;
 }
-- (void)refreshLayer:(CALayer *)layer {
-    Q_ASSERT(NSThread.isMainThread);
-    ReadOnlyPDFView *view = self.pdfView;
-    NSWindow *window = view.window;
-    const double requestedScale = view.scaleFactor * window.backingScaleFactor;
-    if (!window || !view.layer || !std::isfinite(requestedScale) ||
-        requestedScale <= 0)
+- (void)scrollWheel:(NSEvent *)event {
+    if (event.momentumPhase != NSEventPhaseNone && self.suppressMomentum)
         return;
-    id contents = layer.contents;
-    NativePageImage *cached = [_images objectForKey:layer];
-    const bool replacement = cached && contents == cached.pixels;
-    if (replacement) contents = cached.source;
-    const bool hasImage = [contents isKindOfClass:NSImage.class];
-    CGColorRef paper = layer.backgroundColor;
-    const bool whitePaper = isPaperWhite(paper);
-    const bool invertPaper = _inverted && whitePaper;
-    // The temporary image layer can be present with only its paper color
-    // during continuous scrolling. Match it to the underlying paper layer.
-    CALayer *paperLayer = nil;
-    NativePagePreview *preview = [_previews objectForKey:layer];
-    if (hasImage || preview || whitePaper ||
-        [_paperColors objectForKey:layer]) {
-        CALayer *first = layer.superlayer.sublayers.firstObject;
-        if (first && first != layer && !CGRectIsEmpty(layer.frame) &&
-            CGRectContainsRect(first.frame, layer.frame) &&
-            (isPaperWhite(first.backgroundColor) ||
-             [_paperColors objectForKey:first]))
-            paperLayer = first;
-    }
-    const bool emptyImage = !contents && paperLayer;
-    if (!hasImage && !invertPaper && !emptyImage && !preview) {
-        if (cached && !replacement) [_images removeObjectForKey:layer];
-        return;
-    }
-    // A full-size thumbnail can have its own rotation transform. Use the
-    // paper geometry only when the native thumbnail covers a smaller area.
-    const bool smallerThumbnail =
-        paperLayer &&
-        (layer.frame.size.width + .5 < paperLayer.frame.size.width ||
-         layer.frame.size.height + .5 < paperLayer.frame.size.height);
-    CALayer *geometry = smallerThumbnail ? paperLayer : layer;
-    const CGRect rect = [view.layer convertRect:geometry.bounds
-                                      fromLayer:geometry];
-    CALayer *documentLayer = view.documentView.layer;
-    const CGRect documentRect = [documentLayer convertRect:geometry.bounds
-                                                 fromLayer:geometry];
-    PDFPage *page = cached.page;
-    // The layer moves in the viewport on every scroll. Its document-space
-    // geometry changes only when PDFKit lays it out or reuses it for a page.
-    if (!page || page.document != view.document ||
-        cached.documentLayer != documentLayer ||
-        std::abs(cached.requestedScale - requestedScale) >= .00001 ||
-        !CGRectEqualToRect(documentRect, cached.documentRect)) {
-        page = pageForLayer(view, documentRect);
-        if (!page)
-            page = [view pageForPoint:NSMakePoint(CGRectGetMidX(rect),
-                                                  CGRectGetMidY(rect))
-                              nearest:NO];
-        if (!page) return;
-        const NSRect expected =
-            [view convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
-                     fromPage:page];
-        if (std::abs(rect.size.width - expected.size.width) > .5 ||
-            std::abs(rect.size.height - expected.size.height) > .5)
-            return;
-    }
-    if (invertPaper) {
-        [_paperColors setObject:(__bridge id)paper forKey:layer];
-        // Color the blank paper before any tiles arrive, without animating
-        // through intermediate shades as new pages enter the viewport.
-        _updating = YES;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
-        [CATransaction commit];
-        _updating = NO;
-    }
-    CALayer *target = layer;
-    if (paperLayer) {
-        // PDFKit can publish a thumbnail or change its pixel density after
-        // the layer becomes visible. Keep the replacement at paper scale on
-        // a separate layer and let the native tiles draw over it.
-        if (!preview) {
-            preview = [NativePagePreview layer];
-            preview.thumbnail = layer;
-            preview.thumbnailOpacity = layer.opacity;
-            [_previews setObject:preview forKey:layer];
-            for (NSString *key in @[ @"opacity", @"hidden" ])
-                [layer addObserver:self
-                        forKeyPath:key
-                           options:0
-                           context:&pageLayerObservation];
-        }
-        [self hidePreview:layer];
-        [self placePreview:preview beside:layer matching:geometry];
-        target = preview;
-    }
-    if (!hasImage &&
-        !((emptyImage || preview) && NSIntersectsRect(rect, view.bounds)))
-        return;
-    NSColorSpace *colorSpace = window.colorSpace;
-    // Reuse the raster when PDFKit delivers its first temporary image or
-    // clears it while changing between temporary images and tiles.
-    const bool reusable =
-        cached &&
-        (target != layer || replacement || !contents || !cached.source) &&
-        cached.page == page && cached.inverted == _inverted &&
-        cached.targetLayer == target &&
-        std::abs(cached.requestedScale - requestedScale) < .00001 &&
-        CGRectEqualToRect(cached.bounds, target.bounds) &&
-        (cached.colorSpace == colorSpace || [cached.colorSpace
-                                                isEqual:colorSpace]);
-    if (reusable && target.contents == cached.pixels) return;
-    const int rotation = ((page.rotation % 360) + 360) % 360;
-    if (!reusable) {
-        cached = nil;
-        if (!rotation && (_preparedRasters.count || _scrollPreviews.count) &&
-            !view.currentSelection && !view.highlightedSelections.count) {
-            NSNumber *index = @([view.document indexForPage:page]);
-            NativePageImage *prepared = _preparedRasters[index];
-            if (!prepared) prepared = _scrollPreviews[index].raster;
-            if (prepared && prepared.requestedScale == requestedScale &&
-                prepared.inverted == _inverted &&
-                [prepared.colorSpace isEqual:colorSpace] &&
-                NSEqualSizes(prepared.bounds.size, target.bounds.size)) {
-                cached = [NativePageImage new];
-                cached.pixels = prepared.pixels;
-                cached.colorSpace = prepared.colorSpace;
-                cached.requestedScale = prepared.requestedScale;
-                cached.rasterScale = prepared.rasterScale;
-                cached.inverted = prepared.inverted;
-                cached.page = page;
-                cached.bounds = target.bounds;
-            }
-        }
-        if (!cached)
-            cached = [self renderPage:page
-                               bounds:target.bounds
-                       requestedScale:requestedScale
-                             rotation:rotation];
-        if (!cached) return;
-        cached.targetLayer = target;
-        [_images setObject:cached forKey:layer];
-    }
-    cached.source = contents;
-    cached.documentRect = documentRect;
-    cached.documentLayer = documentLayer;
-    _updating = YES;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    target.contentsScale = cached.rasterScale;
-    // Fill the paper with capped rasters. At native density, keep exact
-    // pixel pitch and clip fractional edge padding.
-    target.contentsGravity = cached.rasterScale < cached.requestedScale
-                                 ? kCAGravityResize
-                             : rotation == 90  ? kCAGravityBottomRight
-                             : rotation == 180 ? kCAGravityTopRight
-                             : rotation == 270 ? kCAGravityTopLeft
-                                               : kCAGravityBottomLeft;
-    target.contentsRect = CGRectMake(0, 0, 1, 1);
-    target.masksToBounds = YES;
-    target.contents = cached.pixels;
-    [CATransaction commit];
-    _updating = NO;
+    if (event.momentumPhase == NSEventPhaseNone) self.suppressMomentum = NO;
+    if (self.inputBegan) self.inputBegan();
+    [super scrollWheel:event];
 }
-- (void)hidePreview:(CALayer *)layer {
-    if (layer.opacity == 0) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    layer.opacity = 0;
-    [CATransaction commit];
-}
-- (void)placePreview:(NativePagePreview *)preview
-              beside:(CALayer *)layer
-            matching:(CALayer *)geometry {
-    CALayer *parent = layer.superlayer;
-    const auto anchor = geometry.anchorPoint;
-    const auto position = geometry.position;
-    const auto bounds = geometry.bounds;
-    const auto transform = geometry.transform;
-    const auto depth = layer.zPosition;
-    const bool hidden = layer.hidden;
-    if (preview.superlayer == parent &&
-        CGPointEqualToPoint(preview.anchorPoint, anchor) &&
-        CGPointEqualToPoint(preview.position, position) &&
-        CGRectEqualToRect(preview.bounds, bounds) &&
-        CATransform3DEqualToTransform(preview.transform, transform) &&
-        preview.hidden == hidden && preview.zPosition == depth)
-        return;
-    _updating = YES;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    preview.anchorPoint = anchor;
-    preview.position = position;
-    preview.bounds = bounds;
-    preview.transform = transform;
-    preview.zPosition = depth;
-    preview.hidden = hidden;
-    if (preview.superlayer != parent)
-        [parent insertSublayer:preview below:layer];
-    [CATransaction commit];
-    _updating = NO;
-}
-- (NativePageImage *)renderPage:(PDFPage *)page
-                         bounds:(CGRect)bounds
-                 requestedScale:(double)requestedScale
-                       rotation:(int)rotation {
-    ReadOnlyPDFView *view = self.pdfView;
-    const bool quarterTurn = rotation == 90 || rotation == 270;
-    const NSSize size = bounds.size;
-    double scale = requestedScale;
-    CGImageRef pixels = drawPageImage(
-        view, page, quarterTurn ? NSMakeSize(size.height, size.width) : size,
-        scale);
-    if (pixels && rotation) {
-        // Native tiles rasterize in the displayed orientation. Keep that glyph
-        // hinting, then undo the fallback layer's rotation by rotating pixels.
-        const size_t width = CGImageGetWidth(pixels);
-        const size_t height = CGImageGetHeight(pixels);
-        const size_t outputW = quarterTurn ? height : width;
-        const size_t outputH = quarterTurn ? width : height;
-        CGAffineTransform undo = CGAffineTransformIdentity;
-        if (rotation == 90)
-            undo = CGAffineTransformMake(0, 1, -1, 0, height, 0);
-        if (rotation == 180)
-            undo = CGAffineTransformMake(-1, 0, 0, -1, width, height);
-        if (rotation == 270)
-            undo = CGAffineTransformMake(0, -1, 1, 0, 0, width);
-        CGContextRef context = CGBitmapContextCreate(
-            nullptr, outputW, outputH, 8, outputW * 4,
-            CGImageGetColorSpace(pixels),
-            static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
-                kCGBitmapByteOrder32Little);
-        if (!context) {
-            CGImageRelease(pixels);
-            return nil;
-        }
-        CGContextConcatCTM(context, undo);
-        CGContextSetInterpolationQuality(context, kCGInterpolationNone);
-        CGContextDrawImage(context, CGRectMake(0, 0, width, height), pixels);
-        CGImageRelease(pixels);
-        pixels = CGBitmapContextCreateImage(context);
-        CGContextRelease(context);
-    }
-    if (!pixels) return nil;
-    NativePageImage *image = [NativePageImage new];
-    image.page = page;
-    image.pixels = CFBridgingRelease(pixels);
-    image.inverted = _inverted;
-    image.requestedScale = requestedScale;
-    image.rasterScale = scale;
-    image.bounds = bounds;
-    image.colorSpace = view.window.colorSpace;
-    return image;
-}
-- (void)setInverted:(BOOL)inverted {
-    Q_ASSERT(NSThread.isMainThread);
-    const bool restorePaper = _inverted && !inverted;
-    if (_inverted != inverted) {
-        if (_rasterCancellation) _rasterCancellation->store(true);
-        [_preparedRasters removeAllObjects];
-        _nearbyPages = nil;
-    }
-    _inverted = inverted;
-    if (restorePaper) {
-        _updating = YES;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        for (CALayer *thumbnail in _previews) {
-            NativePagePreview *preview = [_previews objectForKey:thumbnail];
-            for (NSString *key in @[ @"opacity", @"hidden" ])
-                [thumbnail removeObserver:self
-                               forKeyPath:key
-                                  context:&pageLayerObservation];
-            thumbnail.opacity = preview.thumbnailOpacity;
-            [preview removeFromSuperlayer];
-            [_images removeObjectForKey:thumbnail];
-        }
-        [_previews removeAllObjects];
-        for (CALayer *layer in _paperColors) {
-            CGColorRef color = layer.backgroundColor;
-            if (color && CGColorEqualToColor(
-                             color, CGColorGetConstantColor(kCGColorBlack)))
-                layer.backgroundColor =
-                    (__bridge CGColorRef)[_paperColors objectForKey:layer];
-        }
-        [_paperColors removeAllObjects];
-        [CATransaction commit];
-        _updating = NO;
-    }
-    for (CALayer *layer in _layers.allObjects)
-        [self refreshLayer:layer];
-}
-- (void)watchLayer:(CALayer *)layer {
-    Q_ASSERT(NSThread.isMainThread);
-    if (!layer || [layer isKindOfClass:PreparedScrollPage.class]) return;
-    if ([layer isKindOfClass:NativePagePreview.class]) {
-        auto *preview = (NativePagePreview *)layer;
-        if (preview.superlayer != preview.thumbnail.superlayer) {
-            _updating = YES;
-            [preview removeFromSuperlayer];
-            _updating = NO;
-        }
-        return;
-    }
-    if (![_layers containsObject:layer]) {
-        [_layers addObject:layer];
-        [layer addObserver:self
-                forKeyPath:@"contents"
-                   options:0
-                   context:&pageLayerObservation];
-        [layer addObserver:self
-                forKeyPath:@"sublayers"
-                   options:0
-                   context:&pageLayerObservation];
-        [layer addObserver:self
-                forKeyPath:@"backgroundColor"
-                   options:0
-                   context:&pageLayerObservation];
-    }
-    [self refreshLayer:layer];
-    for (CALayer *child in layer.sublayers)
-        [self watchLayer:child];
-}
-- (void)observeValueForKeyPath:(NSString *)key
-                      ofObject:(id)object
-                        change:(NSDictionary *)change
-                       context:(void *)context {
-    if (context != &pageLayerObservation) {
-        [super observeValueForKeyPath:key
-                             ofObject:object
-                               change:change
-                              context:context];
-        return;
-    }
-    CALayer *layer = object;
-    if ([key isEqualToString:@"opacity"]) {
-        // Only recognized preview layers have this observer. Do not let an
-        // asynchronous fade expose their native contents.
-        [self hidePreview:layer];
-        return;
-    }
-    if (!NSThread.isMainThread) {
-        // Tile backing-store updates can arrive off the main thread. They
-        // expose no image contents. Never call AppKit or wait for its thread
-        // while Core Animation is notifying us from a tile-rendering thread.
-        if ([key isEqualToString:@"contents"] && !layer.contents) return;
-        __weak NativePageLayers *weakSelf = self;
-        __weak CALayer *weakLayer = layer;
-        dispatch_async(dispatch_get_main_queue(),
-                       ^{ [weakSelf watchLayer:weakLayer]; });
-        return;
-    }
-    if (_updating) return;
-    if ([key isEqualToString:@"backgroundColor"] && !_inverted &&
-        !isPaperWhite(layer.backgroundColor))
-        return;
-    if ([key isEqualToString:@"hidden"]) {
-        NativePagePreview *preview = [_previews objectForKey:layer];
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        preview.hidden = layer.hidden;
-        [CATransaction commit];
-        return;
-    }
-    if ([key isEqualToString:@"sublayers"])
-        for (CALayer *child in layer.sublayers)
-            [self watchLayer:child];
-    else
-        [self refreshLayer:layer];
+- (void)stopMomentum {
+    self.suppressMomentum = YES;
+    [self.contentView.layer removeAllAnimations];
 }
 @end
 
@@ -1500,6 +854,15 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     auto report = self.pageTileDrawn;
     if (report) report(page);
 }
+- (id)accessibilityHitTest:(NSPoint)point {
+    if (self.interactionReady && !self.interactionReady())
+        return self.superview;
+    return [super accessibilityHitTest:point];
+}
+- (NSArray *)accessibilityChildren {
+    if (self.interactionReady && !self.interactionReady()) return @[];
+    return [super accessibilityChildren];
+}
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     (void)event;
     return nil;
@@ -1528,7 +891,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         if (_resizePreview)
             [self.superview addSubview:_resizePreview
                             positioned:NSWindowAbove
-                            relativeTo:self];
+                            relativeTo:nil];
     }
     if (resizing && _resizePreview) {
         [_resizePreview resizeTo:size];
@@ -1560,6 +923,15 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     [_resizePreview removeFromSuperview];
     _resizePreview = nil;
     [CATransaction commit];
+}
+- (void)layout {
+    [super layout];
+    NSScrollView *scroll = self.documentView.enclosingScrollView;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
+    scroll.verticalScroller.alphaValue = 0;
+    scroll.horizontalScroller.alphaValue = 0;
+    scroll.verticalScroller.enabled = NO;
+    scroll.horizontalScroller.enabled = NO;
 }
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
@@ -1611,7 +983,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     self.consumedLink = NO;
     if (_pointerTool == PointerTool::Browse) {
         _panPress = event;
-        _panOrigin = clipView(self).bounds.origin;
+        _panOrigin = self.scrollSurface.contentView.bounds.origin;
         _panned = NO;
         [self clearSelection];
         [NSCursor.closedHandCursor set];
@@ -1622,7 +994,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     if (!self.consumedLink) [super mouseDown:event];
 }
 - (void)panToEvent:(NSEvent *)event {
-    NSClipView *clip = clipView(self);
+    NSClipView *clip = self.scrollSurface.contentView;
     if (!_panPress || !clip) return;
     const NSPoint start = _panPress.locationInWindow;
     const NSPoint end = event.locationInWindow;
@@ -1630,13 +1002,14 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
                         QApplication::startDragDistance())
         return;
     _panned = YES;
+    if (self.scrollIntent) self.scrollIntent();
     const NSPoint clipStart = [clip convertPoint:start fromView:nil];
     const NSPoint clipEnd = [clip convertPoint:end fromView:nil];
     NSRect bounds = clip.bounds;
     bounds.origin = NSMakePoint(_panOrigin.x + clipStart.x - clipEnd.x,
                                 _panOrigin.y + clipStart.y - clipEnd.y);
     [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
-    [self.documentView.enclosingScrollView reflectScrolledClipView:clip];
+    [self.scrollSurface reflectScrolledClipView:clip];
 }
 - (void)mouseDragged:(NSEvent *)event {
     if (_pointerTool == PointerTool::Browse)
@@ -1681,6 +1054,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 @end
 
 @interface ReadOnlyPDFDocument : PDFDocument
+@property(atomic) BOOL inverted;
 @end
 
 @interface ReadOnlyPDFPage : PDFPage
@@ -1692,6 +1066,30 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 @end
 
 @implementation ReadOnlyPDFPage
+- (NSImage *)thumbnailOfSize:(NSSize)size forBox:(PDFDisplayBox)box {
+    NSImage *image = [super thumbnailOfSize:size forBox:box];
+    if (!((ReadOnlyPDFDocument *)self.document).inverted) return image;
+    CGImageRef original = [image CGImageForProposedRect:nullptr
+                                                context:nil
+                                                  hints:nil];
+    if (!original) return image;
+    const size_t width = CGImageGetWidth(original),
+                 height = CGImageGetHeight(original);
+    CGContextRef context =
+        CGBitmapContextCreate(nullptr, width, height, 8, 0,
+                              CGImageGetColorSpace(original), pageBitmapFormat);
+    if (!context) return image;
+    CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+    CGContextFillRect(context, CGRectMake(0, 0, width, height));
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), original);
+    invertBitmap(context);
+    CGImageRef inverted = CGBitmapContextCreateImage(context);
+    NSImage *result = [[NSImage alloc] initWithCGImage:inverted
+                                                  size:image.size];
+    CGImageRelease(inverted);
+    CGContextRelease(context);
+    return result;
+}
 - (NSArray<PDFAnnotation *> *)annotations {
     NSArray<PDFAnnotation *> *annotations = [super annotations];
     for (PDFAnnotation *annotation in annotations)
@@ -1803,9 +1201,17 @@ class MacPdfView final : public PdfView {
         // Consecutive swipes and the handoff to momentum can have a short
         // pause. Keep prepared pages available across that pause so the next
         // swipe does not have to wait for PDFKit to catch up.
-        scrollIdle_.setInterval(160);
-        connect(&scrollIdle_, &QTimer::timeout, this,
-                [this] { finishScroll(); });
+        scrollIdle_.setInterval(preview::ScrollSession::settleDelay);
+        connect(&scrollIdle_, &QTimer::timeout, this, [this] {
+            session_.tick(now());
+            if (session_.state() == preview::State::PreviewIdle) {
+                emit stateChanged();
+                if (rasterFailure_) {
+                    rasterFailure_ = false;
+                    demandSync();
+                }
+            }
+        });
         zoomFrame_.setTimerType(Qt::PreciseTimer);
         zoomFrame_.setInterval(16);
         connect(&zoomFrame_, &QTimer::timeout, this,
@@ -1814,6 +1220,16 @@ class MacPdfView final : public PdfView {
         zoomIdle_.setInterval(140);
         connect(&zoomIdle_, &QTimer::timeout, this,
                 [this] { finishGestureZoom(); });
+        clock_.start();
+        sync_ = std::make_unique<preview::SyncController>(
+            session_, [this](preview::Point point) { moveNative(point); },
+            [this] { return nativeReady(); },
+            [this](bool ok) { completeSync(ok); });
+        syncTimer_.setInterval(8);
+        connect(&syncTimer_, &QTimer::timeout, this, [this] {
+            sync_->poll(now());
+            if (session_.state() != preview::State::Syncing) syncTimer_.stop();
+        });
         installNativeView();
         // PDFKit's inner scroll view can consume wheel events before they
         // reach PDFView. Intercept zoom gestures before AppKit dispatches them.
@@ -1822,9 +1238,15 @@ class MacPdfView final : public PdfView {
                                                  NSEventMaskMagnify |
                                                  NSEventMaskOtherMouseDown |
                                                  NSEventMaskOtherMouseDragged |
-                                                 NSEventMaskOtherMouseUp
+                                                 NSEventMaskOtherMouseUp |
+                                                 NSEventMaskLeftMouseDown |
+                                                 NSEventMaskLeftMouseUp |
+                                                 NSEventMaskRightMouseDown |
+                                                 NSEventMaskRightMouseUp |
+                                                 NSEventMaskKeyDown
                                          handler:^NSEvent *(NSEvent *event) {
-                                           return handleZoomEvent(event)
+                                           return (routeInput(event) ||
+                                                   handleZoomEvent(event))
                                                       ? nil
                                                       : event;
                                          }];
@@ -1845,10 +1267,7 @@ class MacPdfView final : public PdfView {
         // PDFKit registers as a file drop target by default. Let the host
         // receive those drops so they open tabs in the reader window.
         [view_ unregisterDraggedTypes];
-        view_.pageLayers = [NativePageLayers new];
-        view_.pageLayers.pdfView = view_;
         view_.invertPageColors = inverted_;
-        [view_.pageLayers setInverted:inverted_];
         view_.displayMode = kPDFDisplaySinglePageContinuous;
         view_.displayDirection = kPDFDisplayDirectionVertical;
         view_.displayBox = kPDFDisplayBoxCropBox;
@@ -1863,7 +1282,7 @@ class MacPdfView final : public PdfView {
             };
         view_.geometryWillChange = ^{
           finishGestureZoom();
-          finishScroll();
+          demandSync();
           // Preserve PDF coordinates before PDFKit changes its viewport/layout.
           // Keep the same intent through subsequent native layout callbacks.
           if (ready_ && !applying_ && !pending_ && isVisible()) {
@@ -1888,7 +1307,6 @@ class MacPdfView final : public PdfView {
                   apply(state, false);
                   viewportSize_ = clip.bounds.size;
                   geometryDirty_ = false;
-                  [view_.pageLayers watchLayer:view_.documentView.layer];
                   scheduleUpdate(false);
                   return;
               }
@@ -1899,14 +1317,50 @@ class MacPdfView final : public PdfView {
         view_.resizePreviewState = ^std::optional<ViewState> {
             if (!ready_ || applying_ || pending_ || !isVisible())
                 return std::nullopt;
+            preview_.hidden = YES;
             return captureState();
         };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
         view_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [host_ addSubview:view_];
+        overlay_ = [[OverlayScrollView alloc] initWithFrame:host_.bounds];
+        // Resize with the controlled native layout, under the notification
+        // guard.
+        overlay_.autoresizingMask = NSViewNotSizable;
+        overlay_.drawsBackground = NO;
+        overlay_.contentView.drawsBackground = NO;
+        overlay_.hasVerticalScroller = YES;
+        overlay_.hasHorizontalScroller = YES;
+        overlay_.autohidesScrollers = NO;
+        overlay_.scrollerStyle = NSScrollerStyleOverlay;
+        overlay_.documentView =
+            [[ScrollDocument alloc] initWithFrame:host_.bounds];
+        overlay_.inputBegan = ^{ beginInput(); };
+        view_.scrollSurface = overlay_;
+        view_.scrollIntent = ^{ beginInput(); };
+        view_.interactionReady = ^BOOL {
+          if (session_.state() == preview::State::Settled) return YES;
+          demandSync();
+          return NO;
+        };
+        [host_ addSubview:overlay_];
+        id offsetObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSViewBoundsDidChangeNotification
+                        object:overlay_.contentView
+                         queue:nil
+                    usingBlock:^(NSNotification *) { overlayMoved(); }];
+        overlay_.contentView.postsBoundsChangedNotifications = YES;
+        [observers_ addObject:offsetObserver];
+        id deactivateObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSWindowDidResignKeyNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification *note) {
+                      if (note.object == view_.window) demandSync();
+                    }];
+        [observers_ addObject:deactivateObserver];
         view_.focusIntent = ^{
           finishGestureZoom();
-          finishScroll();
           focusDocument();
         };
         observe(PDFViewPageChangedNotification, view_, false);
@@ -1916,6 +1370,18 @@ class MacPdfView final : public PdfView {
     }
     void removeNativeView() {
         clearGestureZoom();
+        syncTimer_.stop();
+        queuedClick_ = queuedRelease_ = nil;
+        session_.invalidate(0, ++layoutGeneration_, session_.offset());
+        view_.scrollIntent = nil;
+        view_.interactionReady = nil;
+        overlay_.inputBegan = nil;
+        preview_.rasterFailed = nil;
+        [preview_ removeFromSuperview];
+        preview_ = nil;
+        [overlay_ removeFromSuperview];
+        overlay_ = nil;
+        geometry_.reset();
         view_.linkIntent = nil;
         view_.geometryChanged = nil;
         view_.geometryWillChange = nil;
@@ -1924,11 +1390,8 @@ class MacPdfView final : public PdfView {
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
-        finishScroll();
-        observedClip_ = nil;
-        clipObserver_ = nil;
-        liveScrollStartObserver_ = nil;
-        liveScrollObserver_ = nil;
+        demandSync();
+
         [view_ finishResizePreview];
         [view_ removeFromSuperview];
         view_.document = nil;
@@ -1953,15 +1416,35 @@ class MacPdfView final : public PdfView {
         }
         clearGestureZoom();
         [view_ finishResizePreview];
-        finishScroll();
+        demandSync();
         ready_ = false;
         middleDragY_.reset();
         appliedAnchor_.reset();
         revision_ = std::move(revision);
+        queuedClick_ = queuedRelease_ = nil;
+        syncTimer_.stop();
+        session_.invalidate(revision_->revision(), ++layoutGeneration_, {});
+        [preview_ removeFromSuperview];
+        preview_ = [[PreviewHost alloc] initWithFrame:host_.bounds
+                                             revision:revision_];
+        preview_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        preview_.hidden = YES;
+        preview_.rasterFailed = ^(std::uint64_t generation) {
+          if (generation != session_.generation()) return;
+          rasterFailure_ = true;
+          if (session_.state() == preview::State::PreviewIdle) {
+              rasterFailure_ = false;
+              demandSync();
+          }
+        };
+        [host_ addSubview:preview_
+               positioned:NSWindowBelow
+               relativeTo:overlay_];
+        probe_ = [PdfReadinessProbe probeWithView:view_];
+        geometry_.reset();
         pending_ = ViewState{};
-        [view_.pageLayers resetRasterSource];
         view_.invertPageColors = inverted_;
-        [view_.pageLayers setInverted:inverted_];
+        nativeInverted_ = false;
         view_.document = candidate;
         [view_ cancelPan];
         observeClip();
@@ -1980,75 +1463,27 @@ class MacPdfView final : public PdfView {
         result.appearance = appearance_;
         NSClipView *clip = clipView(view_);
         if (!revision_ || !clip) return result;
-        NSView *documentView = view_.documentView;
-        NSRect visible = clip.documentVisibleRect;
-        NSPoint topLeft = NSMakePoint(NSMinX(visible), documentView.isFlipped
-                                                           ? NSMinY(visible)
-                                                           : NSMaxY(visible));
-        NSPoint inView = [view_ convertPoint:topLeft fromView:documentView];
-        // Use the viewport's horizontal center to identify the top page.
-        // A wide preceding (rotated) page can otherwise be nearer to the left
-        // margin than the page actually occupying the viewport.
-        inView.x = NSMidX(view_.bounds);
-        // Fit Page can expose the preceding page's edge above PDFKit's page
-        // gutter, especially at the end of the document. Ignore that gutter
-        // when choosing the page, but retain the true viewport origin below.
-        const double inset = std::min(16.0, view_.bounds.size.height / 4);
-        inView.y += view_.isFlipped ? inset : -inset;
-        const NSPoint inDocument = [documentView convertPoint:inView
-                                                     fromView:view_];
-        PDFPage *page = anchorPage_;
-        NSRect rect = NSZeroRect;
-        if (page && page.document == view_.document)
-            rect = pageRect(view_, page);
-        if (!NSPointInRect(inDocument, rect)) {
-            page = nil;
-            if (scrollClip_) {
-                // PDFKit's nearest-page lookup can scan the whole document
-                // when the reading position falls between two pages.
-                PDFDocument *document = view_.document;
-                const auto first = scrollFirst_ > 0 ? scrollFirst_ - 1 : 0;
-                const auto last =
-                    std::min(scrollLast_ + 1, document.pageCount - 1);
-                double nearest = std::numeric_limits<double>::infinity();
-                for (auto index = first; index <= last; ++index) {
-                    PDFPage *candidate = [document pageAtIndex:index];
-                    const auto bounds = pageRect(view_, candidate);
-                    if (NSIsEmptyRect(bounds)) continue;
-                    const auto dx =
-                        inDocument.x - std::clamp(inDocument.x, NSMinX(bounds),
-                                                  NSMaxX(bounds));
-                    const auto dy =
-                        inDocument.y - std::clamp(inDocument.y, NSMinY(bounds),
-                                                  NSMaxY(bounds));
-                    const auto distance = dx * dx + dy * dy;
-                    if (distance >= nearest) continue;
-                    page = candidate;
-                    rect = bounds;
-                    nearest = distance;
-                    if (distance == 0) break;
-                }
+        if (geometry_) {
+            const auto offset = session_.offset();
+            // Ignore the small page-break gutter when identifying the top page.
+            const double inset = std::min(16.0, viewport().height / 4);
+            auto anchor = geometry_->anchor({offset.x, offset.y + inset});
+            if (anchor) {
+                const auto &crop = geometry_->pages()[anchor->page].crop;
+                anchor->normalized.y =
+                    (offset.y - crop.origin.y) / crop.size.height;
+                anchor->normalized.x = std::max(0.0, anchor->normalized.x);
             }
-            if (!page) {
-                page = [view_ pageForPoint:inView nearest:YES];
-                rect = pageRect(view_, page);
-            }
-            if (!page) return result;
-            anchorPage_ = page;
+            if (anchor)
+                result.anchor = {static_cast<int>(anchor->page),
+                                 {anchor->normalized.x, anchor->normalized.y}};
         }
-        result.anchor.page =
-            static_cast<int>([view_.document indexForPage:page]);
-        result.anchor.position = {
-            (topLeft.x - NSMinX(rect)) / rect.size.width,
-            documentView.isFlipped
-                ? (topLeft.y - NSMinY(rect)) / rect.size.height
-                : (NSMaxY(rect) - topLeft.y) / rect.size.height};
         return result;
     }
     void restoreState(const ViewState &state) override {
         clearGestureZoom();
         [view_ finishResizePreview];
-        finishScroll();
+        demandSync();
         pending_ = state;
         scheduleUpdate(true);
     }
@@ -2109,7 +1544,7 @@ class MacPdfView final : public PdfView {
         finishGestureZoom();
         middleDragY_.reset();
         [view_ cancelPan];
-        finishScroll();
+        demandSync();
         PdfView::hideEvent(event);
     }
 
@@ -2137,7 +1572,7 @@ class MacPdfView final : public PdfView {
             return;
         if (!gestureZoom_) {
             [view_ finishResizePreview];
-            finishScroll();
+            demandSync();
             const auto point = [view_ convertPoint:windowPoint fromView:nil];
             PDFPage *page = [view_ pageForPoint:point nearest:YES];
             if (!page) return;
@@ -2171,8 +1606,9 @@ class MacPdfView final : public PdfView {
             if (zoomPreview_)
                 [host_ addSubview:zoomPreview_
                        positioned:NSWindowAbove
-                       relativeTo:view_];
+                       relativeTo:nil];
         }
+        preview_.hidden = YES;
         [zoomPreview_ zoomTo:next
                       around:[view_ convertPoint:zoom.windowPoint
                                         fromView:nil]];
@@ -2210,8 +1646,28 @@ class MacPdfView final : public PdfView {
         NSRect bounds = clip.bounds;
         bounds.origin.x += inClip.x - cursor.x;
         bounds.origin.y += inClip.y - cursor.y;
-        [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
-        [view_.documentView.enclosingScrollView reflectScrolledClipView:clip];
+        const auto origin = [clip constrainBoundsRect:bounds].origin;
+        auto offset = preview::fromNative(
+            {origin.x, origin.y}, NSHeight(view_.documentView.bounds),
+            NSHeight(clip.bounds), view_.documentView.isFlipped);
+        auto layouts = CapturePreviewLayouts(view_);
+        const auto size = contentSize();
+        geometry_ = std::make_unique<preview::Geometry>(
+            layouts, preview::Size{size.width, size.height});
+        updatingOverlay_ = true;
+        overlay_.documentView.frame = NSMakeRect(0, 0, size.width, size.height);
+        updatingOverlay_ = false;
+        offset =
+            geometry_->clamp({offset.x * nativeFactor() + documentPadding().x,
+                              offset.y * nativeFactor() + documentPadding().y},
+                             viewport());
+        session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
+        setLogicalOffset(offset);
+        [preview_ setPageLayouts:std::move(layouts)];
+        updateNativeAppearance();
+        refreshPreview();
+        sync_->demand(now());
+        syncTimer_.start();
         zoom_ = {ZoomMode::Manual, view_.scaleFactor};
         viewportSize_ = clip.bounds.size;
         geometryDirty_ = false;
@@ -2260,20 +1716,6 @@ class MacPdfView final : public PdfView {
 
         if (event.type == NSEventTypeMagnify) return handlePinch(event);
         const bool wheel = event.type == NSEventTypeScrollWheel;
-        if (wheel && !(event.modifierFlags & NSEventModifierFlagCommand)) {
-            if (gestureZoom_ && gestureZoom_->input == ZoomInput::Wheel)
-                finishGestureZoom();
-            // External wheels do not reliably send
-            // NSScrollViewWillStartLiveScroll before AppKit moves the clip.
-            // Suppress PDFKit's visibility updates before dispatch. Otherwise
-            // it schedules a full visibility pass that lands about a second
-            // into the scroll and blocks the main thread for ~200 ms.
-            if (canPrepareScroll() && !scrollClip_) {
-                NSClipView *clip = clipView(view_);
-                if (clip) beginScroll(clip.documentVisibleRect);
-            }
-            return false;
-        }
         if (!wheel && event.buttonNumber != 2) return false;
 
         const NSPoint point = event.locationInWindow;
@@ -2329,31 +1771,8 @@ class MacPdfView final : public PdfView {
         }];
     }
     void updateDocumentAppearance() {
-        if (view_.invertPageColors == inverted_) return;
-        [view_ finishResizePreview];
-        auto document = view_.document;
-        if (!document) {
-            view_.invertPageColors = inverted_;
-            [view_.pageLayers setInverted:inverted_];
-            return;
-        }
-        // Reattaching the same document makes PDFKit spend progressively
-        // longer updating page visibility. A fresh view also draws all its
-        // tiles in the new appearance, while the PDFDocument and selection
-        // stay available.
-        const auto state = captureState();
-        auto selection = view_.currentSelection;
-        NSResponder *responder = view_.window.firstResponder;
-        const bool focused = [responder isKindOfClass:NSView.class] &&
-                             [(NSView *)responder isDescendantOf:view_];
-        applying_ = true;
-        removeNativeView();
-        installNativeView();
-        view_.document = document;
-        view_.currentSelection = selection;
-        if (focused) [view_.window makeFirstResponder:view_];
-        applying_ = false;
-        restoreState(state);
+        updateNativeAppearance();
+        refreshPreview();
     }
 
     void observe(NSString *name, id object, bool geometry) {
@@ -2367,221 +1786,324 @@ class MacPdfView final : public PdfView {
                       // update can reapply the previous fit mode.
                       if ([name isEqualToString:
                                     PDFViewScaleChangedNotification] &&
-                          !applying_ && !pending_ && !resizeState_ && revision_)
+                          !applying_ && !pending_ && !resizeState_ &&
+                          revision_ &&
+                          std::abs(view_.scaleFactor - zoom_.factor) > .00001) {
+                          auto state = captureState();
                           zoom_ = {ZoomMode::Manual, view_.scaleFactor};
+                          state.zoom = zoom_;
+                          pending_ = state;
+                          scheduleUpdate(true);
+                          return;
+                      }
                       scheduleUpdate(geometry);
                     }];
         [observers_ addObject:token];
     }
-    void observeClip() {
+    double now() const { return clock_.elapsed(); }
+    preview::Size viewport() const {
+        const auto size = overlay_.contentView.bounds.size;
+        return {size.width, size.height};
+    }
+    double nativeFactor() const {
+        return NSWidth([view_ convertRect:view_.documentView.bounds
+                                 fromView:view_.documentView]) /
+               NSWidth(view_.documentView.bounds);
+    }
+    preview::Point documentPadding() const {
+        const auto v = viewport();
+        return {std::max(0.0, (v.width - NSWidth(view_.documentView.bounds) *
+                                             nativeFactor()) /
+                                  2),
+                std::max(0.0, (v.height - NSHeight(view_.documentView.bounds) *
+                                              nativeFactor()) /
+                                  2)};
+    }
+    NSSize contentSize() const {
+        const auto v = viewport();
+        return NSMakeSize(
+            std::max(v.width,
+                     NSWidth(view_.documentView.bounds) * nativeFactor()),
+            std::max(v.height,
+                     NSHeight(view_.documentView.bounds) * nativeFactor()));
+    }
+    preview::Point nativeOffset() const {
         NSClipView *clip = clipView(view_);
-        if (clip == observedClip_) return;
-        finishScroll();
-        for (id token :
-             {clipObserver_, liveScrollStartObserver_, liveScrollObserver_}) {
-            if (!token) continue;
-            [NSNotificationCenter.defaultCenter removeObserver:token];
-            [observers_ removeObject:token];
-        }
-        clipObserver_ = nil;
-        liveScrollStartObserver_ = nil;
-        liveScrollObserver_ = nil;
-        observedClip_ = clip;
-        if (!clip) return;
-        clip.postsBoundsChangedNotifications = YES;
-        clipObserver_ = [[NSNotificationCenter defaultCenter]
-            addObserverForName:NSViewBoundsDidChangeNotification
-                        object:clip
-                         queue:nil
-                    usingBlock:^(NSNotification *) { scheduleUpdate(false); }];
-        [observers_ addObject:clipObserver_];
-
-        auto *center = NSNotificationCenter.defaultCenter;
-        NSScrollView *scroll = view_.documentView.enclosingScrollView;
-        liveScrollStartObserver_ = [center
-            addObserverForName:NSScrollViewWillStartLiveScrollNotification
-                        object:scroll
-                         queue:nil
-                    usingBlock:^(NSNotification *) {
-                      // Pause visibility updates before AppKit moves
-                      // the clip for the first event of the gesture.
-                      if (canPrepareScroll() && !scrollClip_)
-                          beginScroll(observedClip_.documentVisibleRect);
-                    }];
-        [observers_ addObject:liveScrollStartObserver_];
-        liveScrollObserver_ =
-            [center addObserverForName:NSScrollViewDidLiveScrollNotification
-                                object:scroll
-                                 queue:nil
-                            usingBlock:^(NSNotification *) { liveScrolled(); }];
-        [observers_ addObject:liveScrollObserver_];
+        auto p = preview::fromNative(
+            {clip.bounds.origin.x, clip.bounds.origin.y},
+            NSHeight(view_.documentView.bounds), NSHeight(clip.bounds),
+            view_.documentView.isFlipped);
+        return {p.x * nativeFactor() + documentPadding().x,
+                p.y * nativeFactor() + documentPadding().y};
     }
-    void finishScroll() {
-        scrollViewport_.reset();
-        NSClipView *clip = scrollClip_;
-        if (!clip) return;
-        scrollClip_ = nil;
-        scrollIdle_.stop();
-        // AppKit sends a bounds change for movement since notifications were
-        // paused, letting PDFKit catch up to the latest scroll position.
-        clip.postsBoundsChangedNotifications = YES;
-        [view_.pageLayers removeScrollPreviews];
+    void observeClip() {
+        NSScrollView *native = view_.documentView.enclosingScrollView;
+        // PDFKit resets hasVerticalScroller during its own layout. Disable the
+        // controls themselves and use overlay style so they reserve no inset.
+        native.scrollerStyle = NSScrollerStyleOverlay;
+        native.verticalScroller.alphaValue = 0;
+        native.horizontalScroller.alphaValue = 0;
+        native.verticalScroller.enabled = NO;
+        native.horizontalScroller.enabled = NO;
     }
-    NSRect scrollCoverage(NSRect papers, NSUInteger first,
-                          NSUInteger last) const {
-        PDFDocument *document = view_.document;
-        NSView *documentView = view_.documentView;
-        const bool flipped = documentView.isFlipped;
-        double start = NSMinY(documentView.bounds);
-        double end = NSMaxY(documentView.bounds);
-        if (first > 0) {
-            const auto previous =
-                pageRect(view_, [document pageAtIndex:first - 1]);
-            if (flipped)
-                start = NSMaxY(previous);
-            else
-                end = NSMinY(previous);
-        }
-        if (last + 1 < document.pageCount) {
-            const auto next = pageRect(view_, [document pageAtIndex:last + 1]);
-            if (flipped)
-                end = NSMinY(next);
-            else
-                start = NSMaxY(next);
-        }
-        // The gaps before and after the covered pages need no raster.
-        if (start <= NSMinY(papers) && end >= NSMaxY(papers)) {
-            papers.origin.y = start;
-            papers.size.height = end - start;
-        }
-        return papers;
+    void refreshPreview() {
+        if (!geometry_ || !preview_) return;
+        NSRect frame = [host_ convertRect:clipView(view_).bounds
+                                 fromView:clipView(view_)];
+        preview_.frame = frame;
+        preview_.hidden = !session_.previewsVisible();
+        [preview_
+            updateOffset:session_.offset()
+                viewport:viewport()
+                   scale:view_.scaleFactor * view_.window.backingScaleFactor
+              colorSpace:(view_.window.colorSpace
+                              ? view_.window.colorSpace
+                              : NSColorSpace.sRGBColorSpace)inverted:inverted_
+              generation:session_.generation()
+             towardFirst:towardFirst_];
     }
-    void updateScrollPosition(NSRect visible) {
-        scrollViewport_ = visible;
-        // Let the page indicator and outline catch up at handoff. Repainting
-        // the Qt controls during a swipe delays the native viewport's frames.
+    void beginInput() {
+        if (!geometry_ || applying_ || !ready_) return;
+        queuedClick_ = queuedRelease_ = nil;
+        syncTimer_.stop();
+        session_.input(session_.offset(), now());
+        refreshPreview();
         scrollIdle_.start();
     }
-    bool canPrepareScroll() const {
-        // Visibility checks scale with the number of pages in PDFKit's
-        // continuous layout. Coalesce them only for very large documents.
-        return ready_ && pageCount() >= largeDocumentPages && !applying_ &&
-               !pending_ && !resizeState_ && isVisible() && observedClip_;
+    void overlayMoved() {
+        if (updatingOverlay_ || applying_ || !geometry_ || !ready_) return;
+        auto origin = overlay_.contentView.bounds.origin;
+        const auto next = geometry_->clamp({origin.x, origin.y}, viewport());
+        towardFirst_ = next.y < session_.offset().y;
+        beginInput();
+        session_.input(next, now());
+        refreshPreview();
+        scrollIdle_.start();
     }
-    void liveScrolled() {
-        if (!canPrepareScroll()) return;
-        NSClipView *clip = observedClip_;
-        const NSRect visible = clip.documentVisibleRect;
-        const bool sameSize = scrollViewport_ &&
-                              sameViewport(visible.size, scrollViewport_->size);
-        // Ignore coordinate conversion noise in otherwise vertical swipes.
-        const bool lateral =
-            sameSize &&
-            std::abs(visible.origin.x - scrollViewport_->origin.x) >= .00001;
-        const double step =
-            sameSize ? NSMinY(visible) - NSMinY(*scrollViewport_) : 0;
-        if (step != 0)
-            scrollTowardFirst_ = (step < 0) == view_.documentView.isFlipped;
-        if (scrollClip_ == clip && sameSize) {
-            if (!lateral && NSMinY(visible) >= NSMinY(scrollPages_) &&
-                NSMaxY(visible) <= NSMaxY(scrollPages_)) {
-                updateScrollPosition(visible);
-                return;
-            }
-            if (extendScrollCoverage(visible, lateral)) return;
-        }
-        // Reconcile PDFKit once the viewport leaves prepared coverage.
-        finishScroll();
-        scrollViewport_ = visible;
-        if (lateral || step != 0) beginScroll(visible);
+    void setLogicalOffset(preview::Point p) {
+        updatingOverlay_ = true;
+        [overlay_.contentView scrollToPoint:NSMakePoint(p.x, p.y)];
+        [overlay_ reflectScrolledClipView:overlay_.contentView];
+        updatingOverlay_ = false;
     }
-    bool extendScrollCoverage(NSRect visible, bool lateral) {
-        PDFDocument *document = view_.document;
-        const auto count = document.pageCount;
-        const bool flipped = view_.documentView.isFlipped;
-        // Find the first visible page even when a swipe skips past the
-        // prefetched range. Let the worker render any missing pages.
-        const auto start =
-            firstPageAtTop(view_, flipped ? NSMinY(visible) : NSMaxY(visible));
-        if (!start) return false;
-        NSUInteger first = count;
-        NSUInteger last = 0;
-        NSRect papers = NSZeroRect;
-        for (auto index = *start; index < count; ++index) {
-            const NSRect rect = pageRect(view_, [document pageAtIndex:index]);
-            if (NSIsEmptyRect(rect)) return false;
-            if (flipped ? NSMinY(rect) >= NSMaxY(visible)
-                        : NSMaxY(rect) <= NSMinY(visible))
-                break;
-            if (first == count) first = index;
-            last = index;
-            papers = NSUnionRect(papers, rect);
+    void rebuildSurface() {
+        if (!revision_ || !view_.documentView) return;
+        observeClip();
+        auto layouts = CapturePreviewLayouts(view_);
+        const auto size = contentSize();
+        geometry_ = std::make_unique<preview::Geometry>(
+            layouts, preview::Size{size.width, size.height});
+        updatingOverlay_ = true;
+        overlay_.documentView.frame = NSMakeRect(0, 0, size.width, size.height);
+        updatingOverlay_ = false;
+        const auto offset = geometry_->clamp(nativeOffset(), viewport());
+        session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
+        setLogicalOffset(offset);
+        [preview_ setPageLayouts:std::move(layouts)];
+        updateNativeAppearance();
+        refreshPreview();
+        demandSync();
+    }
+    void moveNative(preview::Point p) {
+        if (!geometry_) return;
+        if (nativeInverted_ != inverted_) {
+            // Refresh PDFKit's retained tiles under the opaque demand surface.
+            // Appearance changes during scrolling only update worker rasters.
+            applying_ = true;
+            PDFDocument *document = view_.document;
+            PDFSelection *selection = view_.currentSelection;
+            const double scale = view_.scaleFactor;
+            ((ReadOnlyPDFDocument *)document).inverted = inverted_;
+            view_.document = nil;
+            view_.document = document;
+            view_.scaleFactor = scale;
+            view_.currentSelection = selection;
+            [view_ layoutDocumentView];
+            nativeInverted_ = inverted_;
+            applying_ = false;
         }
-        if (first == count) return false;
-        const NSRect coverage = scrollCoverage(papers, first, last);
-        if (NSMinY(visible) < NSMinY(coverage) ||
-            NSMaxY(visible) > NSMaxY(coverage))
+        observeClip();
+        NSClipView *clip = clipView(view_);
+        p = geometry_->clamp(p, viewport());
+        auto native = preview::fromNative(
+            {(p.x - documentPadding().x) / nativeFactor(),
+             (p.y - documentPadding().y) / nativeFactor()},
+            NSHeight(view_.documentView.bounds), NSHeight(clip.bounds),
+            view_.documentView.isFlipped);
+        native = preview::aligned(native, view_.window.backingScaleFactor *
+                                              nativeFactor());
+        expectedOrigin_ =
+            [clip constrainBoundsRect:NSMakeRect(native.x, native.y,
+                                                 NSWidth(clip.bounds),
+                                                 NSHeight(clip.bounds))]
+                .origin;
+        expectedDocument_ = view_.document;
+        expectedScale_ = view_.scaleFactor;
+        applying_ = true;
+        [clip scrollToPoint:expectedOrigin_];
+        [clip.enclosingScrollView reflectScrolledClipView:clip];
+        applying_ = false;
+        [probe_ resetAtCurrentViewport];
+    }
+    bool nativeReady() const {
+        return view_.document == expectedDocument_ &&
+               view_.scaleFactor == expectedScale_ &&
+               std::abs(clipView(view_).bounds.origin.x - expectedOrigin_.x) <
+                   .001 &&
+               std::abs(clipView(view_).bounds.origin.y - expectedOrigin_.y) <
+                   .001 &&
+               [probe_ isReadyForSignal:PdfReadinessSignalPageContents];
+    }
+    void completeSync(bool ok) {
+        syncTimer_.stop();
+        if (!ok) {
+            [preview_ setHandoffFailed:YES];
+            queuedClick_ = queuedRelease_ = nil;
+            qWarning(
+                "PDFKit could not draw the requested viewport after retry");
+            return;
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        preview_.hidden = YES;
+        observeClip();
+        [CATransaction commit];
+        NSEvent *click = queuedClick_, *release = queuedRelease_;
+        queuedClick_ = queuedRelease_ = nil;
+        if (click && NSEqualPoints(queuedPointer_, NSEvent.mouseLocation)) {
+            replayingClick_ = true;
+            // PDFKit may track selection inside mouseDown. Queue an already
+            // received release before entering that nested event loop.
+            if (release) [NSApp postEvent:release atStart:YES];
+            [NSApp sendEvent:click];
+            replayingClick_ = false;
+        }
+        emit stateChanged();
+    }
+    void demandSync() {
+        if (!geometry_ || !revision_ || !view_ || !sync_) return;
+        [overlay_ stopMomentum];
+        scrollIdle_.stop();
+        if (session_.state() == preview::State::Settled) return;
+        refreshPreview();
+        if (sync_->demand(now())) syncTimer_.start();
+    }
+    bool routeInput(NSEvent *event) {
+        if (replayingClick_ || !ready_ || !geometry_ || !isVisible() ||
+            event.window != view_.window)
             return false;
-        NativePageLayers *layers = view_.pageLayers;
-        for (auto index = first; index <= last; ++index) {
-            if (!lateral && index >= scrollFirst_ && index <= scrollLast_)
-                continue;
-            PDFPage *page = [document pageAtIndex:index];
-            // Hand back to PDFKit for pages the preview worker cannot draw.
-            if (!supportsScrollRaster(page)) return false;
-            const NSRect rect = pageRect(view_, page);
-            if (![layers showScrollPreview:index inRect:rect]) return false;
+        const auto type = event.type;
+        if (type == NSEventTypeKeyDown) {
+            NSResponder *responder = view_.window.firstResponder;
+            if (![responder isKindOfClass:NSView.class] ||
+                ![(NSView *)responder isDescendantOf:host_] ||
+                (event.modifierFlags &
+                 (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
+                return false;
+            auto p = session_.offset();
+            const double page = viewport().height * .9;
+            switch (event.keyCode) {
+            case 126:
+                p.y -= 40;
+                break;
+            case 125:
+                p.y += 40;
+                break;
+            case 123:
+                p.x -= 40;
+                break;
+            case 124:
+                p.x += 40;
+                break;
+            case 116:
+                p.y -= page;
+                break;
+            case 121:
+                p.y += page;
+                break;
+            case 115:
+                p.y = 0;
+                break;
+            case 119:
+                p.y = NSHeight(overlay_.documentView.bounds);
+                break;
+            case 49:
+                p.y += event.modifierFlags & NSEventModifierFlagShift ? -page
+                                                                      : page;
+                break;
+            default:
+                return false;
+            }
+            beginInput();
+            setLogicalOffset(geometry_->clamp(p, viewport()));
+            overlayMoved();
+            return true;
         }
-        for (auto index = scrollFirst_; index <= scrollLast_; ++index) {
-            if (index < first || index > last)
-                [layers removeScrollPreviewAtIndex:index];
+        NSPoint at = [overlay_ convertPoint:event.locationInWindow
+                                   fromView:nil];
+        if (!NSPointInRect(at, overlay_.bounds)) return false;
+        if (type == NSEventTypeScrollWheel &&
+            !(event.modifierFlags & NSEventModifierFlagCommand)) {
+            if (gestureZoom_) finishGestureZoom();
+            [overlay_ scrollWheel:event];
+            return true;
         }
-        scrollFirst_ = first;
-        scrollLast_ = last;
-        scrollPages_ = coverage;
-        [layers prefetch:revision_
-                fromPage:first
-                  toPage:last
-             towardFirst:scrollTowardFirst_
-              liveScroll:YES];
-        updateScrollPosition(visible);
+        if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp) {
+            if (queuedClick_) {
+                queuedRelease_ = event;
+                return true;
+            }
+            if (session_.previewsVisible()) {
+                [view_ cancelPan];
+                return true;
+            }
+            return false;
+        }
+        if (type != NSEventTypeLeftMouseDown &&
+            type != NSEventTypeRightMouseDown)
+            return false;
+        NSView *hit = [overlay_ hitTest:at];
+        if (hit) {
+            beginInput();
+            return false;
+        }
+        if (session_.state() == preview::State::Settled) return false;
+        if (session_.state() == preview::State::Syncing) return true;
+        [overlay_ stopMomentum];
+        if (session_.state() == preview::State::Scrolling ||
+            session_.state() == preview::State::Settling) {
+            session_.stop();
+            session_.tick(now() + preview::ScrollSession::settleDelay);
+            scrollIdle_.stop();
+            emit stateChanged();
+            return true;
+        }
+        queuedPointer_ = NSEvent.mouseLocation;
+        queuedClick_ = event;
+        queuedRelease_ = nil;
+        demandSync();
         return true;
     }
-    void beginScroll(NSRect visible) {
-        NSRect pages = NSZeroRect;
-        PDFDocument *document = view_.document;
-        NSUInteger first = document.pageCount;
-        NSUInteger last = 0;
-        for (PDFPage *page in pagesInViewport(view_, visible)) {
-            const auto rect = pageRect(view_, page);
-            if (NSIntersectsRect(rect, visible)) {
-                pages = NSUnionRect(pages, rect);
-                const auto index = [document indexForPage:page];
-                first = std::min(first, index);
-                last = std::max(last, index);
+    void updateNativeAppearance() {
+        view_.invertPageColors = inverted_;
+        if (nativeInverted_ != inverted_ && geometry_ && revision_) {
+            if (session_.state() == preview::State::Settled) {
+                session_.invalidate(revision_->revision(), layoutGeneration_,
+                                    session_.offset());
+                refreshPreview();
+                demandSync();
             }
         }
-        if (NSIsEmptyRect(pages)) return;
-        pages = scrollCoverage(pages, first, last);
-        if (NSMinY(visible) < NSMinY(pages) || NSMaxY(visible) > NSMaxY(pages))
-            return;
-        scrollFirst_ = first;
-        scrollLast_ = last;
-        scrollPages_ = pages;
-        scrollViewport_ = visible;
-        NSClipView *clip = observedClip_;
-        scrollClip_ = clip;
-        clip.postsBoundsChangedNotifications = NO;
-        scrollIdle_.start();
     }
     void scheduleUpdate(bool geometry) {
+        if (!geometry && session_.previewsVisible() && !pending_) return;
         if (applying_ || resizeState_) return;
         // A scale gesture can resize the clip before PDFKit announces its new
         // scale. Let that layout settle before applying the saved zoom intent.
         NSClipView *clip = clipView(view_);
         if (clip && !sameViewport(clip.bounds.size, viewportSize_))
             geometry = true;
-        if (geometry) finishScroll();
+        if (geometry) demandSync();
         geometryDirty_ |= geometry;
         if (scheduled_) return;
         scheduled_ = true;
@@ -2619,19 +2141,18 @@ class MacPdfView final : public PdfView {
             // apply() can change the scale while suppressing native geometry
             // notifications. Refresh after it, so temporary images never keep
             // the previous zoom's pixel density until another scroll occurs.
-            [view_.pageLayers watchLayer:view_.documentView.layer];
-            if (pageCount() >= largeDocumentPages && !scrollClip_) {
-                // The first live-scroll update may arrive without a start
-                // notification. Compare it with the last settled viewport.
-                scrollViewport_ = clip.documentVisibleRect;
-                [view_.pageLayers prefetchNearVisiblePages:revision_
-                                               towardFirst:scrollTowardFirst_];
-            }
+            if (!navigateApplied_ && (first || geometry)) rebuildSurface();
+            navigateApplied_ = false;
             if (first) emit readyForRestore();
             emit stateChanged();
         });
     }
     void apply(ViewState state, bool navigate) {
+        updatingOverlay_ = true;
+        overlay_.frame = host_.bounds;
+        updatingOverlay_ = false;
+        if (preview_) preview_.hidden = NO;
+        queuedClick_ = queuedRelease_ = nil;
         applying_ = true;
         state.anchor.page = std::clamp(state.anchor.page, 0, pageCount() - 1);
         if (!std::isfinite(state.anchor.position.x()) ||
@@ -2640,7 +2161,8 @@ class MacPdfView final : public PdfView {
         appearance_ = state.appearance;
         zoom_ = state.zoom;
         PDFPage *page = [view_.document pageAtIndex:state.anchor.page];
-        if (navigate) [view_ goToPage:page];
+        (void)navigate;
+        observeClip();
         NSClipView *clip = clipView(view_);
         double factor = zoom_.factor;
         if (zoom_.mode == ZoomMode::FitWidth)
@@ -2659,9 +2181,9 @@ class MacPdfView final : public PdfView {
         // against the final clip width, including page-break margins.
         if (zoom_.mode != ZoomMode::Manual) {
             for (int attempt = 0; attempt < 3; ++attempt) {
-                const double available = clip.bounds.size.width;
+                const double available = viewport().width;
                 const double documentWidth =
-                    view_.documentView.frame.size.width;
+                    NSWidth(view_.documentView.bounds) * nativeFactor();
                 if (documentWidth <= available + .5) break;
                 const auto margins = view_.pageBreakMargins;
                 const double gutter =
@@ -2682,14 +2204,33 @@ class MacPdfView final : public PdfView {
                 ? NSMinY(rect) + state.anchor.position.y() * rect.size.height
                 : NSMaxY(rect) - state.anchor.position.y() * rect.size.height -
                       clip.bounds.size.height);
-        [clip
-            scrollToPoint:[clip
-                              constrainBoundsRect:NSMakeRect(
-                                                      point.x, point.y,
-                                                      clip.bounds.size.width,
-                                                      clip.bounds.size.height)]
-                              .origin];
-        [[doc enclosingScrollView] reflectScrolledClipView:clip];
+        // Explicit layout/navigation changes are covered and invalidate the old
+        // attempt.
+        session_.invalidate(revision_->revision(), ++layoutGeneration_,
+                            session_.offset());
+        syncTimer_.stop();
+        auto offset =
+            preview::fromNative({point.x, point.y}, NSHeight(doc.bounds),
+                                NSHeight(clip.bounds), doc.isFlipped);
+        auto layouts = CapturePreviewLayouts(view_);
+        geometry_ = std::make_unique<preview::Geometry>(
+            layouts, preview::Size{contentSize().width, contentSize().height});
+        offset =
+            geometry_->clamp({offset.x * nativeFactor() + documentPadding().x,
+                              offset.y * nativeFactor() + documentPadding().y},
+                             viewport());
+        session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
+        updatingOverlay_ = true;
+        overlay_.documentView.frame =
+            NSMakeRect(0, 0, contentSize().width, contentSize().height);
+        updatingOverlay_ = false;
+        setLogicalOffset(offset);
+        [preview_ setPageLayouts:std::move(layouts)];
+        updateNativeAppearance();
+        refreshPreview();
+        sync_->demand(now());
+        syncTimer_.start();
+        navigateApplied_ = true;
         applying_ = false;
         requestedAnchor_ = state.anchor;
         appliedAnchor_ = captureState().anchor;
@@ -2704,20 +2245,24 @@ class MacPdfView final : public PdfView {
     std::optional<GestureZoom> gestureZoom_;
     ResizePreview *__strong zoomPreview_;
     QTimer zoomFrame_, zoomIdle_;
-    NSClipView *__weak observedClip_;
-    mutable PDFPage *__weak anchorPage_;
+    OverlayScrollView *__strong overlay_;
+    PreviewHost *__strong preview_;
+    PdfReadinessProbe *__strong probe_;
+    PDFDocument *__weak expectedDocument_;
+    NSPoint expectedOrigin_ = NSZeroPoint, queuedPointer_ = NSZeroPoint;
+    double expectedScale_ = 1;
+    std::unique_ptr<preview::Geometry> geometry_;
+    preview::ScrollSession session_;
+    std::unique_ptr<preview::SyncController> sync_;
+    std::uint64_t layoutGeneration_ = 0;
+    QElapsedTimer clock_;
+    QTimer syncTimer_, scrollIdle_;
+    NSEvent *__strong queuedClick_, *__strong queuedRelease_;
+    bool rasterFailure_ = false, replayingClick_ = false,
+         updatingOverlay_ = false, towardFirst_ = false,
+         navigateApplied_ = false;
     NSView *__weak chromeDocument_;
     NSSize viewportSize_ = NSZeroSize;
-    id __strong clipObserver_;
-    id __strong liveScrollStartObserver_;
-    id __strong liveScrollObserver_;
-    NSClipView *__weak scrollClip_;
-    std::optional<NSRect> scrollViewport_;
-    NSRect scrollPages_ = NSZeroRect;
-    NSUInteger scrollFirst_ = 0;
-    NSUInteger scrollLast_ = 0;
-    bool scrollTowardFirst_ = false;
-    QTimer scrollIdle_;
     PdfRevision revision_;
     std::optional<ViewState> pending_;
     std::optional<ViewState> resizeState_;
@@ -2727,7 +2272,7 @@ class MacPdfView final : public PdfView {
     AppearanceMode appearance_ = AppearanceMode::FollowSystem;
     bool ready_ = false, scheduled_ = false, geometryDirty_ = false,
          applying_ = false;
-    bool inverted_ = false, chromeDark_ = false;
+    bool inverted_ = false, nativeInverted_ = false, chromeDark_ = false;
 };
 } // namespace
 

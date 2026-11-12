@@ -450,7 +450,8 @@ Measured on the 5,332-page A64 manual and the 16,825-page ARM manual at 120 Hz:
    connect selection, links, zoom, resize, appearance, navigation, tabs, and
    revision changes to the state machine. Remove `scrollClip_` suppression,
    the wheel-prestart hook, the page-count gate, and PDFKit layer KVO in the
-   same commit.
+   same commit. Production integration and adapter contracts are documented
+   in [preview-components.md](preview-components.md).
 4. **Run acceptance checks before packaging.** Run CTest and the adapter's
    pixel and sustained-scroll cases listed in section 14. Measure the section
    13 budgets on both large manuals at 120 Hz. Verify the short-pause restart

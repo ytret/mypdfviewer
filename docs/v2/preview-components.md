@@ -1,7 +1,10 @@
-# Preview components (implementation step 2)
+# Preview components and production adapter (steps 2–3)
 
-The production input path is unchanged. `PreviewHost` is instantiated only by
-its adapter test; the overlay cutover belongs to step 3.
+The macOS production input path uses `OverlayScrollView` for every document
+size. Its flipped document view owns the logical offset; native scrollers are
+disabled. `PreviewHost` is an opaque sibling between PDFView and the overlay.
+Wheel input starts previews before AppKit moves the overlay, keyboard scrolling
+and Browse panning use the same offset, and scrollbar hits remain interactive.
 
 `scroll_session.{h,cpp}` contains canonical top-left coordinate conversion,
 continuous-page geometry, gap-preserving normalized anchors, `ScrollSession`,
@@ -30,21 +33,34 @@ The cache holds at most 128 MiB of estimated pixel payload; displayed layers
 retain their pixels independently. `purgeRasterCache` releases offscreen cache
 ownership under memory pressure. A failed handoff labels missing pages.
 
-For the step 3 adapter, the move callback must clamp the target, align only the
-native clip write, and reset `PdfReadinessProbe`. The readiness callback must
-verify native document/layout/clip identity and use `pageContents`. Calls to
-these components, callbacks, and native mutations belong on the main thread.
-The adapter must cancel momentum on demand, manage click replay, rebuild on
-layout changes, report failures, and wire memory pressure to cache purging.
+The adapter captures PDFKit's ancestor coordinate transform as well as page
+crop rectangles: PDFKit zoom changes clip bounds, not necessarily the document
+view's frame-to-bounds ratio. Canonical geometry includes centering padding.
+Only the sync move callback writes the native clip, with backing alignment and
+clamping; logical offsets retain their precision. The readiness callback checks
+document, scale, target origin and `pageContents`. Two polls provide the extra
+run-loop turn. A failed handoff retains previews, reports a nonfatal error, and
+discards queued clicks. Preview-idle clicks are replayed only after readiness
+and only if the pointer has not moved. Resumed input cancels the pending attempt.
+
+Resize, navigation, zoom, activation and revision changes rebuild geometry or
+request a controlled handoff. Appearance changes update the worker requests
+without rebuilding PDFView during active scrolling; native drawing is refreshed
+under stationary previews when a handoff is demanded. Native selection remains
+on the PDFDocument. Cache ownership is purged by AppKit memory-pressure events;
+visible layers retain their pixels. A worker retries failed rasters once and
+requests fallback synchronization after scrolling has stopped.
+
+The former private page-layer KVO, page-count gate, bounds-notification
+suppression and wheel-prestart hook have been removed. Readiness still inspects
+native page image contents during handoff, as validated in `readiness.md`; it
+installs no observers on PDFKit's private layers.
 
 Validation: `preview_state_machine` covers coordinate and anchor round trips,
 edges, pause/restart, readiness retry and timeout, and generation invalidation.
 `preview_surface` covers asynchronous delivery, inversion paper, invalidating
-queued delivery, and missing-page messages. Full scrolling and frame-capture
-acceptance remains part of steps 3 and 4.
-
-Build and both new test suites pass on macOS 15.7.9. The full CTest run passed
-8/9 suites; `adapter_foundation` failed its existing closed-hand cursor assertion
-in `foundation`, also reproduced in isolation. Other foundation cases, including
-pixel rendering, high-zoom previews and PDFKit readiness, passed. The new host
-is not installed in that test's production view hierarchy.
+queued delivery, missing-page messages and the production overlay lifecycle.
+The adapter pixel and interaction suites exercise the new sibling surface.
+The final macOS build and all nine CTest suites pass (81 seconds total).
+Hardware acceptance, large-manual performance budgets and packaging checks
+remain implementation step 4.

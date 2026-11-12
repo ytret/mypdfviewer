@@ -6,19 +6,20 @@
 
 std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view);
 
-// Standalone sibling surface. Not installed by the production adapter until step 3.
+// Opaque sibling surface installed above the frozen native PDFView.
 @interface PreviewHost : NSView
 - (instancetype)initWithFrame:(NSRect)frame revision:(PdfRevision)revision;
 // Geometry is captured after PDFKit layout, never during active scrolling.
 - (void)setPageLayouts:(std::vector<preview::PageLayout>)pages;
 - (void)updateOffset:(preview::Point)offset
-           viewport:(preview::Size)viewport
-              scale:(double)scale
-         colorSpace:(NSColorSpace *)space
-           inverted:(BOOL)inverted
-         generation:(std::uint64_t)generation
-        towardFirst:(BOOL)towardFirst;
+            viewport:(preview::Size)viewport
+               scale:(double)scale
+          colorSpace:(NSColorSpace *)space
+            inverted:(BOOL)inverted
+          generation:(std::uint64_t)generation
+         towardFirst:(BOOL)towardFirst;
 - (void)setHandoffFailed:(BOOL)failed;
 - (void)purgeRasterCache;
 @property(nonatomic, readonly) NSUInteger displayedPageCount;
+@property(nonatomic, copy) void (^rasterFailed)(std::uint64_t generation);
 @end

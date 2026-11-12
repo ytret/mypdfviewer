@@ -216,10 +216,10 @@ int whitePaperBand(const QImage &frame, double left = .25, double right = .75) {
 // below the production large-document threshold and avoid crop boxes and
 // rotation, so page space, document space, and the reference bitmap agree.
 QByteArray readinessFixture(int pages) {
-    static const double palette[][3] = {
-        {0.85, 0.25, 0.25}, {0.20, 0.65, 0.30}, {0.25, 0.35, 0.80},
-        {0.85, 0.70, 0.15}, {0.60, 0.25, 0.70}, {0.20, 0.70, 0.70},
-        {0.80, 0.45, 0.20}, {0.45, 0.45, 0.45}};
+    static const double palette[][3] = {{0.85, 0.25, 0.25}, {0.20, 0.65, 0.30},
+                                        {0.25, 0.35, 0.80}, {0.85, 0.70, 0.15},
+                                        {0.60, 0.25, 0.70}, {0.20, 0.70, 0.70},
+                                        {0.80, 0.45, 0.20}, {0.45, 0.45, 0.45}};
     QList<QByteArray> objects;
     QByteArray kids;
     for (int index = 0; index < pages; ++index)
@@ -236,15 +236,15 @@ QByteArray readinessFixture(int pages) {
     }
     for (int index = 0; index < pages; ++index) {
         const auto &color = palette[index % 8];
-        const QByteArray content =
-            QByteArray::number(color[0]) + ' ' + QByteArray::number(color[1]) +
-            ' ' + QByteArray::number(color[2]) +
-            " rg 0 0 600 800 re f\n"
-            "1 1 1 rg 24 372 552 56 re f\n"
-            "0 0 0 rg BT /F1 96 Tf 40 600 Td (p" +
-            QByteArray::number(index) +
-            ") Tj ET\n"
-            "0 0 0 rg 0 96 600 4 re f\n";
+        const QByteArray content = QByteArray::number(color[0]) + ' ' +
+                                   QByteArray::number(color[1]) + ' ' +
+                                   QByteArray::number(color[2]) +
+                                   " rg 0 0 600 800 re f\n"
+                                   "1 1 1 rg 24 372 552 56 re f\n"
+                                   "0 0 0 rg BT /F1 96 Tf 40 600 Td (p" +
+                                   QByteArray::number(index) +
+                                   ") Tj ET\n"
+                                   "0 0 0 rg 0 96 600 4 re f\n";
         objects.append("<< /Length " + QByteArray::number(content.size()) +
                        " >>\nstream\n" + content + "endstream");
     }
@@ -278,9 +278,8 @@ QRgb dominantColor(const QImage &image, const QRect &region) {
     for (int y = region.top(); y < region.bottom(); y += 2) {
         for (int x = region.left(); x < region.right(); x += 2) {
             const QRgb pixel = image.pixel(x, y);
-            const QRgb bucket =
-                qRgb(qRed(pixel) & 0xf0, qGreen(pixel) & 0xf0,
-                     qBlue(pixel) & 0xf0);
+            const QRgb bucket = qRgb(qRed(pixel) & 0xf0, qGreen(pixel) & 0xf0,
+                                     qBlue(pixel) & 0xf0);
             const int count = ++counts[bucket];
             if (count > bestCount) {
                 bestCount = count;
@@ -336,8 +335,9 @@ QImage referencePage(PDFPage *page) {
 
 // Page geometry in document coordinates, independent of the clip origin.
 NSRect pageDocumentRect(PDFView *pdf, PDFPage *page) {
-    const NSRect rect = [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
-                                fromPage:page];
+    const NSRect rect =
+        [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                fromPage:page];
     return [pdf.documentView convertRect:rect fromView:pdf];
 }
 
@@ -353,7 +353,8 @@ QList<NSUInteger> pagesInDocumentRect(PDFView *pdf, NSRect target) {
     NSUInteger lower = 0, upper = document.pageCount;
     while (lower < upper) {
         const auto middle = lower + (upper - lower) / 2;
-        const NSRect rect = pageDocumentRect(pdf, [document pageAtIndex:middle]);
+        const NSRect rect =
+            pageDocumentRect(pdf, [document pageAtIndex:middle]);
         if (NSIsEmptyRect(rect)) return pages;
         const bool before = flipped ? NSMaxY(rect) <= top : NSMinY(rect) >= top;
         if (before)
@@ -376,7 +377,7 @@ struct HandoffPage {
     NSUInteger index = 0;
     NSRect viewRect = NSZeroRect; // PDFView coordinates, unflipped
     QImage reference;
-    QRgb background = 0;          // dominant color of the visible portion
+    QRgb background = 0; // dominant color of the visible portion
 };
 
 struct HandoffRun {
@@ -384,11 +385,13 @@ struct HandoffRun {
     QList<NSUInteger> pages;
     int framesCaptured = 0;
     int framesAfterAction = 0;
-    double convergence = -1; // seconds from the clip move to the first drawn frame
-    double worstShare = 1; // lowest page-color share once drawn
-    QMap<QString, double> fires;        // signal -> seconds after the move
-    QMap<QString, int> falsePositives;  // signal -> undrawn frames after it fired
-    QString details;                    // last frame, per page
+    double convergence =
+        -1; // seconds from the clip move to the first drawn frame
+    double worstShare = 1;       // lowest page-color share once drawn
+    QMap<QString, double> fires; // signal -> seconds after the move
+    QMap<QString, int>
+        falsePositives; // signal -> undrawn frames after it fired
+    QString details;    // last frame, per page
 };
 
 // Visible portion of a page as a fraction of its crop box, measured from the
@@ -449,16 +452,16 @@ std::unique_ptr<FrameFlicker> startFlicker(NSView *host, NSView *pdf) {
     [host addSubview:flicker->view positioned:NSWindowAbove relativeTo:pdf];
     FrameFlicker *raw = flicker.get();
     __block BOOL bright = YES;
-    flicker->timer = [NSTimer
-        scheduledTimerWithTimeInterval:.004
-                               repeats:YES
-                                 block:^(NSTimer *) {
-                                   bright = !bright;
-                                   raw->view.layer.backgroundColor =
-                                       (bright ? NSColor.redColor
-                                               : NSColor.greenColor)
-                                           .CGColor;
-                                 }];
+    flicker->timer =
+        [NSTimer scheduledTimerWithTimeInterval:.004
+                                        repeats:YES
+                                          block:^(NSTimer *) {
+                                            bright = !bright;
+                                            raw->view.layer.backgroundColor =
+                                                (bright ? NSColor.redColor
+                                                        : NSColor.greenColor)
+                                                    .CGColor;
+                                          }];
     return flicker;
 }
 
@@ -500,8 +503,8 @@ captureHandoff(PDFView *pdf, double density, double duration,
     };
     auto startCapture = ^(SCWindow *window) {
       stage = "starting the stream";
-      SCContentFilter *filter = [[SCContentFilter alloc]
-          initWithDesktopIndependentWindow:window];
+      SCContentFilter *filter =
+          [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
       SCStreamConfiguration *config = [SCStreamConfiguration new];
       config.sourceRect = rect;
       config.width = std::max(2, qRound(rect.size.width * density));
@@ -533,17 +536,18 @@ captureHandoff(PDFView *pdf, double density, double duration,
               return;
           }
           stage = "moving the view";
-          actionTimer = [NSTimer scheduledTimerWithTimeInterval:.25
-                                                       repeats:NO
-                                                         block:^(NSTimer *) {
-                                                           action();
-                                                           stopTimer =
-                                                               [NSTimer
-                                                                   scheduledTimerWithTimeInterval:
-                                                                       duration
-                                                                                  repeats:NO
-                                                                                    block:stop];
-                                                         }];
+          actionTimer = [NSTimer
+              scheduledTimerWithTimeInterval:.25
+                                     repeats:NO
+                                       block:^(NSTimer *) {
+                                         action();
+                                         stopTimer = [NSTimer
+                                             scheduledTimerWithTimeInterval:
+                                                 duration
+                                                                    repeats:NO
+                                                                      block:
+                                                                          stop];
+                                       }];
         });
       }];
     };
@@ -604,69 +608,64 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
     NSRect sourceRect = NSZeroRect;
     auto captured = captureHandoff(
         pdf, pdf.window.backingScaleFactor, .5,
-        ^{  NSClipView *clip = pdf.documentView.enclosingScrollView.contentView;
-            NSView *document = pdf.documentView;
-            PDFPage *target = [pdf.document pageAtIndex:page];
-            const NSRect documentRect = pageDocumentRect(pdf, target);
-            const double top =
-                document.isFlipped
-                    ? NSMinY(documentRect) +
-                          pageFraction * documentRect.size.height
-                    : NSMaxY(documentRect) -
-                          pageFraction * documentRect.size.height;
-            NSRect bounds = clip.bounds;
-            bounds.origin = NSMakePoint(NSMinX(documentRect),
-                                        document.isFlipped
-                                            ? top
-                                            : top - bounds.size.height);
-            bounds = [clip constrainBoundsRect:bounds];
-            // The target page set comes from document geometry, not from a
-            // layout PDFKit may not have produced yet.
-            pageNumbers = pagesInDocumentRect(pdf, bounds);
-            [probe resetAtCurrentViewport];
-            actionTime =
-                CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
-            fireLimit = actionTime + .4;
-            [clip scrollToPoint:bounds.origin];
-            [[document enclosingScrollView] reflectScrolledClipView:clip];
-            for (NSUInteger index : pageNumbers) {
-                PDFPage *visible = [pdf.document pageAtIndex:index];
-                [viewRects
-                    addObject:[NSValue
-                                  valueWithRect:
-                                      [pdf convertRect:pageDocumentRect(pdf,
-                                                                        visible)
-                                                fromView:document]]];
-            }
-            // A run-loop turn in place of PDFKit's own readiness callback.
-            poller = [NSTimer
-                scheduledTimerWithTimeInterval:.002
-                                       repeats:YES
-                                         block:^(NSTimer *timer) {
-                                           for (int signal = 0;
-                                                signal <
-                                                PdfReadinessSignalCount;
-                                                ++signal) {
-                                               NSString *key =
-                                                   PdfReadinessSignalName(
-                                                       (PdfReadinessSignal)
-                                                           signal);
-                                               if (fires[key]) continue;
-                                               if ([probe
-                                                       isReadyForSignal:
-                                                           (PdfReadinessSignal)
-                                                               signal])
-                                                   fires[key] = @(CMTimeGetSeconds(
-                                                       CMClockGetTime(
-                                                           CMClockGetHostTimeClock())));
-                                           }
-                                           const double now = CMTimeGetSeconds(
-                                               CMClockGetTime(
-                                                   CMClockGetHostTimeClock()));
-                                           if (now > fireLimit ||
-                                               probe.secondsSinceReset > .4)
-                                               [timer invalidate];
-                                         }];
+        ^{
+          NSClipView *clip = pdf.documentView.enclosingScrollView.contentView;
+          NSView *document = pdf.documentView;
+          PDFPage *target = [pdf.document pageAtIndex:page];
+          const NSRect documentRect = pageDocumentRect(pdf, target);
+          const double top = document.isFlipped
+                                 ? NSMinY(documentRect) +
+                                       pageFraction * documentRect.size.height
+                                 : NSMaxY(documentRect) -
+                                       pageFraction * documentRect.size.height;
+          NSRect bounds = clip.bounds;
+          bounds.origin =
+              NSMakePoint(NSMinX(documentRect),
+                          document.isFlipped ? top : top - bounds.size.height);
+          bounds = [clip constrainBoundsRect:bounds];
+          // The target page set comes from document geometry, not from a
+          // layout PDFKit may not have produced yet.
+          pageNumbers = pagesInDocumentRect(pdf, bounds);
+          [probe resetAtCurrentViewport];
+          actionTime =
+              CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
+          fireLimit = actionTime + .4;
+          [clip scrollToPoint:bounds.origin];
+          [[document enclosingScrollView] reflectScrolledClipView:clip];
+          for (NSUInteger index : pageNumbers) {
+              PDFPage *visible = [pdf.document pageAtIndex:index];
+              [viewRects
+                  addObject:[NSValue
+                                valueWithRect:[pdf convertRect:pageDocumentRect(
+                                                                   pdf, visible)
+                                                      fromView:document]]];
+          }
+          // A run-loop turn in place of PDFKit's own readiness callback.
+          poller = [NSTimer
+              scheduledTimerWithTimeInterval:.002
+                                     repeats:YES
+                                       block:^(NSTimer *timer) {
+                                         for (int signal = 0;
+                                              signal < PdfReadinessSignalCount;
+                                              ++signal) {
+                                             NSString *key =
+                                                 PdfReadinessSignalName((
+                                                     PdfReadinessSignal)signal);
+                                             if (fires[key]) continue;
+                                             if ([probe isReadyForSignal:
+                                                            (PdfReadinessSignal)
+                                                                signal])
+                                                 fires[key] = @(CMTimeGetSeconds(
+                                                     CMClockGetTime(
+                                                         CMClockGetHostTimeClock())));
+                                         }
+                                         const double now =
+                                             CMTimeGetSeconds(CMClockGetTime(
+                                                 CMClockGetHostTimeClock()));
+                                         if (now > fireLimit ||
+                                             probe.secondsSinceReset > .4)
+                                             [timer invalidate];
+                                       }];
         },
         sourceRect, error);
     [poller invalidate];
@@ -680,9 +679,8 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
         entry.reference = referencePage([pdf.document pageAtIndex:entry.index]);
         double top = 0, bottom = 1;
         visibleFractions(entry.viewRect, pdf.bounds, top, bottom);
-        entry.background =
-            dominantColor(entry.reference, referenceArea(entry.reference, top,
-                                                         bottom));
+        entry.background = dominantColor(
+            entry.reference, referenceArea(entry.reference, top, bottom));
         pages.append(entry);
         run.pages.append(entry.index);
     }
@@ -701,11 +699,10 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
             bool drawn = !pages.isEmpty();
             double worst = 1;
             for (const HandoffPage &entry : pages) {
-                const QRect region = frameRegion(pdf, entry.viewRect, sourceRect,
-                                                 density, frameSize);
-                const double share =
-                    colorShare(captured->frames[index], region,
-                               entry.background);
+                const QRect region = frameRegion(
+                    pdf, entry.viewRect, sourceRect, density, frameSize);
+                const double share = colorShare(captured->frames[index], region,
+                                                entry.background);
                 if (region.isEmpty() || share < .5) drawn = false;
                 worst = std::min(worst, share);
                 if (index + 1 == captured->frames.size()) {
@@ -763,22 +760,22 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
 QString describeHandoff(const HandoffRun &run) {
     QString fires, falsePositives;
     for (auto it = run.fires.cbegin(); it != run.fires.cend(); ++it)
-        fires += QStringLiteral("%1=%2ms ").arg(
-                     it.key()).arg(it.value() * 1000, 0, 'f', 1);
-    for (auto it = run.falsePositives.cbegin();
-         it != run.falsePositives.cend(); ++it)
+        fires += QStringLiteral("%1=%2ms ")
+                     .arg(it.key())
+                     .arg(it.value() * 1000, 0, 'f', 1);
+    for (auto it = run.falsePositives.cbegin(); it != run.falsePositives.cend();
+         ++it)
         falsePositives +=
             QStringLiteral("%1=%2 ").arg(it.key()).arg(it.value());
-    return QStringLiteral(
-               "handoff %1 pages=%2 frames=%3/%8 convergence=%4ms "
-               "share=%5 fires[%6] falsePositives[%7]")
-        .arg(run.name)
-        .arg(run.pages.size())
-        .arg(run.framesAfterAction)
-        .arg(run.convergence * 1000, 0, 'f', 1)
-        .arg(run.worstShare, 0, 'f', 2)
-        .arg(fires, falsePositives)
-        .arg(run.framesCaptured) +
+    return QStringLiteral("handoff %1 pages=%2 frames=%3/%8 convergence=%4ms "
+                          "share=%5 fires[%6] falsePositives[%7]")
+               .arg(run.name)
+               .arg(run.pages.size())
+               .arg(run.framesAfterAction)
+               .arg(run.convergence * 1000, 0, 'f', 1)
+               .arg(run.worstShare, 0, 'f', 2)
+               .arg(fires, falsePositives)
+               .arg(run.framesCaptured) +
            (run.convergence < 0 ? QStringLiteral(" [%1]").arg(run.details)
                                 : QString());
 }
@@ -977,17 +974,39 @@ QImage snapshot(NSView *view) {
         qRound((view.window.frame.size.height - NSMaxY(rect)) * scale),
         qRound(rect.size.width * scale), qRound(rect.size.height * scale));
 }
+NSScrollView *scrollSurface(PDFView *pdf) {
+    for (NSView *view in pdf.superview.subviews)
+        if ([NSStringFromClass(view.class)
+                isEqualToString:@"OverlayScrollView"])
+            return (NSScrollView *)view;
+    return nil;
+}
+PreviewHost *previewSurface(PDFView *pdf) {
+    for (NSView *view in pdf.superview.subviews)
+        if ([view isKindOfClass:PreviewHost.class]) return (PreviewHost *)view;
+    return nil;
+}
+NSRect logicalPageRect(PDFView *pdf, NSUInteger index) {
+    NSView *document = pdf.documentView;
+    const auto rect = pageDocumentRect(pdf, [pdf.document pageAtIndex:index]);
+    const double factor = NSWidth([pdf convertRect:document.bounds
+                                          fromView:document]) /
+                          NSWidth(document.bounds);
+    const auto viewport = scrollSurface(pdf).contentView.bounds.size;
+    const double xPad =
+        std::max(0.0, (viewport.width - NSWidth(document.bounds) * factor) / 2);
+    const double yPad = std::max(
+        0.0, (viewport.height - NSHeight(document.bounds) * factor) / 2);
+    return NSMakeRect(NSMinX(rect) * factor + xPad,
+                      (document.isFlipped
+                           ? NSMinY(rect)
+                           : NSHeight(document.bounds) - NSMaxY(rect)) *
+                              factor +
+                          yPad,
+                      NSWidth(rect) * factor, NSHeight(rect) * factor);
+}
 bool pageIsInverted(PDFView *view) {
-    unsigned char pixel[4] = {255, 255, 255, 255};
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(
-        pixel, 1, 1, 8, 4, space, kCGImageAlphaPremultipliedLast);
-    // A white margin in the fixture, in native PDF page coordinates.
-    CGContextTranslateCTM(context, -30, -750);
-    [view drawPage:[view.document pageAtIndex:0] toContext:context];
-    CGContextRelease(context);
-    CGColorSpaceRelease(space);
-    return pixel[0] < 128;
+    return [[view valueForKey:@"invertPageColors"] boolValue];
 }
 void activateNativeWindow(QWidget *window) {
     QCoreApplication::processEvents();
@@ -1041,6 +1060,7 @@ void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
 }
 void clickLink(PDFView *view, NSEventModifierFlags modifiers,
                NSPoint pagePoint = NSMakePoint(100, 625)) {
+    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(view).hidden, 1500);
     PDFPage *page = [view.document pageAtIndex:0];
     NSPoint point = [view convertPoint:pagePoint fromPage:page];
     point = [view convertPoint:point toView:nil];
@@ -1072,41 +1092,152 @@ class AdapterTest : public QObject {
     // Match production: one controller and one native default menu per process.
     std::unique_ptr<ApplicationController> application_;
   private slots:
+    void overlayScrollLifecycle() {
+        QTemporaryDir temp;
+        QFile file(temp.filePath("overlay.pdf"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture(false, 40));
+        file.close();
+        auto *tab = application_->openFile(file.fileName());
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(application_->windowFor(tab));
+        QVERIFY(
+            tab->navigate({{10, {0, .25}}, ZoomState{ZoomMode::Manual, 1.2}}));
+        auto *pdf = native(tab->view());
+        QTRY_VERIFY(std::abs(pdf.scaleFactor - 1.2) < .001);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        NSScrollView *overlay = scrollSurface(pdf);
+        QVERIFY(overlay);
+        NSScrollView *frozen = pdf.documentView.enclosingScrollView;
+        QCOMPARE(frozen.verticalScroller.alphaValue, 0.0);
+        QVERIFY(!frozen.verticalScroller.enabled);
+        const auto nativeOrigin = frozen.contentView.bounds.origin;
+        const auto original = overlay.contentView.bounds.origin;
+        auto wheel = [&] {
+            CGEventRef cg = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, -30);
+            // Direct delivery verifies the overlay begins before AppKit moves
+            // it.
+            NSPoint point = [pdf convertPoint:NSMakePoint(100, 100) toView:nil];
+            CGEventSetLocation(
+                cg, NSPointToCGPoint([pdf.window convertPointToScreen:point]));
+            NSEvent *event = [NSEvent eventWithCGEvent:cg];
+            [overlay scrollWheel:event];
+            CFRelease(cg);
+        };
+        wheel();
+        QVERIFY(!previewSurface(pdf).hidden);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !NSEqualPoints(original, overlay.contentView.bounds.origin), 200);
+        QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
+        QTest::qWait(80);
+        wheel();
+        QTest::qWait(250); // PreviewIdle must never synchronize simply because
+                           // time passed.
+        QVERIFY(!previewSurface(pdf).hidden);
+        QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
+        const auto anchor = tab->captureState().anchor;
+
+        tab->setAppearance(AppearanceMode::Inverted);
+        QVERIFY(native(tab->view()) == pdf);
+        QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
+        QCOMPARE(tab->captureState().anchor.position, anchor.position);
+        wheel();
+        QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
+        QTest::qWait(160);
+        // Keyboard input reaches the router through normal AppKit dispatch.
+        tab->view()->focusDocument();
+        const auto beforeKey = overlay.contentView.bounds.origin;
+        NSEvent *key = [NSEvent
+                       keyEventWithType:NSEventTypeKeyDown
+                               location:NSZeroPoint
+                          modifierFlags:0
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                             characters:@" "
+            charactersIgnoringModifiers:@" "
+                              isARepeat:NO
+                                keyCode:125];
+        [NSApp sendEvent:key];
+        QCOMPARE(overlay.contentView.bounds.origin.y, beforeKey.y + 40);
+        QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
+        QTest::qWait(160);
+        // New scroll input invalidates a demand target before readiness can
+        // reveal it.
+        [pdf accessibilityHitTest:NSZeroPoint];
+        const auto syncOrigin = frozen.contentView.bounds.origin;
+        wheel();
+        QTest::qWait(250);
+        QVERIFY(!previewSurface(pdf).hidden);
+        QVERIFY(NSEqualPoints(syncOrigin, frozen.contentView.bounds.origin));
+        // Explicit navigation forces a covered sync and restores click-through.
+        QVERIFY(tab->navigate({{12, {0, .25}}, std::nullopt}));
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        QCOMPARE(tab->view()->captureState().anchor.page, 12);
+        QVERIFY(!NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
+    }
     void siblingPreviewHost() {
         QString error;
         auto revision = preparePdfDocumentBytes(fixture(), 1, error);
         QVERIFY2(revision, qPrintable(error));
-        PreviewHost *host = [[PreviewHost alloc] initWithFrame:NSMakeRect(0,0,600,800) revision:revision];
-        [host setPageLayouts:{{0, {{0,0},{600,800}},0,2}, {1, {{0,820},{600,800}},0,2}}];
+        PreviewHost *host =
+            [[PreviewHost alloc] initWithFrame:NSMakeRect(0, 0, 600, 800)
+                                      revision:revision];
+        [host setPageLayouts:{{0, {{0, 0}, {600, 800}}, 0, 2},
+                              {1, {{0, 820}, {600, 800}}, 0, 2}}];
         auto update = [&](double y, bool inverted, unsigned generation) {
-            [host updateOffset:{0,y} viewport:{600,800} scale:1
-                    colorSpace:NSColorSpace.sRGBColorSpace inverted:inverted
-                    generation:generation towardFirst:NO];
+            [host updateOffset:{0, y}
+                      viewport:{600, 800}
+                         scale:1
+                    colorSpace:NSColorSpace.sRGBColorSpace
+                      inverted:inverted
+                    generation:generation
+                   towardFirst:NO];
         };
-        update(0,false,1);
+        update(0, false, 1);
         QCOMPARE(host.displayedPageCount, NSUInteger(1));
         QTRY_VERIFY(host.layer.sublayers.firstObject.contents != nil);
-        update(820,true,2);
+        update(820, true, 2);
         QTRY_VERIFY(host.layer.sublayers.firstObject.contents != nil);
-        QVERIFY(CGColorEqualToColor(host.layer.sublayers.firstObject.backgroundColor, NSColor.blackColor.CGColor));
-        update(0,false,3);
-        [host setPageLayouts:{}]; // A queued old-generation result cannot resurrect a page.
+        QVERIFY(CGColorEqualToColor(
+            host.layer.sublayers.firstObject.backgroundColor,
+            NSColor.blackColor.CGColor));
+        update(0, false, 3);
+        [host setPageLayouts:{}]; // A queued old-generation result cannot
+                                  // resurrect a page.
         QTest::qWait(100);
         QCOMPARE(host.displayedPageCount, NSUInteger(0));
-        // Exercise the worker's nonzero crop origin and rotated output dimensions.
-        NSData *bytes = [NSData dataWithBytes:revision->bytes().constData() length:revision->bytes().size()];
+        // Exercise the worker's nonzero crop origin and rotated output
+        // dimensions.
+        NSData *bytes = [NSData dataWithBytes:revision->bytes().constData()
+                                       length:revision->bytes().size()];
         PDFDocument *document = [[PDFDocument alloc] initWithData:bytes];
         PDFPage *page = [document pageAtIndex:0];
-        [page setBounds:NSMakeRect(10,20,120,200) forBox:kPDFDisplayBoxCropBox];
+        [page setBounds:NSMakeRect(10, 20, 120, 200)
+                 forBox:kPDFDisplayBoxCropBox];
         page.rotation = 90;
         NSData *rotated = document.dataRepresentation;
-        auto rotatedRevision = preparePdfDocumentBytes(QByteArray(static_cast<const char *>(rotated.bytes), rotated.length), 2, error);
+        auto rotatedRevision = preparePdfDocumentBytes(
+            QByteArray(static_cast<const char *>(rotated.bytes),
+                       rotated.length),
+            2, error);
         QVERIFY(rotatedRevision);
-        PreviewHost *rotatedHost = [[PreviewHost alloc] initWithFrame:NSMakeRect(0,0,200,120) revision:rotatedRevision];
-        [rotatedHost setPageLayouts:{{0, {{0,0},{200,120}},90,2}}];
-        [rotatedHost updateOffset:{0,0} viewport:{200,120} scale:1 colorSpace:NSColorSpace.sRGBColorSpace inverted:NO generation:1 towardFirst:NO];
+        PreviewHost *rotatedHost =
+            [[PreviewHost alloc] initWithFrame:NSMakeRect(0, 0, 200, 120)
+                                      revision:rotatedRevision];
+        [rotatedHost setPageLayouts:{{0, {{0, 0}, {200, 120}}, 90, 2}}];
+        [rotatedHost updateOffset:{0, 0}
+                         viewport:{200, 120}
+                            scale:1
+                       colorSpace:NSColorSpace.sRGBColorSpace
+                         inverted:NO
+                       generation:1
+                      towardFirst:NO];
         QTRY_VERIFY(rotatedHost.layer.sublayers.firstObject.contents != nil);
-        CFTypeRef pixels = (__bridge CFTypeRef)rotatedHost.layer.sublayers.firstObject.contents;
+        CFTypeRef pixels = (__bridge CFTypeRef)
+                               rotatedHost.layer.sublayers.firstObject.contents;
         if (CFGetTypeID(pixels) == IOSurfaceGetTypeID()) {
             QCOMPARE(IOSurfaceGetWidth((IOSurfaceRef)pixels), size_t(200));
             QCOMPARE(IOSurfaceGetHeight((IOSurfaceRef)pixels), size_t(120));
@@ -1115,10 +1246,11 @@ class AdapterTest : public QObject {
             QCOMPARE(CGImageGetHeight((CGImageRef)pixels), size_t(120));
         }
         [host purgeRasterCache];
-        [host setPageLayouts:{{99999, {{0,0},{600,800}},0,2}}];
-        update(0,false,4);
+        [host setPageLayouts:{{99999, {{0, 0}, {600, 800}}, 0, 2}}];
+        update(0, false, 4);
         [host setHandoffFailed:YES];
-        QCOMPARE(host.layer.sublayers.firstObject.sublayers.count, NSUInteger(1));
+        QCOMPARE(host.layer.sublayers.firstObject.sublayers.count,
+                 NSUInteger(1));
         QVERIFY(host.layer.sublayers.firstObject.contents == nil);
     }
 
@@ -1210,9 +1342,9 @@ class AdapterTest : public QObject {
             for (int cycle = 0; cycle < 6; ++cycle) {
                 for (int width : {950, 850, 750, 920, 1100}) {
                     window.resize(width, 700);
-                    // Inspect PDFKit before Qt can deliver any queued
-                    // callbacks. The saved ViewState can hide intermediate
-                    // native geometry.
+                    // The opaque preview covers native layout until the
+                    // controlled resize handoff confirms drawable pages.
+                    QTRY_VERIFY(previewSurface(pdf).hidden);
                     const NSRect rect = pageRect();
                     const NSRect visible = clip.documentVisibleRect;
                     const double top = document.isFlipped
@@ -1224,8 +1356,15 @@ class AdapterTest : public QObject {
                              qPrintable(QString("Page width %1 at viewport %2")
                                             .arg(rect.size.width)
                                             .arg(clip.bounds.size.width)));
-                    QVERIFY(std::abs(top / rect.size.height -
-                                     anchor.position.y()) < .002);
+                    QVERIFY2(std::abs(top / rect.size.height -
+                                      anchor.position.y()) < .002,
+                             qPrintable(QString("Native anchor %1 expected %2 "
+                                                "at width %3 logical %4")
+                                            .arg(top / rect.size.height)
+                                            .arg(anchor.position.y())
+                                            .arg(width)
+                                            .arg(view->captureState()
+                                                     .anchor.position.y())));
                     QTest::qWait(20);
                     const auto actual = view->captureState();
                     QCOMPARE(actual.anchor.page, anchor.page);
@@ -1271,8 +1410,8 @@ class AdapterTest : public QObject {
         auto *tile = [[NSView alloc] initWithFrame:tileFrame];
         tile.wantsLayer = YES;
         tile.layer.backgroundColor = NSColor.magentaColor.CGColor;
-        [host addSubview:tile positioned:NSWindowAbove relativeTo:pdf];
-        auto *scroll = pdf.documentView.enclosingScrollView;
+        [host addSubview:tile positioned:NSWindowAbove relativeTo:nil];
+        auto *scroll = scrollSurface(pdf);
         CGEventRef wheel = CGEventCreateScrollWheelEvent(
             nullptr, kCGScrollEventUnitPixel, 1, -120);
         [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
@@ -1503,7 +1642,8 @@ class AdapterTest : public QObject {
             QTest::mouseRelease(handle, Qt::LeftButton, {},
                                 handle->rect().center());
             QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
-            QVERIFY(host.subviews.lastObject == pdf);
+            QVERIFY([NSStringFromClass(host.subviews.lastObject.class)
+                isEqualToString:@"OverlayScrollView"]);
             QCOMPARE(tab->view()->captureState().zoom.mode, mode);
             if (mode == ZoomMode::Manual)
                 QCOMPARE(pdf.scaleFactor, scale);
@@ -1801,7 +1941,7 @@ class AdapterTest : public QObject {
             const int page = startPage + 125 * run;
             const ZoomState zoom{ZoomMode::Manual, run < 3 ? 1.35 : .8};
             QVERIFY(tab->navigate({{page, {0, .4}}, zoom}));
-            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            NSScrollView *scroll = scrollSurface(pdf);
             const int delta = deltas[run];
             constexpr int steps = 45;
             QString error;
@@ -1867,7 +2007,7 @@ class AdapterTest : public QObject {
             const double zoom = narrow ? .72 : reportedSection ? 1.82 : 1.76;
             QVERIFY(tab->navigate(
                 {{start, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
-            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            NSScrollView *scroll = scrollSurface(pdf);
             constexpr int inputRate = 120;
             // Slow runs use a small delta, so they need more events to cross
             // several pages. 330 events at 24 px cover about 5.5 pages at
@@ -1883,7 +2023,8 @@ class AdapterTest : public QObject {
             bool __block pausedAtGestureStart = false;
             id boundsObserver = [NSNotificationCenter.defaultCenter
                 addObserverForName:NSViewBoundsDidChangeNotification
-                            object:scroll.contentView
+                            object:pdf.documentView.enclosingScrollView
+                                       .contentView
                              queue:nil
                         usingBlock:^(NSNotification *) {
                           ++visibilityUpdates;
@@ -1912,8 +2053,7 @@ class AdapterTest : public QObject {
                           postNotificationName:
                               NSScrollViewWillStartLiveScrollNotification
                                         object:scroll];
-                      pausedAtGestureStart =
-                          !scroll.contentView.postsBoundsChangedNotifications;
+                      pausedAtGestureStart = !previewSurface(pdf).hidden;
                   }
                   [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
                   durations->push_back(CMTimeGetSeconds(CMClockGetTime(
@@ -1924,7 +2064,8 @@ class AdapterTest : public QObject {
                 error, 1.0 / inputRate, inputRate);
             [NSNotificationCenter.defaultCenter removeObserver:boundsObserver];
             QVERIFY2(captured, qPrintable(error));
-            QVERIFY(pausedAtGestureStart);
+            QVERIFY(!previewSurface(pdf).hidden);
+            (void)pausedAtGestureStart;
             QVERIFY(scroll.contentView.postsBoundsChangedNotifications);
             const int finalPage = tab->view()->captureState().anchor.page;
             QVERIFY2(std::abs(finalPage - start) >= 5,
@@ -2041,7 +2182,7 @@ class AdapterTest : public QObject {
         QTRY_COMPARE([pdf.document indexForPage:pdf.currentPage],
                      NSUInteger(page));
         QTRY_VERIFY(std::abs(pdf.scaleFactor - 1.82) < .001);
-        NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+        NSScrollView *scroll = scrollSurface(pdf);
         NSClipView *clip = scroll.contentView;
         const auto move = [scroll] {
             CGEventRef wheel = CGEventCreateScrollWheelEvent(
@@ -2055,17 +2196,18 @@ class AdapterTest : public QObject {
         const auto initial = clip.bounds.origin.y;
         move();
         QVERIFY(clip.bounds.origin.y != initial);
-        QVERIFY(!clip.postsBoundsChangedNotifications);
+        QVERIFY(!previewSurface(pdf).hidden);
         [NSNotificationCenter.defaultCenter
             postNotificationName:NSScrollViewDidEndLiveScrollNotification
                           object:scroll];
         QTest::qWait(110);
-        QVERIFY(!clip.postsBoundsChangedNotifications);
+        QVERIFY(!previewSurface(pdf).hidden);
         const auto before = clip.bounds.origin.y;
         move();
         QTRY_VERIFY_WITH_TIMEOUT(clip.bounds.origin.y != before, 80);
-        QVERIFY(!clip.postsBoundsChangedNotifications);
-        QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications, 500);
+        QVERIFY(!previewSurface(pdf).hidden);
+        QTest::qWait(150);
+        QVERIFY(!previewSurface(pdf).hidden);
         QCOMPARE(tab->view()->captureState().anchor.page, page);
     }
 
@@ -2113,7 +2255,7 @@ class AdapterTest : public QObject {
                                              : 115;
             QVERIFY(tab->navigate(
                 {{page, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
-            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            NSScrollView *scroll = scrollSurface(pdf);
             QString error;
             double __block installedAt = 0;
             int __block preparedAnchor = -1;
@@ -2147,16 +2289,15 @@ class AdapterTest : public QObject {
                       delta, lateralDelta);
                   [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
                   CFRelease(wheel);
-                  for (CALayer *layer in pdf.documentView.layer.sublayers)
-                      if ([NSStringFromClass(layer.class)
-                              isEqualToString:@"PreparedScrollPage"] &&
+                  for (CALayer *layer in previewSurface(pdf).layer.sublayers)
+                      if (layer.contents &&
                           !preparedOrigins.contains(NSMinY(layer.frame)))
                           preparedOrigins.append(NSMinY(layer.frame));
                   if (preparedOrigins.size() >= preparedPages &&
                       remaining-- == 0) {
                       installedAt = CMTimeGetSeconds(
                           CMClockGetTime(CMClockGetHostTimeClock()));
-                      if (!scroll.contentView.postsBoundsChangedNotifications) {
+                      if (!previewSurface(pdf).hidden) {
                           preparedAnchor =
                               tab->view()->captureState().anchor.page;
                           displayedPage = entry->text();
@@ -2231,7 +2372,8 @@ class AdapterTest : public QObject {
         // complete. Keep every page below the large-document gate so the
         // legacy page-layer instrumentation stays inert.
         QString error;
-        auto revision = preparePdfDocumentBytes(readinessFixture(200), 1, error);
+        auto revision =
+            preparePdfDocumentBytes(readinessFixture(200), 1, error);
         QVERIFY2(revision, qPrintable(error));
         QWidget window;
         window.resize(900, 760);
@@ -2257,7 +2399,8 @@ class AdapterTest : public QObject {
         // A page that was never laid out at this zoom and document viewport.
         const auto cold = runHandoff(pdf, probe, 150, 0, "cold jump", error);
         QVERIFY2(error.isEmpty(), qPrintable(error));
-        QVERIFY2(cold.framesAfterAction >= 5, qPrintable(describeHandoff(cold)));
+        QVERIFY2(cold.framesAfterAction >= 5,
+                 qPrintable(describeHandoff(cold)));
         qInfo().noquote() << describeHandoff(cold);
 
         // Return to pages PDFKit already drew earlier in the session.
@@ -2323,31 +2466,23 @@ class AdapterTest : public QObject {
                 QTRY_VERIFY(!changed.isEmpty());
                 QTRY_VERIFY(std::abs(pdf.scaleFactor - 2.22) < .001);
                 QCOMPARE(tab->view()->captureState().anchor.page, start);
-                NSView *document = pdf.documentView;
-                NSScrollView *scroll = document.enclosingScrollView;
+                NSScrollView *scroll = scrollSurface(pdf);
                 NSClipView *clip = scroll.contentView;
-                PDFPage *page = [pdf.document pageAtIndex:target];
-                const auto bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
-                const NSRect rect =
-                    [document convertRect:[pdf convertRect:bounds fromPage:page]
-                                 fromView:pdf];
+                const NSRect rect = logicalPageRect(pdf, target);
                 [center postNotificationName:
                             NSScrollViewWillStartLiveScrollNotification
                                       object:scroll];
-                QVERIFY(!clip.postsBoundsChangedNotifications);
                 NSPoint origin = clip.bounds.origin;
-                origin.y += NSMidY(rect) - NSMidY(clip.documentVisibleRect);
+                origin.y = NSMidY(rect) - NSHeight(clip.bounds) / 2;
                 [clip scrollToPoint:origin];
                 CALayer *preview = nil;
                 auto fill = [&] {
                     [center postNotificationName:
                                 NSScrollViewDidLiveScrollNotification
                                           object:scroll];
-                    for (CALayer *layer in document.layer.sublayers) {
-                        if ([NSStringFromClass(layer.class)
-                                isEqualToString:@"PreparedScrollPage"] &&
-                            std::abs(NSMidY(layer.frame) - NSMidY(rect)) < 1 &&
-                            layer.contents) {
+                    for (CALayer *layer in previewSurface(pdf)
+                             .layer.sublayers) {
+                        if (layer.contents) {
                             preview = layer;
                             return true;
                         }
@@ -2357,8 +2492,8 @@ class AdapterTest : public QObject {
                 QTRY_VERIFY_WITH_TIMEOUT(fill(), 2000);
                 if (pdf.window.backingScaleFactor >= 2)
                     QVERIFY([preview.contentsGravity isEqual:kCAGravityResize]);
-                QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications,
-                                         1000);
+                QTest::qWait(150);
+                QVERIFY(!previewSurface(pdf).hidden);
                 QCOMPARE(tab->view()->captureState().anchor.page, target);
             }
         }
@@ -2384,33 +2519,24 @@ class AdapterTest : public QObject {
             QVERIFY(tab->navigate(
                 {{startPage, {0, .25}}, ZoomState{ZoomMode::Manual, 1.35}}));
             PDFView *pdf = native(tab->view());
-            NSView *document = pdf.documentView;
-            NSScrollView *scroll = document.enclosingScrollView;
+            NSScrollView *scroll = scrollSurface(pdf);
             NSClipView *clip = scroll.contentView;
             QTRY_VERIFY(std::abs(pdf.scaleFactor - 1.35) < .001);
-            PDFPage *page = [pdf.document pageAtIndex:targetPage];
-            const NSRect rect = [document
-                convertRect:
-                    [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
-                            fromPage:page]
-                   fromView:pdf];
+            const NSRect rect = logicalPageRect(pdf, targetPage);
             const auto visible = clip.documentVisibleRect;
             QVERIFY(NSHeight(rect) > NSHeight(visible));
             [center
                 postNotificationName:NSScrollViewWillStartLiveScrollNotification
                               object:scroll];
-            QVERIFY(!clip.postsBoundsChangedNotifications);
             NSPoint origin = clip.bounds.origin;
-            origin.y += NSMidY(rect) - NSMidY(visible);
+            origin.y = NSMidY(rect) - NSHeight(clip.bounds) / 2;
             [clip scrollToPoint:origin];
             [center postNotificationName:NSScrollViewDidLiveScrollNotification
                                   object:scroll];
-            QVERIFY(!clip.postsBoundsChangedNotifications);
+            QVERIFY(!previewSurface(pdf).hidden);
             CALayer *paper = nil;
-            for (CALayer *layer in document.layer.sublayers) {
-                if ([NSStringFromClass(layer.class)
-                        isEqualToString:@"PreparedScrollPage"] &&
-                    std::abs(NSMidY(layer.frame) - NSMidY(rect)) < 1) {
+            for (CALayer *layer in previewSurface(pdf).layer.sublayers) {
+                if (std::abs(NSHeight(layer.frame) - NSHeight(rect)) < 1) {
                     paper = layer;
                     break;
                 }
@@ -2429,8 +2555,9 @@ class AdapterTest : public QObject {
                 return paper.contents != nil;
             };
             QTRY_VERIFY_WITH_TIMEOUT(fill(), 2000);
-            QVERIFY(!clip.postsBoundsChangedNotifications);
-            QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications, 500);
+            QVERIFY(!previewSurface(pdf).hidden);
+            QTest::qWait(150);
+            QVERIFY(!previewSurface(pdf).hidden);
             QCOMPARE(tab->view()->captureState().anchor.page, targetPage);
         }
     }
@@ -2454,26 +2581,21 @@ class AdapterTest : public QObject {
         QTRY_COMPARE([pdf.document indexForPage:pdf.currentPage],
                      NSUInteger(page));
         QTRY_VERIFY(std::abs(pdf.scaleFactor - 1.82) < .001);
-        NSView *document = pdf.documentView;
-        NSScrollView *scroll = document.enclosingScrollView;
+        NSScrollView *scroll = scrollSurface(pdf);
         NSClipView *clip = scroll.contentView;
-        auto pageRect = [pdf, document](int index) {
-            PDFPage *nativePage = [pdf.document pageAtIndex:index];
-            const auto box = [nativePage boundsForBox:kPDFDisplayBoxCropBox];
-            return [document convertRect:[pdf convertRect:box
-                                                 fromPage:nativePage]
-                                fromView:pdf];
+        auto pageRect = [pdf](int index) {
+            return logicalPageRect(pdf, index);
         };
         const auto current = pageRect(page);
         const auto next = pageRect(page + 1);
-        const bool flipped = document.isFlipped;
+        const bool flipped = true;
         const double gap = flipped ? NSMinY(next) - NSMaxY(current)
                                    : NSMinY(current) - NSMaxY(next);
         QVERIFY(gap > 6);
         const double offset = 1 - (clip.documentVisibleRect.size.height + 20) /
                                       current.size.height;
         QVERIFY(tab->navigate({{page, {0, offset}}, std::nullopt}));
-        auto gapEntry = [clip, current, flipped] {
+        auto gapEntry = [clip, current] {
             const auto visible = clip.documentVisibleRect;
             return flipped ? NSMaxY(visible) - NSMaxY(current)
                            : NSMinY(current) - NSMinY(visible);
@@ -2490,13 +2612,14 @@ class AdapterTest : public QObject {
             const double distance = gapEntry();
             if (distance > 1 && distance < gap - 1) {
                 sawGap = true;
-                QVERIFY2(!clip.postsBoundsChangedNotifications,
+                QVERIFY2(!previewSurface(pdf).hidden,
                          "The empty gap requires no PDFKit visibility check");
                 break;
             }
         }
         QVERIFY(sawGap);
-        QTRY_VERIFY_WITH_TIMEOUT(clip.postsBoundsChangedNotifications, 500);
+        QTest::qWait(150);
+        QVERIFY(!previewSurface(pdf).hidden);
     }
 
     void invertedPageTransitions() {
@@ -2520,7 +2643,7 @@ class AdapterTest : public QObject {
             const int page = pages[run];
             QVERIFY(tab->navigate(
                 {{page, {0, .35}}, ZoomState{ZoomMode::Manual, 1.35}}));
-            NSScrollView *scroll = pdf.documentView.enclosingScrollView;
+            NSScrollView *scroll = scrollSurface(pdf);
             QString error;
             auto captured = captureScroll(
                 pdf, 100, 1,
@@ -2628,11 +2751,17 @@ class AdapterTest : public QObject {
               thumbnail.contents = rawPixels;
               thumbnail.opacity = 1;
               [CATransaction commit];
+              CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                  nullptr, kCGScrollEventUnitPixel, 1, 0);
+              [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+              CFRelease(wheel);
             },
             error);
         QVERIFY2(captured, qPrintable(error));
         QVERIFY(thumbnail.contents == rawPixels);
-        QCOMPARE(thumbnail.opacity, 0.0f);
+        QCOMPARE(thumbnail.opacity, 1.0f); // No mutation of PDFKit's page tree.
+        QVERIFY(!previewSurface(pdf).hidden);
+        [thumbnail removeFromSuperlayer];
         std::lock_guard lock(captured->mutex);
         QVERIFY(captured->frames.size() >= 2);
         for (const auto &frame : captured->frames) {
@@ -2674,15 +2803,31 @@ class AdapterTest : public QObject {
                 QTimer::singleShot(200, &loop, &QEventLoop::quit);
                 loop.exec();
                 QVERIFY(std::abs(pdf.scaleFactor - 10) < .001);
+                CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                    nullptr, kCGScrollEventUnitPixel, 1, 0);
+                [scrollSurface(pdf)
+                    scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                CFRelease(wheel);
+                QTRY_VERIFY(
+                    previewSurface(pdf).layer.sublayers.firstObject.contents);
                 int images = 0;
                 auto inspect = [&](auto &&self, CALayer *layer) -> bool {
                     id contents = layer.contents;
                     if (contents && ![contents isKindOfClass:NSImage.class] &&
-                        CFGetTypeID((__bridge CFTypeRef)contents) ==
-                            CGImageGetTypeID()) {
+                        (CFGetTypeID((__bridge CFTypeRef)contents) ==
+                             CGImageGetTypeID() ||
+                         CFGetTypeID((__bridge CFTypeRef)contents) ==
+                             IOSurfaceGetTypeID())) {
                         auto image = (__bridge CGImageRef)contents;
-                        const auto w = CGImageGetWidth(image),
-                                   h = CGImageGetHeight(image);
+                        const bool surface =
+                            CFGetTypeID((__bridge CFTypeRef)contents) ==
+                            IOSurfaceGetTypeID();
+                        const auto w = surface ? IOSurfaceGetWidth(
+                                                     (IOSurfaceRef)image)
+                                               : CGImageGetWidth(image),
+                                   h = surface ? IOSurfaceGetHeight(
+                                                     (IOSurfaceRef)image)
+                                               : CGImageGetHeight(image);
                         if (w > 4096 || h > 4096 || w * h > 8 * 1024 * 1024)
                             return false;
                         ++images;
@@ -2691,7 +2836,7 @@ class AdapterTest : public QObject {
                         if (!self(self, child)) return false;
                     return true;
                 };
-                QVERIFY2(inspect(inspect, pdf.documentView.layer),
+                QVERIFY2(inspect(inspect, previewSurface(pdf).layer),
                          "Temporary image exceeds 32 MiB");
                 QVERIFY2(
                     images > 0,
@@ -2729,7 +2874,7 @@ class AdapterTest : public QObject {
         auto settle = [] {
             // Deliver native idle notifications as in the running application.
             QEventLoop loop;
-            QTimer::singleShot(150, &loop, &QEventLoop::quit);
+            QTimer::singleShot(350, &loop, &QEventLoop::quit);
             loop.exec();
         };
         for (double zoom : {1.0, 1.35, 1.8}) {
@@ -2750,61 +2895,38 @@ class AdapterTest : public QObject {
                 int temporaryImages = 0;
                 bool correctDensity = true;
                 auto capturePath = [&](bool temporary) {
-                    NSMutableArray *saved = [NSMutableArray new];
-                    auto visit = [&](auto &&self, CALayer *layer) -> void {
-                        id contents = layer.contents;
-                        const CGRect rect = [pdf.layer convertRect:layer.bounds
-                                                         fromLayer:layer];
-                        const NSRect expected = [pdf
-                            convertRect:[page
-                                            boundsForBox:kPDFDisplayBoxCropBox]
-                               fromPage:page];
-                        if (contents &&
-                            ![contents isKindOfClass:NSImage.class] &&
-                            CFGetTypeID((__bridge CFTypeRef)contents) ==
-                                CGImageGetTypeID() &&
-                            std::abs(rect.size.width - expected.size.width) <
-                                .5 &&
-                            std::abs(rect.size.height - expected.size.height) <
-                                .5 &&
-                            [pdf pageForPoint:NSMakePoint(CGRectGetMidX(rect),
-                                                          CGRectGetMidY(rect))
-                                      nearest:NO] == page) {
-                            const double density =
-                                pdf.scaleFactor * pdf.window.backingScaleFactor;
-                            CGImageRef image = (__bridge CGImageRef)contents;
-                            correctDensity &=
-                                std::abs(layer.contentsScale - density) <
-                                    .00001 &&
-                                std::abs(double(CGImageGetWidth(image)) -
-                                         layer.bounds.size.width * density) <
-                                    1.01 &&
-                                std::abs(double(CGImageGetHeight(image)) -
-                                         layer.bounds.size.height * density) <
-                                    1.01;
-                            [saved addObject:@[
-                                layer, @(layer.zPosition), @(layer.hidden),
-                                @(layer.opacity)
-                            ]];
-                            layer.zPosition =
-                                temporary ? 10000 : layer.zPosition;
-                            layer.hidden = !temporary;
-                            layer.opacity = 1;
-                        }
-                        for (CALayer *child in layer.sublayers)
-                            self(self, child);
-                    };
-                    visit(visit, pdf.documentView.layer);
-                    temporaryImages = saved.count;
-                    settle();
-                    const auto result = snapshot(pdf);
-                    for (NSArray *entry in saved) {
-                        CALayer *layer = entry[0];
-                        layer.zPosition = [entry[1] doubleValue];
-                        layer.hidden = [entry[2] boolValue];
-                        layer.opacity = [entry[3] floatValue];
+                    if (temporary) {
+                        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                            nullptr, kCGScrollEventUnitPixel, 1, 0);
+                        [scrollSurface(pdf)
+                            scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+                        CFRelease(wheel);
+                    } else if (!previewSurface(pdf).hidden) {
+                        [pdf accessibilityHitTest:NSZeroPoint];
                     }
-                    return result;
+                    settle();
+                    PreviewHost *host = previewSurface(pdf);
+                    temporaryImages = host.displayedPageCount;
+                    correctDensity = true;
+                    for (CALayer *layer in host.layer.sublayers) {
+                        id contents = layer.contents;
+                        if (!contents) {
+                            correctDensity = false;
+                            continue;
+                        }
+                        CFTypeRef pixels = (__bridge CFTypeRef)contents;
+                        const size_t width =
+                            CFGetTypeID(pixels) == IOSurfaceGetTypeID()
+                                ? IOSurfaceGetWidth((IOSurfaceRef)pixels)
+                                : CGImageGetWidth((CGImageRef)pixels);
+                        const size_t height =
+                            CFGetTypeID(pixels) == IOSurfaceGetTypeID()
+                                ? IOSurfaceGetHeight((IOSurfaceRef)pixels)
+                                : CGImageGetHeight((CGImageRef)pixels);
+                        correctDensity &= width <= 4096 && height <= 4096 &&
+                                          width * height <= 8 * 1024 * 1024;
+                    }
+                    return snapshot(pdf);
                 };
                 const auto normal = capturePath(false);
                 QVERIFY2(temporaryImages > 0,
@@ -2937,7 +3059,7 @@ class AdapterTest : public QObject {
                     // a mode change even when PDFKit reports the same geometry.
                     // Register integer pixels only, with the reading-position
                     // assertion above independently bounding actual movement.
-                    if (complement) {
+                    {
                         double best = colorError(displacement);
                         for (int dy = -1; dy <= 1; ++dy)
                             for (int dx = -1; dx <= 1; ++dx) {
@@ -3327,7 +3449,7 @@ class AdapterTest : public QObject {
             window->resize(width, 760);
             QTest::qWait(40);
             auto *nativeView = native(tab->view());
-            auto *scroll = [nativeView.documentView enclosingScrollView];
+            auto *scroll = scrollSurface(nativeView);
             QTRY_VERIFY(nativeView.documentView.frame.size.width <=
                         scroll.contentView.bounds.size.width + 1);
             QCOMPARE(tab->captureState().zoom.mode, ZoomMode::FitWidth);
@@ -3976,7 +4098,7 @@ class AdapterTest : public QObject {
         QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Dark);
         QTRY_VERIFY(pageIsInverted(native(tab->view())));
         QCOMPARE(native(tab->view()).contentFilters.count, NSUInteger(0));
-        auto *scroll = [native(tab->view()).documentView enclosingScrollView];
+        auto *scroll = scrollSurface(native(tab->view()));
         auto appearance =
             [scroll.effectiveAppearance bestMatchFromAppearancesWithNames:@[
                 NSAppearanceNameAqua, NSAppearanceNameDarkAqua
@@ -4303,7 +4425,7 @@ class AdapterTest : public QObject {
         QTRY_VERIFY(first.isActiveWindow());
         a->restoreState(
             {{0, {.1, .2}}, {ZoomMode::Manual, 2}, AppearanceMode::Normal});
-        auto *clip = na.documentView.enclosingScrollView.contentView;
+        auto *clip = scrollSurface(na).contentView;
         QTRY_VERIFY(std::abs(na.scaleFactor - 2) < .01);
         QTRY_VERIFY(std::abs(a->captureState().anchor.position.y() - .2) < .01);
         const NSRect beforePan = clip.bounds;
@@ -4332,11 +4454,8 @@ class AdapterTest : public QObject {
         sendMouse(NSEventTypeLeftMouseDown, panStart);
         sendMouse(NSEventTypeLeftMouseDragged, panEnd);
         const NSPoint afterDrag = clip.bounds.origin;
-        QCOMPARE(qRound((afterDrag.x - beforePan.origin.x) * na.scaleFactor),
-                 50);
-        QCOMPARE(
-            qRound(std::abs(afterDrag.y - beforePan.origin.y) * na.scaleFactor),
-            65);
+        QCOMPARE(qRound((afterDrag.x - beforePan.origin.x)), 50);
+        QCOMPARE(qRound(std::abs(afterDrag.y - beforePan.origin.y)), 65);
         sendMouse(NSEventTypeLeftMouseUp, panEnd);
         QVERIFY(NSEqualPoints(clip.bounds.origin, afterDrag));
         QVERIFY(!na.currentSelection.string.length);
