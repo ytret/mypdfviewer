@@ -38,8 +38,11 @@
 @property(nonatomic, weak) NSScrollView *scrollSurface;
 @property(nonatomic, copy) void (^scrollIntent)(void);
 @property(nonatomic, copy) BOOL (^interactionReady)(void);
+@property(nonatomic, copy) BOOL (^interactionSettled)(void);
+@property(nonatomic, copy) void (^deferredClickIntent)(NSEvent *, NSEvent *);
 @property(atomic) BOOL invertPageColors;
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
+- (BOOL)usesBrowseTool;
 - (void)setPointerTool:(PointerTool)tool;
 - (void)cancelPan;
 - (void)setPaneResizeActive:(BOOL)active;
@@ -528,6 +531,12 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
       }
     });
 }
+- (NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    // The preview is purely visual. Clicks must fall through to the frozen
+    // PDFView, which owns Browse panning and the demand-sync router.
+    return nil;
+}
 @end
 
 // The only native scroll surface. Page hits pass through while its scrollers
@@ -955,6 +964,9 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     [super viewDidChangeBackingProperties];
     if (self.geometryChanged) self.geometryChanged();
 }
+- (BOOL)usesBrowseTool {
+    return _pointerTool == PointerTool::Browse;
+}
 - (void)setPointerTool:(PointerTool)tool {
     if (_pointerTool == tool) return;
     _pointerTool = tool;
@@ -1040,7 +1052,15 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         [self panToEvent:event];
         NSEvent *press = _panPress;
         [self cancelPan];
-        if (press && !_panned) [self followLink:press];
+        if (press && !_panned) {
+            // While previews cover a frozen PDFView, a plain click is replayed
+            // after a demand sync so links still resolve at the visible offset.
+            if (self.interactionSettled && !self.interactionSettled() &&
+                self.deferredClickIntent)
+                self.deferredClickIntent(press, event);
+            else
+                [self followLink:press];
+        }
         return;
     }
     if (self.consumedLink) {
@@ -1371,6 +1391,14 @@ class MacPdfView final : public PdfView {
           demandSync();
           return NO;
         };
+        view_.interactionSettled =
+            ^BOOL { return session_.state() == preview::State::Settled; };
+        view_.deferredClickIntent = ^(NSEvent *press, NSEvent *release) {
+          queuedPointer_ = NSEvent.mouseLocation;
+          queuedClick_ = press;
+          queuedRelease_ = release;
+          demandSync();
+        };
         [host_ addSubview:overlay_];
         id offsetObserver = [NSNotificationCenter.defaultCenter
             addObserverForName:NSViewBoundsDidChangeNotification
@@ -1403,6 +1431,8 @@ class MacPdfView final : public PdfView {
         session_.invalidate(0, ++layoutGeneration_, session_.offset());
         view_.scrollIntent = nil;
         view_.interactionReady = nil;
+        view_.interactionSettled = nil;
+        view_.deferredClickIntent = nil;
         overlay_.inputBegan = nil;
         overlay_.acceptWheel = nil;
         preview_.rasterFailed = nil;
@@ -2090,6 +2120,20 @@ class MacPdfView final : public PdfView {
             !(event.modifierFlags & NSEventModifierFlagCommand)) {
             [overlay_ scrollWheel:event];
             return true;
+        }
+        const bool browseButton =
+            type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp;
+        if (browseButton && [view_ usesBrowseTool]) {
+            // Browse drags operate on the overlay directly, so they must reach
+            // PDFView even while previews cover it. Consuming the press for a
+            // demand sync made every gesture after scrolling need two clicks.
+            if (queuedClick_ || session_.state() == preview::State::Syncing) {
+                if (type == NSEventTypeLeftMouseUp && queuedClick_)
+                    queuedRelease_ = event;
+                return true;
+            }
+            if (type == NSEventTypeLeftMouseDown) [overlay_ stopMomentum];
+            return false;
         }
         if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp) {
             if (queuedClick_) {

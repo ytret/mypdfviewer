@@ -1120,10 +1120,11 @@ class AdapterTest : public QObject {
         for (bool precise : {false, true})
             for (bool inverted : {false, true})
                 for (int direction : {-1, 1})
-                    QTest::newRow(qPrintable(QString("%1-%2-%3")
-                        .arg(precise ? "pixels" : "lines")
-                        .arg(inverted ? "inverted" : "normal")
-                        .arg(direction > 0 ? "in" : "out")))
+                    QTest::newRow(
+                        qPrintable(QString("%1-%2-%3")
+                                       .arg(precise ? "pixels" : "lines")
+                                       .arg(inverted ? "inverted" : "normal")
+                                       .arg(direction > 0 ? "in" : "out")))
                         << precise << inverted << direction;
     }
     void commandWheelZoom() {
@@ -1161,24 +1162,36 @@ class AdapterTest : public QObject {
         auto releaseWheel = qScopeGuard([&] { CFRelease(ordinary); });
         const auto initialOrigin = overlay.contentView.bounds.origin;
         scroll();
-        QTRY_VERIFY(!NSEqualPoints(initialOrigin, overlay.contentView.bounds.origin));
+        QTRY_VERIFY(
+            !NSEqualPoints(initialOrigin, overlay.contentView.bounds.origin));
         auto stopped = overlay.contentView.bounds.origin;
         const double initialScale = pdf.scaleFactor;
-        const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300) toView:nil];
+        const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300)
+                                         toView:nil];
         auto commandWheel = [&] {
             // Start with a window-bound mouse event, then convert its CGEvent
-            // to a wheel packet. AppKit's mouse constructor rejects scroll types.
-            NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
-                location:point modifierFlags:NSEventModifierFlagCommand
-                timestamp:NSProcessInfo.processInfo.systemUptime
-                windowNumber:pdf.window.windowNumber context:nil
-                eventNumber:1 clickCount:0 pressure:0];
+            // to a wheel packet. AppKit's mouse constructor rejects scroll
+            // types.
+            NSEvent *event = [NSEvent
+                mouseEventWithType:NSEventTypeMouseMoved
+                          location:point
+                     modifierFlags:NSEventModifierFlagCommand
+                         timestamp:NSProcessInfo.processInfo.systemUptime
+                      windowNumber:pdf.window.windowNumber
+                           context:nil
+                       eventNumber:1
+                        clickCount:0
+                          pressure:0];
             CGEventRef cg = event.CGEvent;
             CGEventSetType(cg, kCGEventScrollWheel);
-            CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, precise);
-            CGEventSetIntegerValueField(cg, kCGScrollWheelEventDeltaAxis1, direction * 10);
-            CGEventSetDoubleValueField(cg, kCGScrollWheelEventFixedPtDeltaAxis1, direction * 10);
-            CGEventSetIntegerValueField(cg, kCGScrollWheelEventPointDeltaAxis1, direction * 400);
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous,
+                                        precise);
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventDeltaAxis1,
+                                        direction * 10);
+            CGEventSetDoubleValueField(cg, kCGScrollWheelEventFixedPtDeltaAxis1,
+                                       direction * 10);
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventPointDeltaAxis1,
+                                        direction * 400);
             event = [NSEvent eventWithCGEvent:cg];
             QCOMPARE(event.windowNumber, pdf.window.windowNumber);
             QCOMPARE(bool(event.hasPreciseScrollingDeltas), precise);
@@ -1204,7 +1217,8 @@ class AdapterTest : public QObject {
             if (zoomPreview) QVERIFY(current == zoomPreview);
             zoomPreview = current;
         }
-        [overlay.contentView scrollToPoint:NSMakePoint(stopped.x, stopped.y + 8)];
+        [overlay.contentView
+            scrollToPoint:NSMakePoint(stopped.x, stopped.y + 8)];
         QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
         QTRY_VERIFY(direction * (pdf.scaleFactor - initialScale) > 0);
         QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
@@ -1253,12 +1267,12 @@ class AdapterTest : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
         NSScrollView *overlay = scrollSurface(pdf);
         const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300)
-                                        toView:nil];
+                                         toView:nil];
         auto wheel = [&] {
             CGEventRef cg = CGEventCreateScrollWheelEvent(
                 nullptr, kCGScrollEventUnitPixel, 1, -30);
-            CGEventSetLocation(cg, NSPointToCGPoint(
-                                      [pdf.window convertPointToScreen:point]));
+            CGEventSetLocation(
+                cg, NSPointToCGPoint([pdf.window convertPointToScreen:point]));
             [overlay scrollWheel:[NSEvent eventWithCGEvent:cg]];
             CFRelease(cg);
             QCoreApplication::processEvents();
@@ -1313,7 +1327,8 @@ class AdapterTest : public QObject {
         }
         // A delayed AppKit scroll animation must not move the logical anchor
         // underneath a zoom already in progress.
-        [overlay.contentView scrollToPoint:NSMakePoint(stopped.x, stopped.y + 8)];
+        [overlay.contentView
+            scrollToPoint:NSMakePoint(stopped.x, stopped.y + 8)];
         QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
         QTest::qWait(600); // Longer than both native readiness attempts.
         for (CALayer *paper in previewSurface(pdf).layer.sublayers)
@@ -1497,10 +1512,13 @@ class AdapterTest : public QObject {
         if (path.isEmpty()) {
             QVector<OutlineNode> outline;
             for (int i = 0; i < 16000; ++i)
-                outline.append({quint64(i + 1), QString("Section %1").arg(i),
-                                Destination{{i % 4, {0, 0}}, {}}, {}});
-            revision = std::make_shared<PdfDocument>(
-                1, revision->bytes(), revision->pageLabels(), std::move(outline));
+                outline.append({quint64(i + 1),
+                                QString("Section %1").arg(i),
+                                Destination{{i % 4, {0, 0}}, {}},
+                                {}});
+            revision = std::make_shared<PdfDocument>(1, revision->bytes(),
+                                                     revision->pageLabels(),
+                                                     std::move(outline));
         }
         auto document = std::make_shared<DocumentRecord>();
         document->revision = revision;
@@ -1517,7 +1535,8 @@ class AdapterTest : public QObject {
         const double elapsed = timer.nsecsElapsed() / 1e6;
         qInfo() << "Reading snapshot milliseconds" << elapsed;
         QVERIFY(!reading.sidebar["expanded"].toArray().isEmpty());
-        QVERIFY2(elapsed < 16.7, "Reading-state checkpoint blocked a display frame");
+        QVERIFY2(elapsed < 16.7,
+                 "Reading-state checkpoint blocked a display frame");
         // A checkpoint captures each tab for both its window and its document
         // resume record. Repeated scroll-only saves must reuse expansion data.
         timer.restart();
@@ -1525,7 +1544,8 @@ class AdapterTest : public QObject {
             QCOMPARE(tab.captureReading().sidebar, reading.sidebar);
         const double repeated = timer.nsecsElapsed() / 1e6;
         qInfo() << "Ten unchanged snapshots milliseconds" << repeated;
-        QVERIFY2(repeated < 16.7, "Repeated checkpoints walked an unchanged outline");
+        QVERIFY2(repeated < 16.7,
+                 "Repeated checkpoints walked an unchanged outline");
 
         auto *search = tab.findChild<QLineEdit *>();
         QVERIFY(search);
@@ -4838,6 +4858,23 @@ class AdapterTest : public QObject {
         sendMouse(NSEventTypeLeftMouseUp, panEnd);
         QVERIFY(NSEqualPoints(clip.bounds.origin, afterDrag));
         QVERIFY(!na.currentSelection.string.length);
+        // PreviewIdle keeps previews visible after a Browse pan. The next
+        // press must pan immediately instead of being consumed by a demand
+        // sync (which used to leave the cursor needing a second click).
+        QTest::qWait(180);
+        QVERIFY(!previewSurface(na).hidden);
+        const NSPoint afterFirstPan = clip.bounds.origin;
+        auto sendAppMouse = [&](NSEventType type, NSPoint point) {
+            [NSApp sendEvent:mouseEvent(type, point)];
+        };
+        sendAppMouse(NSEventTypeMouseMoved, panStart);
+        sendAppMouse(NSEventTypeLeftMouseDown, panStart);
+        sendAppMouse(NSEventTypeLeftMouseDragged, panEnd);
+        const NSPoint afterSecondPan = clip.bounds.origin;
+        QCOMPARE(qRound(afterSecondPan.x - afterFirstPan.x), 50);
+        QCOMPARE(qRound(std::abs(afterSecondPan.y - afterFirstPan.y)), 65);
+        sendAppMouse(NSEventTypeLeftMouseUp, panEnd);
+        QVERIFY(!previewSurface(na).hidden);
 
         a->restoreState(
             {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
