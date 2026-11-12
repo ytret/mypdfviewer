@@ -33,6 +33,8 @@ class MainWindow final : public QMainWindow {
 
   protected:
     void closeEvent(QCloseEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
     bool event(QEvent *event) override;
 
   private:
@@ -40,6 +42,7 @@ class MainWindow final : public QMainWindow {
     void refreshControls();
     void rebuildWindowMenu();
     void openDialog();
+    void openDroppedFiles(const QStringList &paths);
     void cycleTab(int direction);
     ApplicationController &application_;
     WindowId id_ = QUuid::createUuid();

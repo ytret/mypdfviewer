@@ -2,6 +2,7 @@
 #include "pdf_view.h"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QShowEvent>
 #include <QStyleHints>
 #include <QThread>
@@ -1001,13 +1002,54 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 @end
 
 @interface PdfPaneHost : NSView
+@property(nonatomic, copy) void (^fileDrop)(const QStringList &);
 @end
+
+namespace {
+QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
+    QStringList paths;
+    if (!(sender.draggingSourceOperationMask & NSDragOperationCopy))
+        return paths;
+
+    auto *pasteboard = sender.draggingPasteboard;
+    NSArray<NSURL *> *urls = [pasteboard
+        readObjectsForClasses:@[ [NSURL class] ]
+                      options:@{
+                          NSPasteboardURLReadingFileURLsOnlyKey : @YES
+                      }];
+    for (NSURL *url in urls) {
+        const auto path = QString::fromNSString(url.path);
+        if (QFileInfo(path).isFile()) paths.append(path);
+    }
+    return paths;
+}
+} // namespace
 
 @implementation PdfPaneHost
 - (BOOL)isFlipped {
     // The frozen PDFView must stay attached to the top of the pane. In
     // bottom-origin coordinates a shorter pane pushes its upper edge toward
     // the window chrome before AppKit presents the resized preview.
+    return YES;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return self.fileDrop && !droppedFilePaths(sender).isEmpty()
+               ? NSDragOperationCopy
+               : NSDragOperationNone;
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    return [self draggingEntered:sender];
+}
+- (BOOL)wantsPeriodicDraggingUpdates {
+    return NO;
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+    return [self draggingEntered:sender] == NSDragOperationCopy;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    const auto paths = droppedFilePaths(sender);
+    if (!self.fileDrop || paths.isEmpty()) return NO;
+    self.fileDrop(paths);
     return YES;
 }
 @end
@@ -1432,6 +1474,9 @@ class MacPdfView final : public PdfView {
         // A native QWidget makes Qt copy the backing store to the PDF host
         // and its native ancestors on every resize. PDFKit paints its own view.
         host_ = [[PdfPaneHost alloc] initWithFrame:NSZeroRect];
+        [host_ registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+        host_.fileDrop =
+            ^(const QStringList &paths) { emit filesDropped(paths); };
         // PDFKit's scrolling layers can extend beyond the foreign view.
         // Clip them at the pane edge so they cannot cover the Qt chrome.
         host_.wantsLayer = YES;
@@ -1440,6 +1485,8 @@ class MacPdfView final : public PdfView {
         auto *window =
             QWindow::fromWinId(reinterpret_cast<WId>((__bridge void *)host_));
         container_ = QWidget::createWindowContainer(window, this);
+        // Let the main window handle file drops over the read-only PDF pane.
+        container_->setAcceptDrops(false);
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(container_);
@@ -1457,6 +1504,7 @@ class MacPdfView final : public PdfView {
     ~MacPdfView() override {
         assertGuiThread();
         // Context-bound queued Qt callbacks are cancelled by QObject teardown.
+        host_.fileDrop = nil;
         removeNativeView();
         delete container_;
     }
@@ -1465,6 +1513,9 @@ class MacPdfView final : public PdfView {
     void installNativeView() {
         observers_ = [NSMutableArray new];
         view_ = [[ReadOnlyPDFView alloc] initWithFrame:host_.bounds];
+        // PDFKit registers as a file drop target by default. Let the host
+        // receive those drops so they open tabs in the reader window.
+        [view_ unregisterDraggedTypes];
         view_.pageLayers = [NativePageLayers new];
         view_.pageLayers.pdfView = view_;
         view_.invertPageColors = inverted_;
@@ -2103,7 +2154,7 @@ class MacPdfView final : public PdfView {
         appliedAnchor_ = captureState().anchor;
     }
     QWidget *container_;
-    NSView *__strong host_;
+    PdfPaneHost *__strong host_;
     ReadOnlyPDFView *__strong view_;
     NSMutableArray *__strong observers_;
     NSClipView *__weak observedClip_;

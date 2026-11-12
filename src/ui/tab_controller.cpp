@@ -354,6 +354,8 @@ void TabController::bindDocument() {
         if (!view_) {
             view_ = createPdfView().release();
             layout_->addWidget(view_);
+            connect(view_, &PdfView::filesDropped, this,
+                    &TabController::filesDropped);
             connect(view_, &PdfView::stateChanged, this, [this] {
                 updateOutline();
                 emit changed();

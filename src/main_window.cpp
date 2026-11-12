@@ -9,10 +9,13 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
+#include <QMimeData>
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -22,11 +25,26 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolBar>
+#include <QUrl>
 #include <QVBoxLayout>
+
+namespace {
+QStringList droppedFilePaths(const QDropEvent &event) {
+    QStringList paths;
+    if (!(event.possibleActions() & Qt::CopyAction)) return paths;
+    for (const auto &url : event.mimeData()->urls()) {
+        if (!url.isLocalFile()) continue;
+        const auto path = url.toLocalFile();
+        if (QFileInfo(path).isFile()) paths.append(path);
+    }
+    return paths;
+}
+} // namespace
 
 MainWindow::MainWindow(ApplicationController &application)
     : application_(application) {
     setWindowTitle("My PDF Viewer");
+    setAcceptDrops(true);
     persistenceWarning_ = new QLabel(this);
     persistenceWarning_->setWordWrap(true);
     persistenceWarning_->setTextFormat(Qt::PlainText);
@@ -315,6 +333,25 @@ MainWindow::MainWindow(ApplicationController &application)
     refreshControls();
 }
 
+void MainWindow::dragEnterEvent(QDragEnterEvent *event) {
+    if (droppedFilePaths(*event).isEmpty()) return;
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+}
+
+void MainWindow::dropEvent(QDropEvent *event) {
+    const auto paths = droppedFilePaths(*event);
+    if (paths.isEmpty()) return;
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    openDroppedFiles(paths);
+}
+
+void MainWindow::openDroppedFiles(const QStringList &paths) {
+    for (const auto &path : paths)
+        openFile(path);
+}
+
 void MainWindow::openDialog() {
     const auto paths = QFileDialog::getOpenFileNames(this, "Open PDFs", {},
                                                      "PDF files (*.pdf)");
@@ -339,6 +376,8 @@ void MainWindow::insertTab(TabController *tab, int index) {
     tabs_->setTabToolTip(tabs_->indexOf(tab), tab->document()->path);
     connect(tab, &TabController::closeRequested, this,
             [this, tab] { closeTab(tab); });
+    connect(tab, &TabController::filesDropped, this,
+            &MainWindow::openDroppedFiles);
     connect(tab, &TabController::changed, this, [this, tab] {
         application_.stateChanged();
         int index = tabs_->indexOf(tab);

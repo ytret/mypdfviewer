@@ -51,6 +51,7 @@ class TabController final : public QWidget {
   signals:
     void changed();
     void closeRequested();
+    void filesDropped(const QStringList &paths);
     void destinationTabRequested(Destination destination);
 
   protected:

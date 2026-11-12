@@ -40,6 +40,7 @@ class PdfView : public QWidget {
   signals:
     void stateChanged(); // Coalesced native scroll/scale changes, no polling.
     void readyForRestore();
+    void filesDropped(const QStringList &paths);
     void navigationRequested(Destination destination,
                              Qt::KeyboardModifiers modifiers);
 };

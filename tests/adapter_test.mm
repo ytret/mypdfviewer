@@ -46,6 +46,17 @@
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+@interface FileDropPayload : NSObject
+@property(nonatomic, strong) NSPasteboard *draggingPasteboard;
+- (NSDragOperation)draggingSourceOperationMask;
+@end
+
+@implementation FileDropPayload
+- (NSDragOperation)draggingSourceOperationMask {
+    return NSDragOperationCopy | NSDragOperationMove;
+}
+@end
+
 struct CapturedFrames {
     std::mutex mutex;
     std::vector<QImage> frames;
@@ -2914,6 +2925,46 @@ class AdapterTest : public QObject {
         QCOMPARE(QCryptographicHash::hash(file.readAll(),
                                           QCryptographicHash::Sha256),
                  hash);
+    }
+    void fileDropOverPdfPane() {
+        QTemporaryDir temp;
+        const auto firstPath = temp.filePath("first.pdf");
+        const auto secondPath = temp.filePath("second file.pdf");
+        const auto bytes = fixture();
+        for (const auto &path : {firstPath, secondPath}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(bytes), bytes.size());
+        }
+        auto *window = application_->createWindow();
+        auto *first = application_->openFile(firstPath, window);
+        QVERIFY(first->isLoaded());
+        QTRY_VERIFY(first->view()->isReady());
+
+        PDFView *pdf = native(first->view());
+        QVERIFY(pdf);
+        NSView *host = pdf.superview;
+        QVERIFY([host.registeredDraggedTypes
+            containsObject:NSPasteboardTypeFileURL]);
+        QCOMPARE(pdf.registeredDraggedTypes.count, NSUInteger{0});
+        FileDropPayload *payload = [FileDropPayload new];
+        payload.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+        const auto release =
+            qScopeGuard([&] { [payload.draggingPasteboard releaseGlobally]; });
+        QVERIFY(([payload.draggingPasteboard writeObjects:@[
+            [NSURL fileURLWithPath:secondPath.toNSString()],
+            [NSURL fileURLWithPath:temp.path().toNSString() isDirectory:YES]
+        ]]));
+        auto drop = (id<NSDraggingInfo>)payload;
+        QCOMPARE([host draggingEntered:drop], NSDragOperationCopy);
+        QCOMPARE([host draggingUpdated:drop], NSDragOperationCopy);
+        QVERIFY([host prepareForDragOperation:drop]);
+        QVERIFY([host performDragOperation:drop]);
+        QCOMPARE(window->tabs().size(), 2);
+        QCOMPARE(window->tabs().first(), first);
+        QVERIFY(window->activeTab()->isLoaded());
+        QCOMPARE(window->activeTab()->document()->path,
+                 QFileInfo(secondPath).canonicalFilePath());
     }
     void applicationShell() {
         QTemporaryDir temp;
