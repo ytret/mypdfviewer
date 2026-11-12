@@ -56,6 +56,16 @@ class OutlineTree final : public QTreeView {
   public:
     using QTreeView::QTreeView;
 
+    void scrollTo(const QModelIndex &index, ScrollHint hint) override {
+        // Following a selection should leave collapsed branches closed.
+        if (visualRect(index).isEmpty()) return;
+        // Qt scrolls both axes when bringing a row into view.
+        auto *bar = horizontalScrollBar();
+        const int horizontalPosition = bar->value();
+        QTreeView::scrollTo(index, hint);
+        bar->setValue(horizontalPosition);
+    }
+
   protected:
     int sizeHintForColumn(int column) const override {
         // Keep short rows clickable across the full sidebar width.
@@ -532,7 +542,6 @@ void TabController::filterOutline(const QString &text) {
 }
 void TabController::updateOutline() {
     if (!isLoaded() || filtering_ || !document_->outline) return;
-    // Selecting without scrollTo preserves the reader's expansion and scroll.
     tree_->selectionModel()->setCurrentIndex(
         filter_->mapFromSource(
             document_->outline->section(captureState().anchor)),
