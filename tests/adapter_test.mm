@@ -1113,6 +1113,112 @@ class AdapterTest : public QObject {
     // Match production: one controller and one native default menu per process.
     std::unique_ptr<ApplicationController> application_;
   private slots:
+    void scrollingToMiddleZoom_data() {
+        QTest::addColumn<bool>("inverted");
+        QTest::addColumn<int>("direction");
+        QTest::newRow("normal-in") << false << 1;
+        QTest::newRow("normal-out") << false << -1;
+        QTest::newRow("inverted-in") << true << 1;
+        QTest::newRow("inverted-out") << true << -1;
+    }
+    void scrollingToMiddleZoom() {
+        QFETCH(bool, inverted);
+        QFETCH(int, direction);
+        QTemporaryDir temp;
+        QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) {
+            path = temp.filePath("scroll-zoom.pdf");
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(fixture(false, 40));
+        }
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        auto *window = application_->windowFor(tab);
+        window->resize(950, 850);
+        activateNativeWindow(window);
+        tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                    : AppearanceMode::Normal);
+        const int page = tab->view()->pageCount() > 8350 ? 8344 : 10;
+        QVERIFY(tab->navigate(
+            {{page, {0, .25}}, ZoomState{ZoomMode::Manual, .72}}));
+        PDFView *pdf = native(tab->view());
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        NSScrollView *overlay = scrollSurface(pdf);
+        const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300)
+                                        toView:nil];
+        auto wheel = [&] {
+            CGEventRef cg = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, -30);
+            CGEventSetLocation(cg, NSPointToCGPoint(
+                                      [pdf.window convertPointToScreen:point]));
+            [overlay scrollWheel:[NSEvent eventWithCGEvent:cg]];
+            CFRelease(cg);
+            QCoreApplication::processEvents();
+        };
+        auto mouse = [&](NSEventType type, double dy) {
+            NSEvent *event = [NSEvent
+                mouseEventWithType:type
+                          location:NSMakePoint(point.x, point.y + dy)
+                     modifierFlags:0
+                         timestamp:NSProcessInfo.processInfo.systemUptime
+                      windowNumber:pdf.window.windowNumber
+                           context:nil
+                       eventNumber:1
+                        clickCount:1
+                          pressure:type == NSEventTypeOtherMouseUp ? 0 : 1];
+            CGEventRef cg = event.CGEvent;
+            CGEventSetType(cg, type == NSEventTypeOtherMouseDown
+                                   ? kCGEventOtherMouseDown
+                               : type == NSEventTypeOtherMouseUp
+                                   ? kCGEventOtherMouseUp
+                                   : kCGEventOtherMouseDragged);
+            CGEventSetIntegerValueField(cg, kCGMouseEventButtonNumber, 2);
+            event = [NSEvent eventWithCGEvent:cg];
+            QCOMPARE(event.windowNumber, pdf.window.windowNumber);
+            QCOMPARE(event.buttonNumber, NSInteger(2));
+            [NSApp postEvent:event atStart:NO];
+            QCoreApplication::processEvents();
+        };
+        const auto initial = overlay.contentView.bounds.origin;
+        wheel();
+        QTRY_VERIFY(!NSEqualPoints(initial, overlay.contentView.bounds.origin));
+        QVERIFY(!previewSurface(pdf).hidden);
+        mouse(NSEventTypeOtherMouseDown, 0);
+        const auto stopped = overlay.contentView.bounds.origin;
+        const double initialScale = pdf.scaleFactor;
+        NSView *zoomPreview = nil;
+        for (int step = 1; step <= 12; ++step) {
+            mouse(NSEventTypeOtherMouseDragged, direction * step * 3);
+            QTest::qWait(20);
+            // Mos can keep producing ordinary (unphased) wheel events after
+            // the button press. They must not commit/restart interactive zoom.
+            wheel();
+            QCOMPARE(pdf.scaleFactor, initialScale);
+            QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
+            NSView *current = nil;
+            for (NSView *child in pdf.superview.subviews)
+                if ([NSStringFromClass(child.class) isEqual:@"ResizePreview"])
+                    current = child;
+            QVERIFY(current);
+            if (zoomPreview) QVERIFY(current == zoomPreview);
+            zoomPreview = current;
+        }
+        // A delayed AppKit scroll animation must not move the logical anchor
+        // underneath a zoom already in progress.
+        [overlay.contentView scrollToPoint:NSMakePoint(stopped.x, stopped.y + 8)];
+        QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
+        QTest::qWait(600); // Longer than both native readiness attempts.
+        for (CALayer *paper in previewSurface(pdf).layer.sublayers)
+            QCOMPARE(paper.sublayers.count, NSUInteger(0));
+        mouse(NSEventTypeOtherMouseUp, direction * 36);
+        QTRY_VERIFY(direction * (pdf.scaleFactor - initialScale) > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        for (NSView *child in pdf.superview.subviews)
+            QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);
+    }
+
     void overlayScrollLifecycle() {
         QTemporaryDir temp;
         QFile file(temp.filePath("overlay.pdf"));

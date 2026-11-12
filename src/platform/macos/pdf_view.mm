@@ -542,6 +542,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 @interface OverlayScrollView : NSScrollView
 @property(nonatomic) BOOL suppressMomentum;
 @property(nonatomic, copy) void (^inputBegan)(void);
+@property(nonatomic, copy) BOOL (^acceptWheel)(void);
 - (void)stopMomentum;
 @end
 @implementation OverlayScrollView
@@ -562,6 +563,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
 - (void)scrollWheel:(NSEvent *)event {
     if (event.momentumPhase != NSEventPhaseNone && self.suppressMomentum)
         return;
+    if (self.acceptWheel && !self.acceptWheel()) return;
     if (event.momentumPhase == NSEventPhaseNone) self.suppressMomentum = NO;
     if (self.inputBegan) self.inputBegan();
     [super scrollWheel:event];
@@ -1352,6 +1354,13 @@ class MacPdfView final : public PdfView {
         overlay_.documentView =
             [[ScrollDocument alloc] initWithFrame:host_.bounds];
         overlay_.inputBegan = ^{ beginInput(); };
+        overlay_.acceptWheel = ^BOOL {
+          // Mouse smoothers can keep sending ordinary wheel events after
+          // middle-drag zoom takes over. They must not commit the gesture.
+          if (middleDragY_) return NO;
+          if (gestureZoom_) finishGestureZoom();
+          return YES;
+        };
         view_.scrollSurface = overlay_;
         view_.scrollIntent = ^{ beginInput(); };
         view_.interactionReady = ^BOOL {
@@ -1392,6 +1401,7 @@ class MacPdfView final : public PdfView {
         view_.scrollIntent = nil;
         view_.interactionReady = nil;
         overlay_.inputBegan = nil;
+        overlay_.acceptWheel = nil;
         preview_.rasterFailed = nil;
         [preview_ removeFromSuperview];
         preview_ = nil;
@@ -1763,6 +1773,9 @@ class MacPdfView final : public PdfView {
         } else {
             middleDragY_ = point.y;
             middleDragStart_ = point;
+            [overlay_ stopMomentum];
+            session_.stop();
+            scrollIdle_.start();
             if (view_.focusIntent) view_.focusIntent();
         }
         return true;
@@ -1888,6 +1901,12 @@ class MacPdfView final : public PdfView {
     }
     void overlayMoved() {
         if (updatingOverlay_ || applying_ || !geometry_ || !ready_) return;
+        if (middleDragY_ || gestureZoom_) {
+            // AppKit can finish an animated wheel step after zoom takes over.
+            // Keep both the clip and the zoom anchor at the takeover position.
+            setLogicalOffset(session_.offset());
+            return;
+        }
         auto origin = overlay_.contentView.bounds.origin;
         const auto next = geometry_->clamp({origin.x, origin.y}, viewport());
         towardFirst_ = next.y < session_.offset().y;
@@ -2001,6 +2020,7 @@ class MacPdfView final : public PdfView {
         [overlay_ stopMomentum];
         scrollIdle_.stop();
         if (session_.state() == preview::State::Settled) return;
+        [preview_ setHandoffFailed:NO];
         refreshPreview();
         if (sync_->demand(now())) syncTimer_.start();
     }
@@ -2060,7 +2080,6 @@ class MacPdfView final : public PdfView {
         if (!NSPointInRect(at, overlay_.bounds)) return false;
         if (type == NSEventTypeScrollWheel &&
             !(event.modifierFlags & NSEventModifierFlagCommand)) {
-            if (gestureZoom_) finishGestureZoom();
             [overlay_ scrollWheel:event];
             return true;
         }

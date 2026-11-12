@@ -1,8 +1,9 @@
 # v2 acceptance record
 
-Status: not accepted for packaging. The user reported restart stutter after a
-pause or teleport. A checkpoint stall has been corrected, pending physical
-retest. A repeated ARM performance run also exceeded the frame-gap p99 limit;
+Status: not accepted for packaging. The user confirmed the pause/teleport
+restart stutter is gone after the checkpoint correction, then reported a
+scroll-to-middle-drag zoom defect. Its correction needs physical retesting.
+A repeated ARM performance run also exceeded the frame-gap p99 limit;
 remaining physical-input/visual checks are pending. Manual checks have no
 deadline and are not passes until observations are recorded.
 
@@ -139,11 +140,37 @@ the filter, and restoring expansion. A synthetic 16,000-entry outline runs in
 the regular persistence suite. After this correction, CTest passed all **9/9
 suites** in 83.09 seconds; the separate ARM snapshot regression also passed.
 
-This establishes and removes one source of UI-thread stalls. It does not yet
-establish that every observed restart stutter is fixed. Retest the updated
-binary with the user's pause/teleport sequence; the existing manual window
-continues running its previous binary until restarted. These measurements do
-not replace or waive the frame-gap failure above.
+After restarting the reader on commit `fe5161b`, the user confirmed: “It's
+gone.” This closes the reported pause/teleport stutter; device/display details
+were not supplied, so it does not close the full physical-input matrix. These
+measurements do not replace or waive the frame-gap failure above.
+
+## Scrolling to middle-drag zoom follow-up
+
+The user reported laggy zoom and “Page unavailable” on every visible page when
+pressing the mouse wheel to zoom during scrolling. The router treated residual
+ordinary wheel events (including mouse-smoother output) as new scrolling,
+committing an active zoom before forwarding each event. Delayed AppKit clip
+movement could also change the logical anchor while zoom was active.
+
+The scroll surface now rejects wheel input while the middle button is held,
+and takeover immediately stops momentum. Delayed clip changes during zoom
+restore the takeover offset. A drag retains one interactive zoom preview and
+commits its scale on release. Starting a new demand handoff also clears the
+previous handoff's failure label.
+
+The regression sends wheel input between successive middle-drag events,
+requires the native scale to stay unchanged until release, checks stable zoom
+preview identity and scroll origin, injects a delayed clip movement, and holds
+the gesture beyond both readiness deadlines while checking for error labels.
+It covers zooming in/out in normal/inverted appearance. Physical retesting
+remains required. All four rows passed on the 16,825-page ARM manual in 39.97
+seconds. The full CTest suite, including these four rows on the small fixture,
+also passed **9/9 suites**.
+
+During development, the test harness aborted after incorrectly passing a
+scroll type to AppKit's mouse-event constructor. That construction was removed;
+it was an `adapter_test` crash, not a reader crash.
 
 ## Physical and visual checks — pending
 
