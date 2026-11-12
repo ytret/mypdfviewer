@@ -1469,9 +1469,15 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     // Geometry is ready before PDFKit tiles or sibling rasters are drawable.
     // Keep the composed pages above both until the native readiness barrier.
     [self completeResizeHandoff];
+    // Synchronize the old geometry before arming the new handoff: its
+    // readiness callbacks must not dismiss the cover for the new layout.
+    if (self.geometryWillChange) self.geometryWillChange();
     _resizeHandoffPreview = _resizePreview;
     _resizePreview = nil;
-    [self setNativeFrameSize:size];
+    // Even a drag back to the frozen frame's original size needs a fresh
+    // layout/readiness cycle to apply the reading position and release cover.
+    [super setFrameSize:size];
+    if (self.frameSizeChanged) self.frameSizeChanged();
     [CATransaction commit];
 }
 - (void)completeResizeHandoff {

@@ -2083,7 +2083,13 @@ class AdapterTest : public QObject {
         QVERIFY(std::abs(NSWidth(previewPage) - NSWidth(rect)) < 2);
         QVERIFY(std::abs(NSHeight(previewPage) - NSHeight(rect)) < 2);
     }
+    void liveResizeAfterScroll_data() {
+        QTest::addColumn<int>("finalHeight");
+        QTest::newRow("original-size") << 700;
+        QTest::newRow("changed-size") << 720;
+    }
     void liveResizeAfterScroll() {
+        QFETCH(int, finalHeight);
         // A colored band gives the page's on-screen position from a real
         // window capture. Resizing after scrolling must compose from the
         // reading position, not from PDFKit's last synchronized position.
@@ -2177,7 +2183,7 @@ class AdapterTest : public QObject {
         QCOMPARE(anchor.page, 0);
         // The green band starts 288 points below the crop-box top.
         const double expected = (288.0 - anchor.position.y() * 800.0) * scale;
-        for (const int height : {760, 700}) {
+        for (const int height : {760, finalHeight}) {
             window.resize(880, height);
             QVERIFY(NSEqualSizes(pdf.frame.size, initialFrame));
             // AppKit can nudge the hidden overlay while it flashes scroller
@@ -2200,9 +2206,8 @@ class AdapterTest : public QObject {
         const auto handoff = view->captureState().anchor;
         NSView *cover = host.subviews.lastObject;
         [pdf viewDidEndLiveResize];
-        // Updating geometry clears the sibling raster layers and starts an
-        // asynchronous render. The existing cover must survive that gap.
-        QVERIFY(cover.superview == host);
+        // The cover can be released immediately when cached rasters satisfy
+        // the new layout; otherwise it must cover the asynchronous render.
         QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
         QCOMPARE(view->captureState().anchor.page, anchor.page);
         QVERIFY(std::abs(view->captureState().anchor.position.y() -
