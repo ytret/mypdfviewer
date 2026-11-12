@@ -6,6 +6,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -24,10 +25,12 @@
 #include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <QWheelEvent>
+#include <algorithm>
 #include <tuple>
 
-#ifdef Q_OS_MACOS
 namespace {
+#ifdef Q_OS_MACOS
 struct OutlineLabel {
     QString text;
     QSize size;
@@ -47,12 +50,20 @@ size_t qHash(const OutlineLabel &label, size_t seed) {
                       label.scale, label.state.toInt(), label.features.toInt(),
                       label.direction, label.elide, label.alignment.toInt());
 }
+#endif
 
 class OutlineTree final : public QTreeView {
   public:
     using QTreeView::QTreeView;
 
   protected:
+    int sizeHintForColumn(int column) const override {
+        // Keep short rows clickable across the full sidebar width.
+        return std::max(viewport()->width(),
+                        QTreeView::sizeHintForColumn(column));
+    }
+
+#ifdef Q_OS_MACOS
     void drawBranches(QPainter *painter, const QRect &rect,
                       const QModelIndex &index) const override {
         const auto *nativeStyle = style();
@@ -103,6 +114,31 @@ class OutlineTree final : public QTreeView {
     mutable BranchKey branchKey_{};
     mutable QPixmap closedArrow_;
     mutable QPixmap openArrow_;
+#endif
+};
+
+#ifdef Q_OS_MACOS
+class OutlineScrollBar final : public QScrollBar {
+  public:
+    using QScrollBar::QScrollBar;
+
+  protected:
+    void wheelEvent(QWheelEvent *event) override {
+        const auto angle = event->angleDelta();
+        // Cocoa marks precise scroll events as synthesized by the system.
+        // It also estimates pixel deltas for ordinary mouse wheels.
+        if (event->source() != Qt::MouseEventSynthesizedBySystem ||
+            qAbs(angle.x()) <= qAbs(angle.y()) ||
+            (event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
+            QScrollBar::wheelEvent(event);
+            return;
+        }
+
+        const int delta = event->pixelDelta().x();
+        const int previous = value();
+        setValue(previous + (invertedControls() ? -delta : delta));
+        event->setAccepted(value() != previous);
+    }
 };
 
 class OutlineDelegate final : public QStyledItemDelegate {
@@ -151,6 +187,11 @@ class OutlineDelegate final : public QStyledItemDelegate {
             return;
         }
         const auto pixels = item.rect.size() * scale;
+        const auto cost = qsizetype(pixels.width()) * pixels.height() * 4;
+        if (cost > labels_.maxCost()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
         QPixmap label(pixels);
         label.setDevicePixelRatio(scale);
         label.fill(Qt::transparent);
@@ -160,16 +201,15 @@ class OutlineDelegate final : public QStyledItemDelegate {
                            item.widget);
         raster.end();
         painter->drawPixmap(option.rect.topLeft(), label);
-        labels_.insert(key, new QPixmap(std::move(label)),
-                       qsizetype(pixels.width()) * pixels.height() * 4);
+        labels_.insert(key, new QPixmap(std::move(label)), cost);
     }
 
   private:
     mutable const QStyle *style_ = nullptr;
     mutable QCache<OutlineLabel, QPixmap> labels_{8 * 1024 * 1024};
 };
-} // namespace
 #endif
+} // namespace
 
 TabController::TabController(DocumentHandle document,
                              DocumentRegistry &registry, TabId id)
@@ -203,18 +243,22 @@ TabController::TabController(DocumentHandle document,
     search_->setAccessibleName("Search table of contents");
     search_->setClearButtonEnabled(true);
     sidebarLayout->addWidget(search_);
-#ifdef Q_OS_MACOS
     tree_ = new OutlineTree(sidebar_);
+#ifdef Q_OS_MACOS
     tree_->setItemDelegate(new OutlineDelegate(tree_));
-#else
-    tree_ = new QTreeView(sidebar_);
+    tree_->setHorizontalScrollBar(new OutlineScrollBar(Qt::Horizontal));
 #endif
     tree_->setHeaderHidden(true);
+    tree_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     tree_->setUniformRowHeights(true);
     tree_->setAccessibleName("Table of contents");
     filter_ = new OutlineFilter(this);
     tree_->setModel(filter_);
+    tree_->header()->setStretchLastSection(false);
+    tree_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    // Include expanded rows below the viewport in the scroll range.
+    tree_->header()->setResizeContentsPrecision(-1);
     auto *outlineArea = new QWidget(sidebar_);
     auto *outlineLayout = new QStackedLayout(outlineArea);
     outlineLayout->setContentsMargins(0, 0, 0, 0);
