@@ -2497,7 +2497,8 @@ class AdapterTest : public QObject {
         sendKey(pdf, @"\uF701", @"\uF701", 125, 0);
         const int afterKey = sweepLink();
         QVERIFY2(afterKey >= 0 && std::abs(afterKey - afterPan - 40) <= 2,
-                 "Down must move the visible link and its hover region up 40 points");
+                 "Down must move the visible link and its hover region up 40 "
+                 "points");
 
         // A wheel scroll moves the page under a stationary pointer too.
         const auto anchorBefore = view->captureState().anchor;
@@ -4674,6 +4675,54 @@ class AdapterTest : public QObject {
         QTRY_VERIFY(!page->hasFocus());
         QTRY_COMPARE(page->text(), QString("21"));
     }
+    void middleClickOutline() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("outline.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture(true, 6));
+        file.close();
+        auto &app = *application_;
+        auto *window = app.createWindow();
+        auto *tab = app.openFile(path, window);
+        QTRY_VERIFY(tab->view()->isReady());
+        activateNativeWindow(window);
+        QTRY_VERIFY(window->isActiveWindow());
+        if (!tab->sidebarVisible()) tab->toggleSidebar();
+        auto *tree = tab->findChild<QTreeView *>();
+        auto *search = tab->findChild<QLineEdit *>();
+        QVERIFY(tree);
+        QVERIFY(search);
+        search->setText("last");
+        QTRY_COMPARE(tree->model()->rowCount(), 1);
+        const auto index = tree->model()->index(0, 0);
+        const auto selection = tree->currentIndex();
+        const auto departure = tab->captureState();
+        const auto count = window->tabs().size();
+        const auto point = tree->visualRect(index).center();
+        QVERIFY(tree->viewport()->rect().contains(point));
+
+        // Releasing over empty space cancels the click.
+        const QPoint empty(tree->viewport()->width() / 2,
+                           tree->viewport()->height() - 2);
+        QVERIFY(!tree->indexAt(empty).isValid());
+        QTest::mousePress(tree->viewport(), Qt::MiddleButton, {}, point);
+        QTest::mouseRelease(tree->viewport(), Qt::MiddleButton, {}, empty);
+        QCOMPARE(window->tabs().size(), count);
+        QTest::mouseClick(tree->viewport(), Qt::MiddleButton, {}, empty);
+        QCOMPARE(window->tabs().size(), count);
+
+        QTest::mouseClick(tree->viewport(), Qt::MiddleButton, {}, point);
+        QTRY_COMPARE(window->tabs().size(), count + 1);
+        auto *opened = window->activeTab();
+        QVERIFY(opened != tab);
+        QCOMPARE(opened->document(), tab->document());
+        QTRY_VERIFY(opened->view()->isReady());
+        QTRY_COMPARE(opened->view()->currentPage(), 4);
+        QCOMPARE(tab->captureState().anchor.page, departure.anchor.page);
+        QCOMPARE(tree->currentIndex(), selection);
+    }
+
     void outlineFollowsReading() {
         // The contents panel selects the section at the reading position and
         // reveals it: a matching section nested under a collapsed branch is

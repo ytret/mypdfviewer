@@ -4,6 +4,7 @@
 #include "navigation/navigation_history.h"
 #include "state/state_store.h"
 #include <QJsonArray>
+#include <QPersistentModelIndex>
 #include <QSet>
 #include <QWidget>
 
@@ -67,6 +68,7 @@ class TabController final : public QWidget {
     QWidget *sidebar_;
     QLineEdit *search_;
     QTreeView *tree_;
+    QPersistentModelIndex middlePressedOutline_;
     QLabel *outlineEmpty_;
     OutlineFilter *filter_;
     NavigationHistory history_;

@@ -280,6 +280,7 @@ TabController::TabController(DocumentHandle document,
     outlineLayout->addWidget(outlineEmpty_);
     search_->installEventFilter(this);
     tree_->installEventFilter(this);
+    tree_->viewport()->installEventFilter(this);
     connect(search_, &QLineEdit::textChanged, this,
             &TabController::filterOutline);
     connect(tree_, &QTreeView::clicked, this, [this] { activateOutline(); });
@@ -570,6 +571,30 @@ void TabController::updateOutline() {
     tree_->scrollTo(index, QAbstractItemView::PositionAtCenter);
 }
 bool TabController::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == tree_->viewport() &&
+        (event->type() == QEvent::MouseButtonPress ||
+         event->type() == QEvent::MouseButtonRelease ||
+         event->type() == QEvent::MouseButtonDblClick)) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::MiddleButton) {
+            const auto index = tree_->indexAt(mouse->position().toPoint());
+            if (event->type() == QEvent::MouseButtonPress) {
+                middlePressedOutline_ = index;
+            } else {
+                const bool activate =
+                    event->type() == QEvent::MouseButtonRelease &&
+                    index.isValid() && index == middlePressedOutline_;
+                middlePressedOutline_ = QPersistentModelIndex();
+                if (activate && document_->outline) {
+                    const auto *node =
+                        document_->outline->node(filter_->mapToSource(index));
+                    if (node && node->destination)
+                        navigate(*node->destination, Qt::ControlModifier);
+                }
+            }
+            return true;
+        }
+    }
     if (watched == splitter_->handle(1)) {
         if (view_) {
             switch (event->type()) {
@@ -741,7 +766,8 @@ ReadingState TabController::captureReading() const {
                 auto index = document_->outline->index(i, 0, parent);
                 const bool expanded =
                     tree_->isExpanded(filter_->mapFromSource(index));
-                const bool baseline = filtering_ &&
+                const bool baseline =
+                    filtering_ &&
                     expansion_.contains(document_->outline->node(index)->id);
                 if (expanded || baseline) {
                     const auto path = outlinePath(index);
