@@ -68,6 +68,7 @@ class TabController final : public QWidget {
     QWidget *sidebar_;
     QLineEdit *search_;
     QTreeView *tree_;
+    void invalidateOutlineWidth();
     QPersistentModelIndex middlePressedOutline_;
     QLabel *outlineEmpty_;
     OutlineFilter *filter_;

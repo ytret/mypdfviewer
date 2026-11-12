@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QHeaderView>
 #include <QImage>
 #include <QJsonArray>
 #include <QLabel>
@@ -43,6 +44,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -2073,6 +2075,63 @@ class AdapterTest : public QObject {
             QCOMPARE(after.page, anchor.page);
             QVERIFY(std::abs(after.position.y() - anchor.position.y()) < .002);
         }
+    }
+    void tocResizeDoesNotScanTheWholeOutline() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty())
+            QSKIP("Set MYPDFVIEWER_TEST_PDF to the supplied ARM manual.");
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        auto *window = application_->windowFor(tab);
+        window->resize(1100, 700);
+        QTRY_VERIFY(tab->view()->isReady());
+        if (!tab->sidebarVisible()) tab->toggleSidebar();
+        auto *tree = tab->findChild<QTreeView *>();
+        auto *splitter = tab->findChild<QSplitter *>();
+        auto *filter =
+            tree ? static_cast<OutlineFilter *>(tree->model()) : nullptr;
+        auto *model = tab->document()->outline.get();
+        QVERIFY(tree && splitter && filter && model);
+
+        // Expanding the largest section lays out hundreds of rows below the
+        // viewport. Measuring them is proportional to the whole outline, so
+        // the header must not do it once per drag step.
+        QModelIndex largest;
+        int mostChildren = 0;
+        std::function<void(QModelIndex)> walk = [&](QModelIndex parent) {
+            for (int row = 0; row < model->rowCount(parent); ++row) {
+                const auto index = model->index(row, 0, parent);
+                if (model->rowCount(index) > mostChildren) {
+                    mostChildren = model->rowCount(index);
+                    largest = index;
+                }
+                walk(index);
+            }
+        };
+        walk({});
+        QVERIFY(mostChildren > 50);
+        for (auto parent = largest.parent(); parent.isValid();
+             parent = parent.parent())
+            tree->expand(filter->mapFromSource(parent));
+        tree->expand(filter->mapFromSource(largest));
+        QCoreApplication::processEvents();
+        QVERIFY(tree->horizontalScrollBar()->maximum() > 0);
+
+        QElapsedTimer elapsed;
+        elapsed.start();
+        for (int i = 0; i < 24; ++i) {
+            tree->resize(240 + i * 5, tree->height());
+            QCoreApplication::processEvents();
+        }
+        const qint64 perStep = elapsed.elapsed() / 24;
+        qInfo() << "TOC resize per step ms:" << perStep
+                << "expanded rows:" << mostChildren;
+        // Resizing the sidebar used to rescan every laid-out row from the
+        // header's size hint: ~40 ms per step with this outline.
+        QVERIFY2(
+            perStep < 10,
+            qPrintable(QString("TOC resize step took %1 ms").arg(perStep)));
+        QVERIFY(tree->horizontalScrollBar()->maximum() > 0);
     }
     void liveResizeFitPage() {
         QString error;

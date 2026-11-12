@@ -131,9 +131,40 @@ class OutlineTree final : public QTreeView {
     }
 
     int sizeHintForColumn(int column) const override {
-        // Keep short rows clickable across the full sidebar width.
-        return std::max(viewport()->width(),
-                        QTreeView::sizeHintForColumn(column));
+        // Keep short rows clickable across the full sidebar width. The width
+        // also covers every expanded row below the viewport so the horizontal
+        // scrollbar reaches the longest title. Measuring the rows is
+        // proportional to the whole outline, and the header asks for this hint
+        // on every resize event, so remember the measured width instead of
+        // rescanning while the sidebar or the window is dragged.
+        if (!columnWidthValid_) {
+            columnWidthValid_ = true;
+            columnWidth_ = QTreeView::sizeHintForColumn(column);
+        }
+        return std::max(viewport()->width(), columnWidth_);
+    }
+
+  public:
+    // Call this when rows, their labels or their expansion can have changed.
+    void invalidateColumnWidth() {
+        columnWidthValid_ = false;
+        if (columnWidthRefreshQueued_) return;
+        columnWidthRefreshQueued_ = true;
+        // Recompute once the pending layout has settled so the horizontal
+        // scroll range still covers the rows that just appeared.
+        QTimer::singleShot(0, this, [this] {
+            columnWidthRefreshQueued_ = false;
+            if (!columnWidthValid_ && header()) resizeColumnToContents(0);
+        });
+    }
+
+  protected:
+    void changeEvent(QEvent *event) override {
+        QTreeView::changeEvent(event);
+        if (event->type() == QEvent::FontChange ||
+            event->type() == QEvent::StyleChange) {
+            invalidateColumnWidth();
+        }
     }
 
 #ifdef Q_OS_MACOS
@@ -187,6 +218,9 @@ class OutlineTree final : public QTreeView {
     }
 
   private:
+    mutable int columnWidth_ = 0;
+    mutable bool columnWidthValid_ = false;
+    bool columnWidthRefreshQueued_ = false;
     using BranchKey = std::tuple<const QStyle *, QSize, qint64, qreal, bool>;
     mutable BranchKey branchKey_{};
     mutable QPixmap closedArrow_;
@@ -444,10 +478,12 @@ TabController::TabController(DocumentHandle document,
 
     connect(tree_, &QTreeView::expanded, this, [this] {
         sidebarExpansionDirty_ = true;
+        invalidateOutlineWidth();
         emit changed();
     });
     connect(tree_, &QTreeView::collapsed, this, [this] {
         sidebarExpansionDirty_ = true;
+        invalidateOutlineWidth();
         emit changed();
     });
     connect(tree_->verticalScrollBar(), &QScrollBar::valueChanged, this,
@@ -609,6 +645,10 @@ void TabController::activateOutline() {
     if (node && node->destination)
         navigate(*node->destination, QApplication::keyboardModifiers());
 }
+void TabController::invalidateOutlineWidth() {
+    static_cast<OutlineTree *>(tree_)->invalidateColumnWidth();
+}
+
 void TabController::filterOutline(const QString &text) {
     sidebarExpansionDirty_ = true;
     const bool entering = !filtering_ && !text.isEmpty();
@@ -644,6 +684,7 @@ void TabController::filterOutline(const QString &text) {
         updateOutline();
     }
 
+    invalidateOutlineWidth();
     const bool hasOutline =
         document_->outline && document_->outline->rowCount() > 0;
     outlineEmpty_->setText(hasOutline ? "No matching contents"
