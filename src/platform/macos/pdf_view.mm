@@ -6,6 +6,8 @@
 #include <QStyleHints>
 #include <QThread>
 #include <QTimer>
+#include <QVBoxLayout>
+#include <QWindow>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -29,7 +31,7 @@ static char pageLayerObservation;
 @property(nonatomic, copy) void (^geometryChanged)(void);
 @property(nonatomic, copy) void (^geometryWillChange)(void);
 @property(nonatomic, copy) void (^frameSizeChanged)(void);
-@property(nonatomic, copy) std::optional<ZoomMode> (^resizePreviewMode)(void);
+@property(nonatomic, copy) std::optional<ViewState> (^resizePreviewState)(void);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
 @property(nonatomic, strong) NativePageLayers *pageLayers;
@@ -997,11 +999,24 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
 }
 @end
 
+@interface PdfPaneHost : NSView
+@end
+
+@implementation PdfPaneHost
+- (BOOL)isFlipped {
+    // The frozen PDFView must stay attached to the top of the pane. In
+    // bottom-origin coordinates a shorter pane pushes its upper edge toward
+    // the window chrome before AppKit presents the resized preview.
+    return YES;
+}
+@end
+
 // Relaying out every page in a large continuous document on each mouse event
 // blocks AppKit's resize loop. Keep the native layout frozen during the drag.
 // Compose the visible pages at the new size, then hand back to PDFKit once.
 @interface ResizePreview : NSView
-- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view mode:(ZoomMode)mode;
+- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view
+                          state:(const ViewState &)state;
 - (void)resizeTo:(NSSize)size;
 @end
 
@@ -1014,10 +1029,12 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     double _initialScale;
     NSEdgeInsets _insets;
     ZoomMode _mode;
+    NSSize _fitPageSize;
     std::optional<double> _pageLookupTop;
     NSUInteger _firstPage;
 }
-- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view mode:(ZoomMode)mode {
+- (instancetype)initWithPDFView:(ReadOnlyPDFView *)view
+                          state:(const ViewState &)state {
     NSClipView *clip = clipView(view);
     if (!view.document || !clip) return nil;
     NSRect viewport = [view convertRect:clip.bounds fromView:clip];
@@ -1026,7 +1043,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
         return nil;
     if ((self = [super initWithFrame:view.frame])) {
         _pdf = view;
-        _mode = mode;
+        _mode = state.zoom.mode;
         _viewport = viewport;
         _document = [view convertRect:view.documentView.bounds
                              fromView:view.documentView];
@@ -1038,7 +1055,14 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
         _insets.bottom =
             view.bounds.size.height - viewport.size.height - _insets.top;
         _rasterScale = view.window.backingScaleFactor * _initialScale;
-        if (mode == ZoomMode::FitWidth) {
+        if (_mode == ZoomMode::FitPage) {
+            PDFPage *page = [view.document pageAtIndex:state.anchor.page];
+            if (!page) return nil;
+            const auto box = [page boundsForBox:kPDFDisplayBoxCropBox];
+            _fitPageSize = [view convertRect:box fromPage:page].size;
+            if (_fitPageSize.width <= 0 || _fitPageSize.height <= 0) return nil;
+        }
+        if (_mode != ZoomMode::Manual) {
             // Leave headroom for widening without rendering a full-screen
             // bitmap on the first drag event of a small window.
             const double maxWidth = view.window.screen.visibleFrame.size.width -
@@ -1084,12 +1108,19 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
         std::max(1.0, size.width - _insets.left - _insets.right);
     const double height =
         std::max(1.0, size.height - _insets.top - _insets.bottom);
-    const bool fitWidth = _mode == ZoomMode::FitWidth;
-    const double ratio =
-        fitWidth ? std::clamp(_initialScale * width / _viewport.size.width,
-                              view.minScaleFactor, view.maxScaleFactor) /
-                       _initialScale
-                 : 1.0;
+    double ratio = 1.0;
+    if (_mode == ZoomMode::FitWidth) ratio = width / _viewport.size.width;
+    if (_mode == ZoomMode::FitPage) {
+        const auto margins = view.pageBreakMargins;
+        const double gutter =
+            view.displaysPageBreaks ? margins.left + margins.right : 0;
+        ratio =
+            std::min({width / _fitPageSize.width, height / _fitPageSize.height,
+                      std::max(1.0, width - gutter - 1) /
+                          std::max(1.0, NSWidth(_document) - gutter)});
+    }
+    ratio = std::clamp(ratio, view.minScaleFactor / _initialScale,
+                       view.maxScaleFactor / _initialScale);
     const bool flipped = view.isFlipped;
     const double documentTop = flipped ? NSMinY(_document) : NSMaxY(_document);
     const double viewportTop = flipped ? NSMinY(_viewport) : NSMaxY(_viewport);
@@ -1116,7 +1147,7 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
         _pageLookupTop = top;
     }
     double xOrigin = _insets.left + width / 2 - NSMidX(_viewport) * ratio;
-    if (!fitWidth) {
+    if (_mode == ZoomMode::Manual) {
         // At fixed zoom keep the left reading coordinate while there is room
         // to pan. Center the document once it fits in the viewport.
         const double extraWidth = width - NSWidth(_document);
@@ -1190,19 +1221,19 @@ PDFDocument *makeRasterDocument(PdfRevision revision);
     if (self.frameSizeChanged) self.frameSizeChanged();
 }
 - (void)setFrameSize:(NSSize)size {
-    std::optional<ZoomMode> mode;
-    if (_liveResize && !_resizePreview && self.resizePreviewMode)
-        mode = self.resizePreviewMode();
+    std::optional<ViewState> state;
+    if (_liveResize && !_resizePreview && self.resizePreviewState)
+        state = self.resizePreviewState();
     // AppKit's autoresizing mask adds each host-size delta to our frame.
     // During the drag that frame is frozen, so use the actual host bounds.
-    if (_liveResize && (_resizePreview || mode))
+    if (_liveResize && (_resizePreview || state))
         size = self.superview.bounds.size;
     if (!_resizePreview && NSEqualSizes(size, self.frame.size)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (mode) {
+    if (state) {
         _resizePreview = [[ResizePreview alloc] initWithPDFView:self
-                                                           mode:*mode];
+                                                          state:*state];
         if (_resizePreview)
             [self.superview addSubview:_resizePreview
                             positioned:NSWindowAbove
@@ -1389,9 +1420,22 @@ class MacPdfView final : public PdfView {
     MacPdfView() {
         assertGuiThread();
         setFocusPolicy(Qt::StrongFocus);
-        // Keep the Qt host window responsible for native focus and menus.
         setAttribute(Qt::WA_OpaquePaintEvent);
         setAttribute(Qt::WA_NoSystemBackground);
+        // A native QWidget makes Qt copy the backing store to the PDF host
+        // and its native ancestors on every resize. PDFKit paints its own view.
+        host_ = [[PdfPaneHost alloc] initWithFrame:NSZeroRect];
+        // PDFKit's scrolling layers can extend beyond the foreign view.
+        // Clip them at the pane edge so they cannot cover the Qt chrome.
+        host_.wantsLayer = YES;
+        host_.clipsToBounds = YES;
+        host_.layer.masksToBounds = YES;
+        auto *window =
+            QWindow::fromWinId(reinterpret_cast<WId>((__bridge void *)host_));
+        container_ = QWidget::createWindowContainer(window, this);
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(container_);
         connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
                 [this] { updateChrome(); });
         scrollIdle_.setSingleShot(true);
@@ -1407,13 +1451,13 @@ class MacPdfView final : public PdfView {
         assertGuiThread();
         // Context-bound queued Qt callbacks are cancelled by QObject teardown.
         removeNativeView();
+        delete container_;
     }
 
   private:
     void installNativeView() {
         observers_ = [NSMutableArray new];
-        NSView *host = (__bridge NSView *)(reinterpret_cast<void *>(winId()));
-        view_ = [[ReadOnlyPDFView alloc] initWithFrame:host.bounds];
+        view_ = [[ReadOnlyPDFView alloc] initWithFrame:host_.bounds];
         view_.pageLayers = [NativePageLayers new];
         view_.pageLayers.pdfView = view_;
         view_.invertPageColors = inverted_;
@@ -1464,15 +1508,14 @@ class MacPdfView final : public PdfView {
           }
           scheduleUpdate(true);
         };
-        view_.resizePreviewMode = ^std::optional<ZoomMode> {
-            if (!ready_ || applying_ || pending_ || !isVisible() ||
-                zoom_.mode == ZoomMode::FitPage)
+        view_.resizePreviewState = ^std::optional<ViewState> {
+            if (!ready_ || applying_ || pending_ || !isVisible())
                 return std::nullopt;
-            return zoom_.mode;
+            return captureState();
         };
         view_.geometryChanged = ^{ scheduleUpdate(true); };
         view_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        [host addSubview:view_];
+        [host_ addSubview:view_];
         view_.focusIntent = ^{
           finishScroll();
           focusDocument();
@@ -1487,7 +1530,7 @@ class MacPdfView final : public PdfView {
         view_.geometryChanged = nil;
         view_.geometryWillChange = nil;
         view_.frameSizeChanged = nil;
-        view_.resizePreviewMode = nil;
+        view_.resizePreviewState = nil;
         view_.focusIntent = nil;
         for (id token in observers_)
             [[NSNotificationCenter defaultCenter] removeObserver:token];
@@ -2049,6 +2092,8 @@ class MacPdfView final : public PdfView {
         requestedAnchor_ = state.anchor;
         appliedAnchor_ = captureState().anchor;
     }
+    QWidget *container_;
+    NSView *__strong host_;
     ReadOnlyPDFView *__strong view_;
     NSMutableArray *__strong observers_;
     NSClipView *__weak observedClip_;

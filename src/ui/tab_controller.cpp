@@ -2,22 +2,173 @@
 #include "pdf_view.h"
 #include "tab_controller.h"
 #include <QApplication>
+#include <QCache>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStackedLayout>
 #include <QStyleHints>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <tuple>
+
+#ifdef Q_OS_MACOS
+namespace {
+struct OutlineLabel {
+    QString text;
+    QSize size;
+    QFont font;
+    qint64 palette;
+    qreal scale;
+    QStyle::State state;
+    QStyleOptionViewItem::ViewItemFeatures features;
+    Qt::LayoutDirection direction;
+    Qt::TextElideMode elide;
+    Qt::Alignment alignment;
+    bool operator==(const OutlineLabel &) const = default;
+};
+
+size_t qHash(const OutlineLabel &label, size_t seed) {
+    return qHashMulti(seed, label.text, label.size, label.font, label.palette,
+                      label.scale, label.state.toInt(), label.features.toInt(),
+                      label.direction, label.elide, label.alignment.toInt());
+}
+
+class OutlineTree final : public QTreeView {
+  public:
+    using QTreeView::QTreeView;
+
+  protected:
+    void drawBranches(QPainter *painter, const QRect &rect,
+                      const QModelIndex &index) const override {
+        const auto *nativeStyle = style();
+        if (nativeStyle->name() != QStringLiteral("macos") ||
+            selectionModel()->isSelected(index) || !rootIsDecorated() ||
+            rect.width() < indentation() || rect.isEmpty()) {
+            QTreeView::drawBranches(painter, rect, index);
+            return;
+        }
+        // The macOS style draws one disclosure arrow for a branch with
+        // children. Caching it avoids a native redraw for every visible
+        // branch on every resize.
+        if (index.flags().testFlag(Qt::ItemNeverHasChildren) ||
+            !model()->hasChildren(index))
+            return;
+        const bool expanded = isExpanded(index);
+        const bool rtl = isRightToLeft();
+        const QRect indicator(rtl ? rect.left()
+                                  : rect.right() - indentation() + 1,
+                              rect.top(), indentation(), rect.height());
+        const qreal scale = painter->device()->devicePixelRatioF();
+        const auto key = std::make_tuple(nativeStyle, indicator.size(),
+                                         palette().cacheKey(), scale, rtl);
+        if (key != branchKey_) {
+            branchKey_ = key;
+            closedArrow_ = {};
+            openArrow_ = {};
+        }
+        auto &arrow = expanded ? openArrow_ : closedArrow_;
+        if (arrow.isNull()) {
+            arrow = QPixmap(indicator.size() * scale);
+            arrow.setDevicePixelRatio(scale);
+            arrow.fill(Qt::transparent);
+            QPainter raster(&arrow);
+            QStyleOption option;
+            option.initFrom(this);
+            option.rect = QRect(QPoint(), indicator.size());
+            option.state.setFlag(QStyle::State_Children);
+            option.state.setFlag(QStyle::State_Open, expanded);
+            nativeStyle->drawPrimitive(QStyle::PE_IndicatorBranch, &option,
+                                       &raster, this);
+        }
+        painter->drawPixmap(indicator.topLeft(), arrow);
+    }
+
+  private:
+    using BranchKey = std::tuple<const QStyle *, QSize, qint64, qreal, bool>;
+    mutable BranchKey branchKey_{};
+    mutable QPixmap closedArrow_;
+    mutable QPixmap openArrow_;
+};
+
+class OutlineDelegate final : public QStyledItemDelegate {
+  public:
+    explicit OutlineDelegate(QTreeView *tree) : QStyledItemDelegate(tree) {}
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        // A window resize can repaint every outline row even when its label
+        // and width are unchanged. Reuse the rasterized labels, keeping native
+        // selection, focus and hover painting on the normal delegate path.
+        if (option.rect.isEmpty() ||
+            (option.state & (QStyle::State_Selected | QStyle::State_HasFocus |
+                             QStyle::State_MouseOver))) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem item(option);
+        initStyleOption(&item, index);
+        constexpr auto titleFeatures =
+            QStyleOptionViewItem::HasDisplay |
+            QStyleOptionViewItem::IsDecoratedRootColumn;
+        if ((item.features & ~titleFeatures) ||
+            item.backgroundBrush.style() != Qt::NoBrush) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        const auto *style = item.widget->style();
+        if (style_ != style) {
+            labels_.clear();
+            style_ = style;
+        }
+        const qreal scale = painter->device()->devicePixelRatioF();
+        const OutlineLabel key{item.text,
+                               item.rect.size(),
+                               item.font,
+                               item.palette.cacheKey(),
+                               scale,
+                               item.state,
+                               item.features,
+                               item.direction,
+                               item.textElideMode,
+                               item.displayAlignment};
+        if (const auto *label = labels_.object(key)) {
+            painter->drawPixmap(item.rect.topLeft(), *label);
+            return;
+        }
+        const auto pixels = item.rect.size() * scale;
+        QPixmap label(pixels);
+        label.setDevicePixelRatio(scale);
+        label.fill(Qt::transparent);
+        QPainter raster(&label);
+        item.rect.moveTopLeft({0, 0});
+        style->drawControl(QStyle::CE_ItemViewItem, &item, &raster,
+                           item.widget);
+        raster.end();
+        painter->drawPixmap(option.rect.topLeft(), label);
+        labels_.insert(key, new QPixmap(std::move(label)),
+                       qsizetype(pixels.width()) * pixels.height() * 4);
+    }
+
+  private:
+    mutable const QStyle *style_ = nullptr;
+    mutable QCache<OutlineLabel, QPixmap> labels_{8 * 1024 * 1024};
+};
+} // namespace
+#endif
 
 TabController::TabController(DocumentHandle document,
                              DocumentRegistry &registry, TabId id)
@@ -51,7 +202,12 @@ TabController::TabController(DocumentHandle document,
     search_->setAccessibleName("Search table of contents");
     search_->setClearButtonEnabled(true);
     sidebarLayout->addWidget(search_);
+#ifdef Q_OS_MACOS
+    tree_ = new OutlineTree(sidebar_);
+    tree_->setItemDelegate(new OutlineDelegate(tree_));
+#else
     tree_ = new QTreeView(sidebar_);
+#endif
     tree_->setHeaderHidden(true);
     tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     tree_->setUniformRowHeights(true);

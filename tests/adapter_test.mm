@@ -595,6 +595,54 @@ class AdapterTest : public QObject {
             }
         }
     }
+    void scrollClipsToPane() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("clip.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(fixture(false)) > 0);
+        file.close();
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        auto *window = application_->windowFor(tab);
+        window->resize(900, 650);
+        activateNativeWindow(window);
+        QVERIFY(
+            tab->navigate({{0, {0, .2}}, ZoomState{ZoomMode::Manual, 2.22}}));
+        auto *pdf = native(tab->view());
+        NSView *host = pdf.superview;
+        NSView *content = pdf.window.contentView;
+        // Model a scrolling sublayer whose tiles extend past the pane. Make
+        // its overhang deterministic even when PDFKit clips its own tiles.
+        const auto bounds = host.bounds;
+        const auto tileFrame =
+            NSMakeRect(NSMidX(bounds) - 20,
+                       host.isFlipped ? -16 : NSMaxY(bounds) - 16, 40, 32);
+        auto *tile = [[NSView alloc] initWithFrame:tileFrame];
+        tile.wantsLayer = YES;
+        tile.layer.backgroundColor = NSColor.magentaColor.CGColor;
+        [host addSubview:tile positioned:NSWindowAbove relativeTo:pdf];
+        auto *scroll = pdf.documentView.enclosingScrollView;
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -120);
+        [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        const QImage image = snapshot(content);
+        QVERIFY(!image.isNull());
+        const auto pane = [host convertRect:host.bounds toView:nil];
+        const auto root = [content convertRect:content.bounds toView:nil];
+        const auto scale = pdf.window.backingScaleFactor;
+        const int x = qRound((NSMidX(pane) - NSMinX(root)) * scale);
+        const int top = qRound((NSMaxY(root) - NSMaxY(pane)) * scale);
+        QVERIFY(top > 16 * scale);
+        const auto magenta = [](QRgb pixel) {
+            return qRed(pixel) - qGreen(pixel) > 100 &&
+                   qBlue(pixel) - qGreen(pixel) > 100;
+        };
+        QVERIFY(magenta(image.pixel(x, top + qRound(8 * scale))));
+        QVERIFY(!magenta(image.pixel(x, top - qRound(8 * scale))));
+    }
     void liveResizeFitWidth() {
         // A colored page gives us its edges and two reference marks in a
         // real window capture, including any stale page drawn over it.
@@ -693,6 +741,7 @@ class AdapterTest : public QObject {
         QVERIFY(view->attachRevision(revision, error));
         window.show();
         QTRY_VERIFY(view->isReady());
+        QVERIFY(!view->testAttribute(Qt::WA_NativeWindow));
         PDFView *pdf = native(view.get());
         NSView *host = pdf.superview;
         for (double scale : {.75, 2.22}) {
@@ -713,11 +762,14 @@ class AdapterTest : public QObject {
 
             [pdf viewWillStartLiveResize];
             NSRect previewRect = NSZeroRect;
-            for (const auto size :
-                 {QSize(420, 510), QSize(930, 545), QSize(1050, 670)}) {
+            for (const auto size : {QSize(880, 510), QSize(420, 510),
+                                    QSize(930, 545), QSize(1050, 670)}) {
                 window.resize(size);
                 QVERIFY(NSEqualSizes(pdf.frame.size, initialSize));
                 QCOMPARE(pdf.scaleFactor, scale);
+                const auto pane = [host convertRect:host.bounds toView:nil];
+                const auto frozen = [pdf convertRect:pdf.bounds toView:nil];
+                QCOMPARE(NSMaxY(frozen), NSMaxY(pane));
                 NSView *preview = host.subviews.lastObject;
                 QVERIFY(preview != pdf);
                 QVERIFY(NSEqualSizes(preview.frame.size, host.bounds.size));
@@ -745,6 +797,51 @@ class AdapterTest : public QObject {
             QVERIFY(std::abs(NSMinX(previewRect) - NSMinX(rect)) < 2);
             QVERIFY(std::abs(NSMinY(previewRect) - bottom) < 2);
         }
+    }
+    void liveResizeFitPage() {
+        QString error;
+        auto revision = preparePdfDocumentBytes(fixture(false, 2), 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QWidget window;
+        window.resize(880, 580);
+        auto view = createPdfView();
+        auto *layout = new QVBoxLayout(&window);
+        layout->addWidget(view.get());
+        QVERIFY(view->attachRevision(revision, error));
+        window.show();
+        QTRY_VERIFY(view->isReady());
+        QSignalSpy changed(view.get(), &PdfView::stateChanged);
+        view->restoreState(
+            {{0, {}}, {ZoomMode::FitPage, 1}, AppearanceMode::Normal});
+        QTRY_VERIFY(!changed.isEmpty());
+        PDFView *pdf = native(view.get());
+        NSView *host = pdf.superview;
+        const auto initialSize = pdf.frame.size;
+        const double initialScale = pdf.scaleFactor;
+        [pdf viewWillStartLiveResize];
+        NSRect previewPage = NSZeroRect;
+        for (const auto size :
+             {QSize(405, 780), QSize(960, 530), QSize(830, 620)}) {
+            window.resize(size);
+            QVERIFY(NSEqualSizes(pdf.frame.size, initialSize));
+            QCOMPARE(pdf.scaleFactor, initialScale);
+            NSView *preview = host.subviews.lastObject;
+            CALayer *layer = preview.layer.sublayers.firstObject;
+            QVERIFY(layer.contents);
+            previewPage = layer.frame;
+            QVERIFY(NSWidth(previewPage) <= NSWidth(preview.bounds));
+            QVERIFY(NSHeight(previewPage) <= NSHeight(preview.bounds));
+        }
+        [pdf viewDidEndLiveResize];
+        QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
+        QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitPage);
+        QCOMPARE(view->captureState().anchor.page, 0);
+        PDFPage *page = [pdf.document pageAtIndex:0];
+        const auto rect =
+            [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                    fromPage:page];
+        QVERIFY(std::abs(NSWidth(previewPage) - NSWidth(rect)) < 2);
+        QVERIFY(std::abs(NSHeight(previewPage) - NSHeight(rect)) < 2);
     }
     void aboutDialog() {
         const auto originalVersion = QApplication::applicationVersion();
