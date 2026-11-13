@@ -1432,6 +1432,51 @@ class AdapterTest : public QObject {
             QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);
     }
 
+    void lowZoomNativeHandoff_data() {
+        QTest::addColumn<double>("zoom");
+        for (double zoom : {.25, .22, .21, .20, .15, .10})
+            QTest::newRow(qPrintable(QString::number(zoom))) << zoom;
+    }
+    void lowZoomNativeHandoff() {
+        QFETCH(double, zoom);
+        QTemporaryDir temp;
+        QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+        if (path.isEmpty()) {
+            path = temp.filePath("low-zoom.pdf");
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            // Fractional page dimensions expose PDFKit's pixel snapping in
+            // document coordinates, as in the ARM architecture manual.
+            file.write(
+                fixture(false, 40, {}, "Helvetica", {}, QSizeF(595.28, 792)));
+        }
+        auto *tab = application_->openFile(path);
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        auto *window = application_->windowFor(tab);
+        window->resize(950, 850);
+        activateNativeWindow(window);
+        const int middle = tab->view()->pageCount() > 8350 ? 8344 : 10;
+        for (int page : {middle, 0, tab->view()->pageCount() - 1}) {
+            QVERIFY(tab->navigate(
+                {{page, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
+            auto *pdf = native(tab->view());
+            QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+            QTest::qWait(100); // Drain deferred native layout notifications.
+            NSScrollView *overlay = scrollSurface(pdf);
+            const auto origin = overlay.contentView.bounds.origin;
+            CGEventRef wheel = CGEventCreateScrollWheelEvent(
+                nullptr, kCGScrollEventUnitPixel, 1, page == 0 ? -30 : 30);
+            [overlay scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+            CFRelease(wheel);
+            QVERIFY(!previewSurface(pdf).hidden);
+            QTRY_VERIFY(
+                !NSEqualPoints(origin, overlay.contentView.bounds.origin));
+            [pdf accessibilityHitTest:NSZeroPoint];
+            QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        }
+    }
+
     void overlayScrollLifecycle() {
         QTemporaryDir temp;
         QFile file(temp.filePath("overlay.pdf"));

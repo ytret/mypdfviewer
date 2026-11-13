@@ -74,10 +74,19 @@ bool layerOrDescendantsHaveContents(CALayer *layer, int depth) {
     return false;
 }
 
-CALayer *pageLayerAt(CALayer *root, CGRect pageRect) {
-    constexpr CGFloat tolerance = 1;
+CALayer *pageLayerAt(PDFView *view, NSRect pageRect) {
+    NSView *document = view.documentView;
+    CALayer *root = document.layer;
+    // PDFKit snaps page layers to screen pixels. A fixed tolerance in
+    // document coordinates becomes smaller than that rounding at low zoom.
+    const CGFloat backing =
+        std::max(CGFloat(1), view.window.backingScaleFactor);
+    const CGFloat tolerance = 1 / backing;
+    pageRect = [view convertRect:pageRect fromView:document];
     for (CALayer *layer in root.sublayers) {
-        const CGRect rect = [root convertRect:layer.bounds fromLayer:layer];
+        const NSRect rect = [view convertRect:[root convertRect:layer.bounds
+                                                      fromLayer:layer]
+                                     fromView:document];
         if (std::abs(rect.origin.x - pageRect.origin.x) > tolerance ||
             std::abs(rect.origin.y - pageRect.origin.y) > tolerance ||
             std::abs(rect.size.width - pageRect.size.width) > tolerance ||
@@ -182,7 +191,7 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
     PDFView *view = _view;
     NSView *document = view.documentView;
     const NSRect rect = pageRectInDocument(view, page);
-    CALayer *layer = pageLayerAt(document.layer, rect);
+    CALayer *layer = pageLayerAt(view, rect);
     if (!layer) return NSZeroRect;
     return [view convertRect:[document.layer convertRect:layer.bounds
                                                fromLayer:layer]
@@ -215,7 +224,7 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
             PDFPage *page = [view.document pageAtIndex:index];
             const NSRect rect = pageRectInDocument(view, page);
             if (NSIsEmptyRect(rect)) return NO;
-            CALayer *layer = pageLayerAt(root, rect);
+            CALayer *layer = pageLayerAt(view, rect);
             if (!layer || !layerOrDescendantsHaveContents(layer, 4)) return NO;
         }
         return YES;
