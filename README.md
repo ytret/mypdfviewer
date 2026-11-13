@@ -83,6 +83,27 @@ If Qt cannot be found, add `-DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)"` to th
 configure command. Build outputs are local development apps linked to that
 environment's Qt installation, not standalone distributable bundles.
 
+## Testing
+
+On macOS a routine CTest run registers only the three GUI-free suites
+(`preview_state_machine`, `state_storage`, and `navigation_logic`). They do not
+cover the whole application and do not open windows, change focus, or move the
+pointer:
+
+```sh
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The native PDFKit suite is still built, but it is interactive: it activates
+windows, moves the physical pointer, and exercises native menus and dialogs.
+Register it in a separate build with
+`-DMYPDFVIEWER_ENABLE_INTERACTIVE_TESTS=ON`. Choose its display with
+`MYPDFVIEWER_TEST_SCREEN=primary|builtin|external|id:<display-id>` and list
+displays with `adapter_test --list-test-screens`. See
+[docs/v3/testing.md](docs/v3/testing.md) for commands, display selection, and
+the focus/interruption caveats. Linux test execution is unchanged.
+
 ## Controls
 
 Shortcuts below use macOS names. On Linux, use **Ctrl** in place of **Cmd**

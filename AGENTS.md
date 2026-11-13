@@ -25,7 +25,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-These configure, compile, and run the registered tests. Launch with
+These configure, compile, and run the registered tests. On macOS the default
+CTest registration is GUI-free; configure a separate build with
+`-DMYPDFVIEWER_ENABLE_INTERACTIVE_TESTS=ON` for the native PDFKit suite. Native
+tests activate windows and move the pointer, so run them on a separate Mac or
+VM when they must not interrupt work; see `docs/v3/testing.md`. Launch with
 `./build/mypdfviewer file.pdf` on Linux or
 `./build/mypdfviewer.app/Contents/MacOS/mypdfviewer file.pdf` on macOS.
 Use `nix develop path:.` when untracked sources or local overrides must be
@@ -42,11 +46,14 @@ surrounding code. Keep shared interfaces independent of native frameworks.
 ## Testing Guidelines
 
 Tests use Qt Test and CTest; files follow `*_test.cpp` or `*_test.mm` naming.
-Add regression cases for behavioral fixes. Run focused macOS cases with
-`./build/adapter_test browseLinkCursor browseLinkCursorZoomed`.
-Native cursor tests require an active GUI session; avoid screen corners when
-moving the physical pointer because they may trigger hot corners. Linux adapter
-tests run offscreen through CTest. No numeric coverage threshold is configured.
+Add regression cases for behavioral fixes. Routine macOS CTest covers the three
+GUI-free suites only. Run focused native cases from an interactive build with
+`./build-interactive/adapter_test browseLinkCursor browseLinkCursorZoomed`, and
+select placement with `MYPDFVIEWER_TEST_SCREEN`. Use
+`adapter_test --list-test-screens` for identifiers. Native tests require an
+active GUI session and can steal focus; avoid screen corners when moving the
+physical pointer because they may trigger hot corners. Linux adapter tests run
+offscreen through CTest. No numeric coverage threshold is configured.
 
 ## Commit Guidelines
 
