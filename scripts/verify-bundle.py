@@ -40,10 +40,12 @@ for path in bundle.rglob("*"):
                 # Deployment tools can also leave relative paths that escape
                 # the bundle (not just absolute build/toolchain paths).
                 internal = False
-                for prefix, root in (("@loader_path/", path.parent),
-                                     ("@executable_path/", bundle / "Contents/MacOS")):
+                for prefix, root in (
+                    ("@loader_path/", path.parent),
+                    ("@executable_path/", bundle / "Contents/MacOS"),
+                ):
                     if value.startswith(prefix):
-                        internal = (root / value[len(prefix):]).resolve().is_relative_to(bundle)
+                        internal = (root / value[len(prefix) :]).resolve().is_relative_to(bundle)
                 if not internal:
                     subprocess.run(
                         ["/usr/bin/install_name_tool", "-delete_rpath", value, str(path)],
@@ -74,7 +76,9 @@ for path in bundle.rglob("*"):
             if not value.startswith(("@loader_path/", "@executable_path/")):
                 errors.append(f"{path.relative_to(bundle)}: external rpath {value}")
             else:
-                root = path.parent if value.startswith("@loader_path/") else bundle / "Contents/MacOS"
+                root = (
+                    path.parent if value.startswith("@loader_path/") else bundle / "Contents/MacOS"
+                )
                 target = root / value.split("/", 1)[1]
                 if not target.resolve().is_relative_to(bundle):
                     errors.append(f"{path.relative_to(bundle)}: escaping rpath {value}")

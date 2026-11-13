@@ -26,9 +26,11 @@ def notice_files(root):
         if any(p.startswith(".") for p in relative.parts):
             continue
         name = path.name.lower()
-        if (name.startswith(("license", "copying", "copyright", "notice", "readme"))
-                or name in ("ftl.txt", "gplv2.txt", "qt_attribution.json")
-                or "LICENSES" in relative.parts):
+        if (
+            name.startswith(("license", "copying", "copyright", "notice", "readme"))
+            or name in ("ftl.txt", "gplv2.txt", "qt_attribution.json")
+            or "LICENSES" in relative.parts
+        ):
             if path.stat().st_size < 2_000_000:
                 yield path
 
@@ -41,7 +43,9 @@ def main():
     args = parser.parse_args()
     bundle = args.bundle.resolve()
     libraries = Path(output(args.qtpaths, "--query", "QT_INSTALL_LIBS"))
-    search = [libraries] + [Path(p) for p in os.environ.get("DEPENDENCY_LIBRARY_PATHS", "").split(":") if p]
+    search = [libraries] + [
+        Path(p) for p in os.environ.get("DEPENDENCY_LIBRARY_PATHS", "").split(":") if p
+    ]
     # Homebrew's keg-only dependencies (notably ICU) are not linked into lib/.
     search += sorted((libraries.parent / "opt").glob("*/lib"))
     destination = bundle / "Contents/Resources/Notices"
@@ -52,10 +56,18 @@ def main():
             continue
         original = next((p / binary.name for p in search if (p / binary.name).exists()), None)
         if original is None:
-            raise SystemExit(f"Cannot locate original dependency for {binary.name}; set DEPENDENCY_LIBRARY_PATHS")
+            raise SystemExit(
+                f"Cannot locate original dependency for {binary.name}; set DEPENDENCY_LIBRARY_PATHS"
+            )
         resolved = original.resolve()
-        prefix = next((p for p in (resolved, *resolved.parents)
-                       if (p / ".brew").is_dir() or p.parent == Path("/nix/store")), None)
+        prefix = next(
+            (
+                p
+                for p in (resolved, *resolved.parents)
+                if (p / ".brew").is_dir() or p.parent == Path("/nix/store")
+            ),
+            None,
+        )
         if prefix is None:
             raise SystemExit(f"Cannot identify dependency prefix: {original}")
         formula = next(iter((prefix / ".brew").glob("*.rb")), None)
@@ -78,7 +90,11 @@ def main():
                 shutil.copyfile(path, dest)
                 copied.append(str(relative))
         # These installed packages omit full required license texts.
-        required = {"qtbase": "LICENSES/LGPL-3.0-only.txt", "glib": "LICENSES/LGPL-2.1-or-later.txt", "freetype": "docs/FTL.TXT"}
+        required = {
+            "qtbase": "LICENSES/LGPL-3.0-only.txt",
+            "glib": "LICENSES/LGPL-2.1-or-later.txt",
+            "freetype": "docs/FTL.TXT",
+        }
         archive_manifest = args.sources / "source-archives.json"
         if name in required and package["formula"] and archive_manifest.exists():
             upstream = json.loads(archive_manifest.read_text())[name]["url"]
@@ -86,8 +102,14 @@ def main():
             if "-" + version not in upstream:
                 raise SystemExit(f"Source notices do not match installed {name} {version}")
         if name in required and not (target / "source" / required[name]).is_file():
-            raise SystemExit(f"Missing {name} source license: {args.sources / name / required[name]}")
-        if not any(Path(p).name.lower().startswith(("license", "copying", "ftl")) or "LICENSES" in Path(p).parts for p in copied):
+            raise SystemExit(
+                f"Missing {name} source license: {args.sources / name / required[name]}"
+            )
+        if not any(
+            Path(p).name.lower().startswith(("license", "copying", "ftl"))
+            or "LICENSES" in Path(p).parts
+            for p in copied
+        ):
             raise SystemExit(f"No license text found for {name}; supply {args.sources / name}")
         formula = package["formula"]
         if formula:
@@ -98,8 +120,14 @@ def main():
                 dest = target / "metadata" / path.relative_to(package["prefix"])
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, dest)
-        manifest.append({"package": name, "installed_version": package["prefix"].name,
-                         "binaries": package["binaries"], "notices": copied})
+        manifest.append(
+            {
+                "package": name,
+                "installed_version": package["prefix"].name,
+                "binaries": package["binaries"],
+                "notices": copied,
+            }
+        )
     (destination / "dependencies.json").write_text(json.dumps(manifest, indent=2) + "\n")
     archive_manifest = args.sources / "source-archives.json"
     if archive_manifest.exists():
@@ -116,7 +144,8 @@ def main():
         "GLib: https://download.gnome.org/sources/glib/\n"
         "FreeType: https://download.savannah.gnu.org/releases/freetype/\n\n"
         "This candidate is for personal testing. Public distribution, signing,\n"
-        "notarization and an installer remain outside this release.\n")
+        "notarization and an installer remain outside this release.\n"
+    )
     print(f"Included dependency notices for {len(manifest)} packages")
 
 
