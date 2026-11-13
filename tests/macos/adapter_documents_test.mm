@@ -108,6 +108,7 @@ void AdapterTest::pdfkitReadiness() {
     QVERIFY(pdf);
     auto *probe = [PdfReadinessProbe probeWithView:pdf];
     QVERIFY(probe);
+    QVERIFY([PdfReadinessProbe probeWithView:pdf] == probe);
     QVERIFY(probe.reportsTileDraws);
     QCOMPARE([probe visiblePageIndexes].count, 1ul);
     auto flicker = startFlicker(pdf.superview, pdf);
@@ -154,16 +155,38 @@ void AdapterTest::pdfkitReadiness() {
         // between writing the clip origin and PDFKit drawing the target.
         QVERIFY2(run.convergence > 0 && run.convergence <= .25,
                  qPrintable(describeHandoff(run)));
-        // Resolved signal (docs/v2/readiness.md): the page layers of
-        // every visible page hold image contents. It must fire inside
+        // Every visible page has retained contents or completed a draw in
+        // this attempt (docs/v2/readiness.md). The signal must fire inside
         // the same budget, and no presented frame may stay incomplete
         // once it fires.
-        QVERIFY2(run.fires.value("pageContents") >= 0 &&
-                     run.fires.value("pageContents") <= .25,
+        QVERIFY2(run.fires.value("drawablePages") >= 0 &&
+                     run.fires.value("drawablePages") <= .25,
                  qPrintable(describeHandoff(run)));
-        QVERIFY2(run.falsePositives.value("pageContents") == 0,
+        QVERIFY2(run.falsePositives.value("drawablePages") == 0,
                  qPrintable(describeHandoff(run)));
     }
+
+    // A completed draw is valid evidence even if PDFKit does not expose its
+    // backing store as layer.contents. Require evidence for every visible
+    // page, and discard it when a new viewport attempt begins.
+    CALayer *root = pdf.documentView.layer;
+    NSArray<CALayer *> *layers = root.sublayers;
+    auto restoreLayers = qScopeGuard([&] { root.sublayers = layers; });
+    root.sublayers = @[];
+    const auto visible = [probe visiblePageIndexes];
+    QCOMPARE(visible.count, 2ul);
+    [probe resetAtCurrentViewport];
+    const auto report = ((id<PdfTileDrawReporting>)pdf).pageTileDrawn;
+    QVERIFY(report);
+    report([pdf.document pageAtIndex:0]); // An offscreen page is insufficient.
+    QVERIFY(![probe isReadyForSignal:PdfReadinessSignalDrawablePages]);
+    report([pdf.document pageAtIndex:visible[0].unsignedIntegerValue]);
+    QVERIFY(![probe isReadyForSignal:PdfReadinessSignalDrawablePages]);
+    report([pdf.document pageAtIndex:visible[1].unsignedIntegerValue]);
+    QVERIFY(![probe isReadyForSignal:PdfReadinessSignalPageContents]);
+    QVERIFY([probe isReadyForSignal:PdfReadinessSignalDrawablePages]);
+    [probe resetAtCurrentViewport];
+    QVERIFY(![probe isReadyForSignal:PdfReadinessSignalDrawablePages]);
 }
 
 void AdapterTest::renderingPixels() {

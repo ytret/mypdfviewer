@@ -7,6 +7,7 @@
 #include <vector>
 
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 
 namespace {
 
@@ -121,6 +122,8 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
         return @"tileDrawn";
     case PdfReadinessSignalVisiblePages:
         return @"visiblePages";
+    case PdfReadinessSignalDrawablePages:
+        return @"drawablePages";
     case PdfReadinessSignalCount:
         break;
     }
@@ -137,8 +140,16 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
 }
 
 + (instancetype)probeWithView:(PDFView *)view {
+    NSAssert(NSThread.isMainThread, @"Main thread required");
     if (![view respondsToSelector:@selector(setPageTileDrawn:)]) return nil;
-    return [[PdfReadinessProbe alloc] initWithView:view];
+    static char probeKey;
+    PdfReadinessProbe *probe = objc_getAssociatedObject(view, &probeKey);
+    if (!probe) {
+        probe = [[PdfReadinessProbe alloc] initWithView:view];
+        objc_setAssociatedObject(view, &probeKey, probe,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return probe;
 }
 
 - (instancetype)initWithView:(PDFView *)view {
@@ -232,11 +243,15 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
                 return NO;
         return YES;
     }
-    case PdfReadinessSignalPageContents: {
+    case PdfReadinessSignalPageContents:
+    case PdfReadinessSignalDrawablePages: {
         CALayer *root = view.documentView.layer;
         if (!root) return NO;
         for (NSUInteger index : indexes) {
             PDFPage *page = [view.document pageAtIndex:index];
+            if (signal == PdfReadinessSignalDrawablePages &&
+                [self wasDrawnSinceReset:page])
+                continue;
             const NSRect rect = pageRectInDocument(view, page);
             if (NSIsEmptyRect(rect)) return NO;
             CALayer *layer = pageLayerAt(view, rect);

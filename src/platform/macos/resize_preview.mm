@@ -14,6 +14,8 @@
     NSRect _viewport;
     NSRect _document;
     NSCache<NSNumber *, CALayer *> *_pages;
+    NSCache<NSString *, CALayer *> *_zoomTiles;
+    BOOL _interactiveZoom;
     double _rasterScale;
     double _initialScale;
     // Reading position inside the captured document layout. PDFKit's own clip
@@ -77,6 +79,8 @@
         }
         _pages = [NSCache new];
         _pages.totalCostLimit = 96 * 1024 * 1024;
+        _zoomTiles = [NSCache new];
+        _zoomTiles.totalCostLimit = 96 * 1024 * 1024;
         self.wantsLayer = YES;
         self.layer.masksToBounds = YES;
         [view.effectiveAppearance performAsCurrentDrawingAppearance:^{
@@ -202,9 +206,76 @@
                    std::max(0.0, -extraWidth));
     const double xOrigin = _insets.left + std::max(0.0, extraWidth / 2) -
                            scrollX - NSMinX(_document) * ratio;
-    // Interactive zoom only needs a preview; PDFKit draws the sharp result.
-    _rasterScale = std::min(1.0, scale * view.window.backingScaleFactor);
+    _interactiveZoom = YES;
+    // Reuse tiles through small changes, but never magnify a low-density
+    // bitmap. Half-octave steps bound both oversampling and cache churn.
+    const double density = scale * view.window.backingScaleFactor;
+    _rasterScale = std::pow(2.0, std::ceil(2 * std::log2(density)) / 2);
     [self showPagesAtRatio:ratio offset:offset xOrigin:xOrigin height:height];
+}
+// Tiles use display-oriented page coordinates with a bottom-left origin,
+// matching the whole-page bitmap path. Only the viewport intersection is
+// rasterized, so even maximum zoom has a bounded working set.
+- (CALayer *)zoomLayerForPage:(PDFPage *)page
+                        index:(NSUInteger)index
+                        frame:(CGRect)frame {
+    NSSize size = [page boundsForBox:kPDFDisplayBoxCropBox].size;
+    if (page.rotation % 180) std::swap(size.width, size.height);
+    const CGRect viewport = CGRectMake(_insets.left, _insets.bottom,
+                                       NSWidth(_viewport), NSHeight(_viewport));
+    const CGRect visible = CGRectIntersection(frame, viewport);
+    if (CGRectIsEmpty(visible)) return nil;
+    const double sx = NSWidth(frame) / size.width;
+    const double sy = NSHeight(frame) / size.height;
+    const double edge = tilePixels / _rasterScale;
+    const int firstX = std::max(
+        0, int(std::floor((CGRectGetMinX(visible) - CGRectGetMinX(frame)) / sx /
+                          edge)));
+    const int firstY = std::max(
+        0, int(std::floor((CGRectGetMinY(visible) - CGRectGetMinY(frame)) / sy /
+                          edge)));
+    const int endX = int(
+        std::ceil((CGRectGetMaxX(visible) - CGRectGetMinX(frame)) / sx / edge));
+    const int endY = int(
+        std::ceil((CGRectGetMaxY(visible) - CGRectGetMinY(frame)) / sy / edge));
+    CALayer *paper = [CALayer layer];
+    paper.frame = frame;
+    for (int y = firstY; y < endY; ++y) {
+        for (int x = firstX; x < endX; ++x) {
+            const NSRect tile = NSMakeRect(
+                x * edge, y * edge, std::min(edge, size.width - x * edge),
+                std::min(edge, size.height - y * edge));
+            NSString *key = [NSString stringWithFormat:@"%lu:%a:%d:%d",
+                                                       (unsigned long)index,
+                                                       _rasterScale, x, y];
+            CALayer *layer = [_zoomTiles objectForKey:key];
+            if (!layer) {
+                double density = _rasterScale;
+                CGImageRef image = drawPageImage(
+                    tile.size, density, _pdf.window.colorSpace.CGColorSpace,
+                    ^(CGContextRef context) {
+                      CGContextTranslateCTM(context, -tile.origin.x,
+                                            -tile.origin.y);
+                      [_pdf drawPage:page toBitmapContext:context];
+                    });
+                if (!image) continue;
+                layer = [CALayer layer];
+                const auto width = CGImageGetWidth(image);
+                const auto height = CGImageGetHeight(image);
+                const double usedHeight = tile.size.height * density / height;
+                layer.contentsRect =
+                    CGRectMake(0, 1 - usedHeight,
+                               tile.size.width * density / width, usedHeight);
+                layer.contents = CFBridgingRelease(image);
+                [_zoomTiles setObject:layer forKey:key cost:width * height * 4];
+            }
+            layer.frame =
+                CGRectMake(tile.origin.x * sx, tile.origin.y * sy,
+                           tile.size.width * sx, tile.size.height * sy);
+            [paper addSublayer:layer];
+        }
+    }
+    return paper;
 }
 - (void)showPagesAtRatio:(double)ratio
                   offset:(double)offset
@@ -248,12 +319,16 @@
 
         if (y >= height) break;
         if (y + h <= 0) continue;
-        CALayer *layer = [self layerForPage:page index:i];
+        const double x = xOrigin + NSMinX(rect) * ratio;
+        const CGRect frame =
+            CGRectMake(x, NSHeight(self.bounds) - _insets.top - y - h,
+                       rect.size.width * ratio, h);
+        CALayer *layer = _interactiveZoom
+                             ? [self zoomLayerForPage:page index:i frame:frame]
+                             : [self layerForPage:page index:i];
 
         if (!layer) continue;
-        const double x = xOrigin + NSMinX(rect) * ratio;
-        layer.frame = CGRectMake(x, NSHeight(self.bounds) - _insets.top - y - h,
-                                 rect.size.width * ratio, h);
+        layer.frame = frame;
         [visible addObject:layer];
     }
     // Reuse the same layers and images as the width changes. Only the visible

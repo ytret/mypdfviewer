@@ -7,7 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Validation instrumentation for choosing PDFKit's handoff readiness signal.
 // See docs/v2/SPEC-v2.md sections 9 and 15. Production handoffs use the
-// validated page-contents signal; adapter tests compare the candidate signals.
+// drawable-pages signal; adapter tests compare the candidate signals.
 //
 // PDFKit draws tiles for any thread. A view that reports tile draws calls the
 // block from its -drawPage:toContext: override, after the page was drawn.
@@ -29,21 +29,26 @@ typedef NS_ENUM(NSInteger, PdfReadinessSignal) {
     PdfReadinessSignalTileDrawn,
     // PDFKit's visiblePages reports every geometrically visible page.
     PdfReadinessSignalVisiblePages,
+    // Each viewport page has retained image contents or completed a tile draw
+    // since reset. PDFKit can render tiles without exposing layer.contents.
+    PdfReadinessSignalDrawablePages,
     PdfReadinessSignalCount,
 };
 
-/// Candidate name for reports: "pageContents", "tileDrawn", "visiblePages".
+/// Candidate name: "pageContents", "tileDrawn", "visiblePages",
+/// "drawablePages".
 NSString *PdfReadinessSignalName(PdfReadinessSignal signal);
 @interface PdfReadinessProbe : NSObject
 
 /// Returns nil when the view does not report tile draws, which is the case
-/// for a plain PDFView.
+/// for a plain PDFView. Reuses one probe per view so diagnostic callers share
+/// the active viewport attempt without replacing its draw callback.
 + (nullable instancetype)probeWithView:(PDFView *)view;
 
 @property(nonatomic, readonly) BOOL reportsTileDraws;
 
-/// Starts a new attempt. Call on the main thread immediately after writing
-/// the clip origin of a handoff target.
+/// Starts a new target. Call on the main thread before writing its clip origin
+/// so synchronous draws count too. Keep evidence on a retry of that target.
 - (void)resetAtCurrentViewport;
 
 /// Page indexes whose crop-box rect intersects the current viewport, in

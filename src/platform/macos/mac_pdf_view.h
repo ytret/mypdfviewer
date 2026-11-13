@@ -108,7 +108,7 @@ class MacPdfView final : public PdfView {
     void overlayMoved();
     void setLogicalOffset(preview::Point p);
     void rebuildSurface();
-    void moveNative(preview::Point p);
+    void moveNative(preview::Point p, bool retry);
     bool nativeReady();
 
     void completeSync(bool ok);

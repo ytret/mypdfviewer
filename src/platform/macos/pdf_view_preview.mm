@@ -178,7 +178,7 @@ void MacPdfView::rebuildSurface() {
     demandSync();
 }
 
-void MacPdfView::moveNative(preview::Point p) {
+void MacPdfView::moveNative(preview::Point p, bool retry) {
     if (!geometry_) return;
 
     if (nativeInverted_ != inverted_) {
@@ -218,12 +218,14 @@ void MacPdfView::moveNative(preview::Point p) {
     expectedScale_ = view_.scaleFactor;
 
     applying_ = true;
+    // Keep late draws from the first attempt when retrying the same target.
+    // Reset before scrolling so synchronous draws also belong to the attempt.
+    if (!retry) [probe_ resetAtCurrentViewport];
     [clip scrollToPoint:expectedOrigin_];
     [clip.enclosingScrollView reflectScrolledClipView:clip];
     applying_ = false;
 
     alignmentAttempts_ = 0;
-    [probe_ resetAtCurrentViewport];
 }
 
 bool MacPdfView::nativeReady() {
@@ -232,7 +234,7 @@ bool MacPdfView::nativeReady() {
         view_.scaleFactor == expectedScale_ &&
         std::abs(clipView(view_).bounds.origin.x - expectedOrigin_.x) < .001 &&
         std::abs(clipView(view_).bounds.origin.y - expectedOrigin_.y) < .001 &&
-        [probe_ isReadyForSignal:PdfReadinessSignalPageContents];
+        [probe_ isReadyForSignal:PdfReadinessSignalDrawablePages];
     if (!ready) return false;
 
     NSRect expected = NSZeroRect, displayed = NSZeroRect;

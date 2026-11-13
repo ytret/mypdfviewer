@@ -3,13 +3,13 @@
 Resolution of [SPEC-v2](SPEC-v2.md) section 15 step 1 and section 17 open
 question 2: which PDFKit signal reliably identifies drawable pages at a demand
 sync, in cold and cached handoffs. The measurement lives in
-`tests/adapter_documents_test.mm` (`pdfkitReadiness`) and
+`tests/macos/adapter_documents_test.mm` (`pdfkitReadiness`) and
 `src/platform/macos/pdf_readiness.{h,mm}`.
 
 ## What was measured
 
 A demand sync writes `PDFView`'s clip origin while the preview covers the
-viewport, then waits until PDFView is drawable before hiding the preview. Three
+viewport, then waits until PDFView is drawable before hiding the preview. Four
 candidate signals were evaluated at the same time as the presented frames:
 
 | Signal | Definition |
@@ -17,6 +17,7 @@ candidate signals were evaluated at the same time as the presented frames:
 | `pageContents` | Every page intersecting the viewport has a PDFKit page layer whose subtree holds image contents (tiles or a temporary page image). One-shot read, no observers. |
 | `tileDrawn` | Every viewport page was drawn through the `-drawPage:toContext:` override since the clip origin was written. |
 | `visiblePages` | `PDFView.visiblePages` reports every page that geometrically intersects the viewport. |
+| `drawablePages` | Every viewport page has retained image contents or completed a tile draw since the current attempt began. |
 
 The oracle is not the signal itself but the window server: a ScreenCaptureKit
 stream records the frames the display actually presents, and every viewport page
@@ -42,7 +43,8 @@ to force recomposition. The square sits outside every page region.
 
 ## Results
 
-Five consecutive runs. Times are milliseconds after the clip origin was written.
+The original three-signal experiment used five consecutive runs. Times are
+milliseconds after the clip origin was written.
 
 | Scenario | First complete frame | `pageContents` | `tileDrawn` | `visiblePages` |
 | --- | --- | --- | --- | --- |
@@ -71,11 +73,22 @@ Observations that decide between the signals:
 
 ## Resolution
 
-Use `pageContents` as the handoff readiness signal:
+Use `drawablePages` as the handoff readiness signal. Subsequent adapter runs
+exposed a false negative in `pageContents`: after low-zoom handoffs, PDFKit
+completed tile draws for the visible pages while their layer `contents` remained
+nil. Reapplying the same clip origin did not change that evidence, so both
+attempts timed out despite the completed draws.
 
-1. Write the target clip origin.
+The combined signal checks each page separately, accepting either retained
+contents (including cached pages with no new draw callback) or a completed draw
+since the current attempt began:
+
+1. Reset draw evidence, then write the target clip origin. Preserve that evidence
+   on the single retry of the same target; PDFKit may finish a draw between the
+   timeout and the retry callback.
 2. Once per run-loop turn, require that every page intersecting the viewport has
-   a PDFKit page layer whose subtree holds image contents.
+   a PDFKit page layer whose subtree holds image contents, or completed a tile
+   draw since the probe reset.
 3. Verify the evidence still belongs to the active attempt, generation, document
    revision, layout, and target clip origin, then add one run-loop turn and hide
    the preview. This is the readiness check described in spec section 9.
@@ -85,8 +98,11 @@ Reading PDFKit's page layers once per attempt is not the behaviour section 16
 removes; that is the KVO watch on `contents`/`sublayers` that reacts to every
 tile change. The probe installs no observers.
 
-`tileDrawn` stays attached as a diagnostic: it explains cold-handoff latency and
-distinguishes "PDFKit redrew the page" from "the page was already drawn".
+The probe is shared per PDFView so diagnostic callers cannot replace the
+production draw callback. The frame-capture test checks `drawablePages` against
+the same 250 ms budget and presented-frame oracle. It also verifies that
+offscreen pages, incomplete visible-page evidence, and draws preceding a reset
+cannot satisfy the combined signal without retained contents.
 
 ## Limits of this evidence
 

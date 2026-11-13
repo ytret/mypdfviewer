@@ -203,7 +203,8 @@ MacPdfView::MacPdfView() {
             [this] { finishGestureZoom(); });
     clock_.start();
     sync_ = std::make_unique<preview::SyncController>(
-        session_, [this](preview::Point point) { moveNative(point); },
+        session_,
+        [this](preview::Point point, bool retry) { moveNative(point, retry); },
         [this] { return nativeReady(); },
         [this](bool ok) { completeSync(ok); });
     syncTimer_.setInterval(8);

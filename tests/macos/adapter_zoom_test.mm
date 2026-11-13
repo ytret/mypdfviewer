@@ -1,5 +1,7 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
+#include "platform/macos/page_raster.h"
+#include "platform/macos/read_only_pdf_view.h"
 
 using namespace adapter_test;
 
@@ -493,4 +495,76 @@ void AdapterTest::scrollClipsToPane() {
     };
     QVERIFY(magenta(image.pixel(x, top + qRound(8 * scale))));
     QVERIFY(!magenta(image.pixel(x, top - qRound(8 * scale))));
+}
+
+void AdapterTest::interactiveZoomStaysSharp() {
+    QTemporaryDir temp;
+    const auto path = temp.filePath("sharp-zoom.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture(false, 2,
+                       "0.1 0.8 0.1 rg 0 0 600 800 re f\n"
+                       "0 0 0 rg 0 400 600 2 re f\n"));
+    file.close();
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 950, 850);
+    auto *pdf = static_cast<ReadOnlyPDFView *>(native(tab->view()));
+    const double backing = pdf.window.backingScaleFactor;
+    for (bool inverted : {false, true}) {
+        tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                    : AppearanceMode::Normal);
+        for (double initial : {2.0, 10.0}) {
+            QVERIFY(tab->navigate(
+                {{0, {.2, .3}}, ZoomState{ZoomMode::Manual, initial}}));
+            QVERIFY(waitForPreviewHidden(pdf));
+            ResizePreview *preview = [[ResizePreview alloc]
+                initWithPDFView:pdf
+                          state:tab->view()->captureState()];
+            QVERIFY(preview);
+            const NSPoint point =
+                NSMakePoint(NSMidX(pdf.bounds), NSMidY(pdf.bounds));
+            // Small changes reuse the raster bucket; larger changes must
+            // refresh it in either direction without losing device density.
+            for (double factor : {1.02, 1.03, 1.6, .7}) {
+                [preview zoomTo:initial * factor around:point];
+                NSUInteger count = 0;
+                for (CALayer *paper in preview.layer.sublayers) {
+                    for (CALayer *tile in paper.sublayers) {
+                        CGImageRef image = (__bridge CGImageRef)tile.contents;
+                        QVERIFY(image);
+                        const double width = CGImageGetWidth(image);
+                        const double height = CGImageGetHeight(image);
+                        CFDataRef pixels = CGDataProviderCopyData(
+                            CGImageGetDataProvider(image));
+                        QVERIFY(pixels);
+                        const QImage bitmap(CFDataGetBytePtr(pixels),
+                                            int(width), int(height),
+                                            CGImageGetBytesPerRow(image),
+                                            QImage::Format_ARGB32);
+                        const auto color =
+                            bitmap.pixelColor(int(width) / 2, int(height) / 2);
+                        CFRelease(pixels);
+                        QVERIFY(inverted ? color.red() > color.green() + 50
+                                         : color.green() > color.red() + 50);
+                        QVERIFY(width <= tilePixels + 1);
+                        QVERIFY(height <= tilePixels + 1);
+                        const double densityX = width *
+                                                tile.contentsRect.size.width /
+                                                NSWidth(tile.frame);
+                        const double densityY = height *
+                                                tile.contentsRect.size.height /
+                                                NSHeight(tile.frame);
+                        QVERIFY(densityX >= backing - .001);
+                        QVERIFY(densityY >= backing - .001);
+                        QVERIFY(densityX <= backing * std::sqrt(2.0) + .001);
+                        ++count;
+                    }
+                }
+                QVERIFY(count > 0);
+            }
+        }
+    }
 }
