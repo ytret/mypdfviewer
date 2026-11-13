@@ -3,6 +3,7 @@
 #include "app/application_controller.h"
 #include "main_window.h"
 #include "pdf_view.h"
+#include "test_display.h"
 #include "ui/tab_controller.h"
 
 #include "navigation/outline_model.h"

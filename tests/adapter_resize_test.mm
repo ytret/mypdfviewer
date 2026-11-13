@@ -27,7 +27,7 @@ void AdapterTest::reloadBannerLayout() {
         if (label->text().startsWith("Could not update")) message = label;
     QVERIFY(message);
     for (const QSize size : {QSize(700, 450), QSize(1100, 900)}) {
-        window->resize(size);
+        resizeTestWindow(window, size);
         QTest::qWait(30);
         QVERIFY(message->isVisible());
         QVERIFY(message->parentWidget()->height() < tab->height() / 4);
@@ -51,12 +51,12 @@ void AdapterTest::resizeReadingAnchor() {
     auto revision = preparePdfDocumentBytes(fixture(), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(1100, 700);
+    resizeTestWindow(&window, 1100, 700);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     auto *pdf = native(view.get());
     for (int page : {1, 2}) { // Ordinary and rotated/cropped pages.
@@ -78,7 +78,7 @@ void AdapterTest::resizeReadingAnchor() {
             pageRect().size.width / clip.bounds.size.width;
         for (int cycle = 0; cycle < 6; ++cycle) {
             for (int width : {950, 850, 750, 920, 1100}) {
-                window.resize(width, 700);
+                resizeTestWindow(&window, width, 700);
                 // The opaque preview covers native layout until the
                 // controlled resize handoff confirms drawable pages.
                 QTRY_VERIFY(previewSurface(pdf).hidden);
@@ -132,16 +132,16 @@ void AdapterTest::liveResizeFitWidth() {
         preparePdfDocumentBytes(fixture(false, 2, drawing), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 580);
+    resizeTestWindow(&window, 880, 580);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     NSView *host = native(view.get()).superview;
     for (bool inverted : {false, true}) {
-        window.resize(880, 580);
+        resizeTestWindow(&window, 880, 580);
         view->setInverted(inverted);
         auto *pdf = native(view.get());
         view->restoreState(
@@ -195,7 +195,7 @@ void AdapterTest::liveResizeFitWidth() {
         verifyImage(true);
         [pdf viewWillStartLiveResize];
         for (int width : {883, 1050, 1047, 760, 880, 1020}) {
-            window.resize(width, 580);
+            resizeTestWindow(&window, width, 580);
             QVERIFY(NSEqualSizes(pdf.frame.size, startSize));
             verifyImage(false);
         }
@@ -213,18 +213,18 @@ void AdapterTest::liveResizeManualZoom() {
     auto revision = preparePdfDocumentBytes(fixture(false, 4000), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 580);
+    resizeTestWindow(&window, 880, 580);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     QVERIFY(!view->testAttribute(Qt::WA_NativeWindow));
     PDFView *pdf = native(view.get());
     NSView *host = pdf.superview;
     for (double scale : {.75, 2.22}) {
-        window.resize(880, 580);
+        resizeTestWindow(&window, 880, 580);
         QSignalSpy changed(view.get(), &PdfView::stateChanged);
         constexpr int index = 1000;
         view->restoreState({{index, {.3, .35}},
@@ -243,7 +243,7 @@ void AdapterTest::liveResizeManualZoom() {
         NSRect previewRect = NSZeroRect;
         for (const auto size : {QSize(880, 510), QSize(420, 510),
                                 QSize(930, 545), QSize(1050, 670)}) {
-            window.resize(size);
+            resizeTestWindow(&window, size);
             QVERIFY(NSEqualSizes(pdf.frame.size, initialSize));
             QCOMPARE(pdf.scaleFactor, scale);
             const auto pane = [host convertRect:host.bounds toView:nil];
@@ -287,7 +287,7 @@ void AdapterTest::liveResizeContentsDivider() {
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     auto *window = application_->windowFor(tab);
-    window->resize(1100, 700);
+    resizeTestWindow(window, 1100, 700);
     QTRY_VERIFY(tab->view()->isReady());
     if (!tab->sidebarVisible()) tab->toggleSidebar();
     auto *splitter = tab->findChild<QSplitter *>();
@@ -352,7 +352,7 @@ void AdapterTest::tocResizeDoesNotScanTheWholeOutline() {
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     auto *window = application_->windowFor(tab);
-    window->resize(1100, 700);
+    resizeTestWindow(window, 1100, 700);
     QTRY_VERIFY(tab->view()->isReady());
     if (!tab->sidebarVisible()) tab->toggleSidebar();
     auto *tree = tab->findChild<QTreeView *>();
@@ -406,12 +406,12 @@ void AdapterTest::liveResizeFitPage() {
     auto revision = preparePdfDocumentBytes(fixture(false, 2), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 580);
+    resizeTestWindow(&window, 880, 580);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     QSignalSpy changed(view.get(), &PdfView::stateChanged);
     view->restoreState(
@@ -425,7 +425,7 @@ void AdapterTest::liveResizeFitPage() {
     NSRect previewPage = NSZeroRect;
     for (const auto size :
          {QSize(405, 780), QSize(960, 530), QSize(830, 620)}) {
-        window.resize(size);
+        resizeTestWindow(&window, size);
         QVERIFY(NSEqualSizes(pdf.frame.size, initialSize));
         QCOMPARE(pdf.scaleFactor, initialScale);
         NSView *preview = host.subviews.lastObject;
@@ -463,12 +463,12 @@ void AdapterTest::liveResizeAfterScroll() {
         preparePdfDocumentBytes(fixture(false, 6, drawing), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 700);
+    resizeTestWindow(&window, 880, 700);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     QSignalSpy changed(view.get(), &PdfView::stateChanged);
     view->restoreState(
@@ -540,14 +540,14 @@ void AdapterTest::liveResizeAfterScroll() {
     const NSSize initialFrame = pdf.frame.size;
     const double scale = pdf.window.backingScaleFactor;
     [pdf viewWillStartLiveResize];
-    window.resize(880, 640);
+    resizeTestWindow(&window, 880, 640);
     QVERIFY(NSEqualSizes(pdf.frame.size, initialFrame));
     const auto anchor = view->captureState().anchor;
     QCOMPARE(anchor.page, 0);
     // The green band starts 288 points below the crop-box top.
     const double expected = (288.0 - anchor.position.y() * 800.0) * scale;
     for (const int height : {760, finalHeight}) {
-        window.resize(880, height);
+        resizeTestWindow(&window, 880, height);
         QVERIFY(NSEqualSizes(pdf.frame.size, initialFrame));
         // AppKit can nudge the hidden overlay while it flashes scroller
         // knobs, so allow one knob-flash step of slack.
@@ -589,7 +589,7 @@ void AdapterTest::scrollingPastPrefetchedPages() {
     if (tab->view()->pageCount() < 8350)
         QSKIP("The jump uses pages around 8300 of the ARM manual");
     auto *window = application_->windowFor(tab);
-    window->resize(655, 832);
+    resizeTestWindow(window, 655, 832);
     activateNativeWindow(window);
     auto *center = NSNotificationCenter.defaultCenter;
     for (bool inverted : {false, true}) {
@@ -657,7 +657,7 @@ void AdapterTest::scrollingAcrossPageGap() {
     if (tab->view()->pageCount() < 4000)
         QSKIP("Bounds coalescing is for large documents");
     auto *window = application_->windowFor(tab);
-    window->resize(1380, 980);
+    resizeTestWindow(window, 1380, 980);
     activateNativeWindow(window);
     tab->setAppearance(AppearanceMode::Inverted);
     constexpr int page = 15;

@@ -82,6 +82,7 @@ add_library(reader_shell STATIC
     src/ui/outline_tree.cpp src/ui/outline_tree.h
     src/ui/tab_controller.cpp src/ui/tab_controller.h
     src/main_window.cpp src/main_window.h
+    src/app/window_preparation.cpp src/app/window_preparation.h
     ${APPLICATION_EVENTS}
 )
 add_dependencies(reader_shell build_info)
@@ -143,9 +144,12 @@ if(BUILD_TESTING)
     target_link_libraries(navigation_test PRIVATE reader_shell Qt6::Test)
     add_test(NAME navigation_logic COMMAND navigation_test)
     if(APPLE)
+        option(MYPDFVIEWER_ENABLE_INTERACTIVE_TESTS
+            "Register the native macOS adapter suite with CTest" OFF)
         qt_add_executable(adapter_test
-            tests/adapter_test.h tests/adapter_fixture.h
-            tests/adapter_fixture.mm
+            tests/adapter_test.h tests/adapter_main.mm
+            tests/adapter_fixture.h tests/adapter_fixture.mm
+            tests/test_display.h tests/test_display.mm
             tests/adapter_capture_test.mm
             tests/adapter_cursor_test.mm
             tests/adapter_documents_test.mm
@@ -157,20 +161,26 @@ if(BUILD_TESTING)
             tests/adapter_zoom_test.mm)
         target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
         target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test "-framework ScreenCaptureKit" "-framework CoreMedia" "-framework CoreVideo")
-        add_test(NAME cursor_first_open COMMAND adapter_test browseCursorOnFirstOpen)
-        set_tests_properties(cursor_first_open PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
-        add_test(NAME preview_surface COMMAND adapter_test siblingPreviewHost darkPageEdges overlayScrollLifecycle pageNumberFollowsWheelScroll lowZoomNativeHandoff scrollingToMiddleZoom commandWheelZoom)
-        add_test(NAME preview_text_handoff COMMAND adapter_test highZoomTextHandoff endTextHandoff)
-        set_tests_properties(preview_text_handoff PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-        add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor liveResizeFitWidth liveResizeManualZoom liveResizeContentsDivider liveResizeFitPage liveResizeAfterScroll zoomedCropsStaySharp browsePanAfterZoom browseCursorAfterFill browseLinkCursor browseLinkCursorZoomed scrollClipsToPane renderingPixels pageImageBudget lateThumbnail highZoomScrollPreviews pdfkitReadiness)
-        add_test(NAME application_shell COMMAND adapter_test applicationShell fileDropOverPdfPane failedOpenAndLifecycle nativeMenuActivation aboutDialog)
-        add_test(NAME reading_navigation COMMAND adapter_test readingNavigation outlineFollowsReading toggleOutlineFollowing middleClickOutline outlineExpansionMenu largeOutlineExpansion pageLabelMetadata outlineMetadata nativeDocumentBackingLifetime)
-        add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery readingSnapshotLatency)
-        add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
-        set_tests_properties(file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
-        set_tests_properties(preview_surface PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
-        # The native suite covers every adapter behavior and runs long.
-        set_tests_properties(adapter_foundation PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
+        if(MYPDFVIEWER_ENABLE_INTERACTIVE_TESTS)
+            add_test(NAME cursor_first_open COMMAND adapter_test browseCursorOnFirstOpen)
+            set_tests_properties(cursor_first_open PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE LABELS interactive)
+            add_test(NAME preview_surface COMMAND adapter_test siblingPreviewHost darkPageEdges overlayScrollLifecycle pageNumberFollowsWheelScroll lowZoomNativeHandoff scrollingToMiddleZoom commandWheelZoom)
+            add_test(NAME preview_text_handoff COMMAND adapter_test highZoomTextHandoff endTextHandoff)
+            set_tests_properties(preview_text_handoff PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
+            add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor liveResizeFitWidth liveResizeManualZoom liveResizeContentsDivider liveResizeFitPage liveResizeAfterScroll zoomedCropsStaySharp browsePanAfterZoom browseCursorAfterFill browseLinkCursor browseLinkCursorZoomed scrollClipsToPane renderingPixels pageImageBudget lateThumbnail highZoomScrollPreviews pdfkitReadiness)
+            add_test(NAME application_shell COMMAND adapter_test applicationShell fileDropOverPdfPane failedOpenAndLifecycle nativeMenuActivation aboutDialog)
+            add_test(NAME reading_navigation COMMAND adapter_test readingNavigation outlineFollowsReading toggleOutlineFollowing middleClickOutline outlineExpansionMenu largeOutlineExpansion pageLabelMetadata outlineMetadata nativeDocumentBackingLifetime)
+            add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery readingSnapshotLatency)
+            add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
+            set_tests_properties(file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS interactive)
+            set_tests_properties(preview_surface PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
+            # The native suite covers every adapter behavior and runs long.
+            set_tests_properties(adapter_foundation PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE LABELS interactive)
+        else()
+            message(STATUS
+                "Native adapter suite built but not registered with CTest; "
+                "configure with -DMYPDFVIEWER_ENABLE_INTERACTIVE_TESTS=ON")
+        endif()
     else()
         qt_add_executable(linux_adapter_test tests/linux_adapter_test.cpp)
         target_link_libraries(linux_adapter_test PRIVATE reader_shell Qt6::Test)

@@ -13,7 +13,7 @@ void AdapterTest::browseCursorOnFirstOpen() {
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     auto *window = application_->windowFor(tab);
-    window->resize(880, 700);
+    resizeTestWindow(window, 880, 700);
     // Do not use activateNativeWindow: a second activation can repair the
     // cursor tracking that this test needs to exercise on the first open.
     // Let AppKit process the initial activation in its native event loop.
@@ -47,9 +47,7 @@ void AdapterTest::browseCursorOnFirstOpen() {
                                                          fromPage:page]
                                          toView:nil];
         const NSPoint screen = [pdf.window convertPointToScreen:point];
-        QCursor::setPos(
-            qRound(screen.x),
-            qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+        QCursor::setPos(qtPointFromScreenPoint(screen.x, screen.y));
         QTest::qWait(20);
         [pdf.window
             sendEvent:[NSEvent mouseEventWithType:NSEventTypeMouseMoved
@@ -92,7 +90,7 @@ void AdapterTest::browseCursorAfterFill() {
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     auto *window = application_->windowFor(tab);
-    window->resize(880, 700);
+    resizeTestWindow(window, 880, 700);
     activateNativeWindow(window);
     QTRY_VERIFY(tab->view()->isReady());
     auto *pdf = native(tab->view());
@@ -109,9 +107,7 @@ void AdapterTest::browseCursorAfterFill() {
                                                          fromPage:page]
                                          toView:nil];
         const NSPoint screen = [pdf.window convertPointToScreen:point];
-        QCursor::setPos(
-            qRound(screen.x),
-            qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+        QCursor::setPos(qtPointFromScreenPoint(screen.x, screen.y));
         [NSApp sendEvent:[NSEvent mouseEventWithType:type
                                             location:point
                                        modifierFlags:0
@@ -159,12 +155,12 @@ void AdapterTest::browseLinkCursor() {
     auto revision = preparePdfDocumentBytes(fixture(false, 6), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 700);
+    resizeTestWindow(&window, 880, 700);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     view->restoreState(
         {{0, {0.1, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
@@ -197,9 +193,7 @@ void AdapterTest::browseLinkCursor() {
     // viewport rather than the preview drawn over it.
     auto sendMouse = [&](NSEventType type, NSPoint point) {
         const NSPoint screen = [pdf.window convertPointToScreen:point];
-        QCursor::setPos(
-            qRound(screen.x),
-            qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+        QCursor::setPos(qtPointFromScreenPoint(screen.x, screen.y));
         QTest::qWait(20);
         [pdf.window sendEvent:mouseEvent(type, point)];
     };
@@ -212,9 +206,7 @@ void AdapterTest::browseLinkCursor() {
     const QPoint savedCursor = QCursor::pos();
     auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
     const NSPoint centerScreen = [pdf.window convertPointToScreen:paneCenter];
-    QCursor::setPos(
-        qRound(centerScreen.x),
-        qRound(NSMaxY(NSScreen.screens.firstObject.frame) - centerScreen.y));
+    QCursor::setPos(qtPointFromScreenPoint(centerScreen.x, centerScreen.y));
     QTest::qWait(50);
 
     // /Dest link, then the read-only form widget, then bare paper.
@@ -232,9 +224,7 @@ void AdapterTest::browseLinkCursor() {
     // A delayed preview handoff must not reclaim the cursor after leaving
     // the PDF pane, even if the last delivered move was over a link.
     const NSRect frame = pdf.window.frame;
-    QCursor::setPos(qRound(NSMidX(frame)),
-                    qRound(NSMaxY(NSScreen.screens.firstObject.frame) -
-                           NSMaxY(frame) + 10));
+    QCursor::setPos(qtPointFromScreenPoint(NSMidX(frame), NSMaxY(frame) - 10));
     QTest::qWait(30);
     [NSCursor.arrowCursor set];
     [pdf refreshHoverArea];
@@ -341,12 +331,12 @@ void AdapterTest::browseLinkCursorZoomed() {
     auto revision = preparePdfDocumentBytes(fixture(false, 6), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 700);
+    resizeTestWindow(&window, 880, 700);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     view->restoreState(
         {{0, {0, .1}}, {ZoomMode::Manual, 3}, AppearanceMode::Normal});
@@ -373,9 +363,7 @@ void AdapterTest::browseLinkCursorZoomed() {
     auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
     auto sendMouse = [&](NSEventType type, NSPoint point) {
         const NSPoint screen = [pdf.window convertPointToScreen:point];
-        QCursor::setPos(
-            qRound(screen.x),
-            qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+        QCursor::setPos(qtPointFromScreenPoint(screen.x, screen.y));
         QTest::qWait(20);
         [pdf.window sendEvent:mouseEvent(type, point)];
     };
@@ -430,12 +418,12 @@ void AdapterTest::browsePanAfterZoom() {
     auto revision = preparePdfDocumentBytes(fixture(false, 6), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 700);
+    resizeTestWindow(&window, 880, 700);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     view->restoreState(
         {{0, {0, .3}}, {ZoomMode::Manual, 6.0}, AppearanceMode::Normal});
@@ -480,9 +468,7 @@ void AdapterTest::browsePanAfterZoom() {
     const QPoint savedCursor = QCursor::pos();
     auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
     const NSPoint screenPoint = [pdf.window convertPointToScreen:start];
-    QCursor::setPos(
-        qRound(screenPoint.x),
-        qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screenPoint.y));
+    QCursor::setPos(qtPointFromScreenPoint(screenPoint.x, screenPoint.y));
     QTest::qWait(50);
     [pdf.window sendEvent:mouseEvent(NSEventTypeMouseMoved, start)];
     const auto anchorBefore = view->captureState().anchor;
@@ -535,7 +521,7 @@ void AdapterTest::keyboard() {
     file.close();
     auto &controller = *application_;
     MainWindow &window = *controller.createWindow();
-    window.show();
+    showTestWindow(&window);
     window.activateWindow();
     window.raise();
     QVERIFY(window.openFile(path));

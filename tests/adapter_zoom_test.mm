@@ -42,7 +42,7 @@ void AdapterTest::commandWheelZoom() {
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
-    window->resize(950, 850);
+    resizeTestWindow(window, 950, 850);
     activateNativeWindow(window);
     tab->setAppearance(inverted ? AppearanceMode::Inverted
                                 : AppearanceMode::Normal);
@@ -198,7 +198,7 @@ void AdapterTest::scrollingToMiddleZoom() {
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
-    window->resize(950, 850);
+    resizeTestWindow(window, 950, 850);
     activateNativeWindow(window);
     tab->setAppearance(inverted ? AppearanceMode::Inverted
                                 : AppearanceMode::Normal);
@@ -290,7 +290,7 @@ void AdapterTest::scrollClipsToPane() {
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
-    window->resize(900, 650);
+    resizeTestWindow(window, 900, 650);
     activateNativeWindow(window);
     QVERIFY(tab->navigate({{0, {0, .2}}, ZoomState{ZoomMode::Manual, 2.22}}));
     auto *pdf = native(tab->view());

@@ -4,6 +4,11 @@
 
 using namespace adapter_test;
 
+void AdapterTest::init() {
+    QVERIFY2(adapter_test::testDisplayIsAvailable(),
+             qPrintable(adapter_test::testDisplayDescription()));
+}
+
 void AdapterTest::initTestCase() {
     application_ = std::make_unique<ApplicationController>();
     // A test executable is not launched by Finder as a foreground .app.
@@ -327,7 +332,7 @@ void AdapterTest::largeDocumentAcceptance() {
     QVERIFY(search->text().isEmpty());
     tab->view()->fitWidth();
     for (int width : {1080, 973, 972, 811, 812, 1080}) {
-        window->resize(width, 760);
+        resizeTestWindow(window, width, 760);
         QTest::qWait(40);
         auto *nativeView = native(tab->view());
         auto *scroll = scrollSurface(nativeView);
@@ -435,8 +440,8 @@ void AdapterTest::foundation() {
     QCOMPARE(revision->outline()[0].destination->zoom->factor, 1.5);
 
     QWidget first, second;
-    first.resize(620, 500);
-    second.resize(720, 550);
+    resizeTestWindow(&first, 620, 500);
+    resizeTestWindow(&second, 720, 550);
     auto *tabs = new QTabWidget(&first);
     auto *layout = new QVBoxLayout(&first);
     layout->addWidget(tabs);
@@ -448,8 +453,8 @@ void AdapterTest::foundation() {
     QVERIFY(b->attachRevision(revision, error));
     QSignalSpy changes(a.get(), &PdfView::stateChanged);
     QSignalSpy ready(a.get(), &PdfView::readyForRestore);
-    first.show();
-    second.show();
+    showTestWindow(&first);
+    showTestWindow(&second);
     QTRY_VERIFY(a->isReady());
     QTRY_VERIFY(b->isReady());
     QCOMPARE(ready.count(), 1);
@@ -493,12 +498,12 @@ void AdapterTest::foundation() {
     a->fitWidth();
     QTRY_COMPARE(a->captureState().zoom.mode, ZoomMode::FitWidth);
     const double oldScale = a->scaleFactor();
-    first.resize(920, 500);
+    resizeTestWindow(&first, 920, 500);
     QTRY_VERIFY(a->scaleFactor() > oldScale + 0.1);
     // Stop at many intermediate widths, in both directions. A settled fit
     // must not leave the document wider than its final native viewport.
     for (int width : {919, 817, 816, 703, 702, 581, 582, 704, 818, 920}) {
-        first.resize(width, 500);
+        resizeTestWindow(&first, width, 500);
         QTest::qWait(30);
         auto *scroll = [na.documentView enclosingScrollView];
         QTRY_VERIFY(na.documentView.frame.size.width <=
@@ -554,9 +559,7 @@ void AdapterTest::foundation() {
     const QPoint savedCursor = QCursor::pos();
     auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
     const NSPoint screenPoint = [na.window convertPointToScreen:panStart];
-    QCursor::setPos(
-        qRound(screenPoint.x),
-        qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screenPoint.y));
+    QCursor::setPos(qtPointFromScreenPoint(screenPoint.x, screenPoint.y));
     QTest::qWait(50);
     [NSCursor.arrowCursor set];
     sendMouse(NSEventTypeMouseMoved, panStart);
@@ -706,5 +709,3 @@ void AdapterTest::foundation() {
     a.reset(); // queued callbacks must not touch the destroyed view.
     QTest::qWait(30);
 }
-
-QTEST_MAIN(AdapterTest)

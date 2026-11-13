@@ -19,7 +19,7 @@ void AdapterTest::endTextHandoff() {
                                                               : realDocument);
     QVERIFY(tab);
     auto *window = application_->windowFor(tab);
-    window->resize(1095, 923);
+    resizeTestWindow(window, 1095, 923);
     QTRY_VERIFY(tab->view()->isReady());
     activateNativeWindow(window);
     auto *pdf = native(tab->view());
@@ -148,7 +148,7 @@ void AdapterTest::highZoomTextHandoff() {
         const int index = inverted ? 26 : 25;
         for (QSize size :
              {QSize(750, 923), QSize(1095, 923), QSize(1095, 600)}) {
-            window->resize(size);
+            resizeTestWindow(window, size);
             QTest::qWait(150);
             for (double zoom :
                  {2.1, 2.5, 2.97, 3.0, std::nextafter(3.0, 0.0), 4.0}) {
@@ -395,12 +395,12 @@ void AdapterTest::zoomedCropsStaySharp() {
         preparePdfDocumentBytes(fixture(false, 6, drawing), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(880, 700);
+    resizeTestWindow(&window, 880, 700);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     QSignalSpy changed(view.get(), &PdfView::stateChanged);
     view->restoreState(
@@ -590,7 +590,7 @@ void AdapterTest::lateThumbnail() {
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     auto *window = application_->windowFor(tab);
-    window->resize(1095, 923);
+    resizeTestWindow(window, 1095, 923);
     activateNativeWindow(window);
     QTRY_VERIFY(tab->view()->isReady());
     tab->setAppearance(inverted ? AppearanceMode::Inverted
@@ -692,7 +692,7 @@ void AdapterTest::lowZoomNativeHandoff() {
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
-    window->resize(950, 850);
+    resizeTestWindow(window, 950, 850);
     activateNativeWindow(window);
     const int middle = tab->view()->pageCount() > 8350 ? 8344 : 10;
     for (int page : {middle, 0, tab->view()->pageCount() - 1}) {
@@ -737,7 +737,7 @@ void AdapterTest::darkPageEdges() {
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
-    window->resize(1250, 800);
+    resizeTestWindow(window, 1250, 800);
     activateNativeWindow(window);
     tab->setAppearance(AppearanceMode::Inverted);
     QVERIFY(tab->navigate({{1, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));

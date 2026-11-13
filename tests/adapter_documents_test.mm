@@ -91,12 +91,12 @@ void AdapterTest::pdfkitReadiness() {
     auto revision = preparePdfDocumentBytes(readinessFixture(200), 1, error);
     QVERIFY2(revision, qPrintable(error));
     QWidget window;
-    window.resize(900, 760);
+    resizeTestWindow(&window, 900, 760);
     auto view = createPdfView();
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(view.get());
     QVERIFY(view->attachRevision(revision, error));
-    window.show();
+    showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     activateNativeWindow(&window);
     PDFView *pdf = native(view.get());
@@ -467,7 +467,7 @@ void AdapterTest::invertedPageTransitions() {
         QSKIP("Page transitions need the contents and SIMD instruction "
               "descriptions");
     auto *window = application_->windowFor(tab);
-    window->resize(1095, 923);
+    resizeTestWindow(window, 1095, 923);
     activateNativeWindow(window);
     tab->setAppearance(AppearanceMode::Inverted);
     auto *pdf = native(tab->view());
@@ -533,8 +533,8 @@ void AdapterTest::outlineExpansionMenu() {
     document->outline = std::make_shared<OutlineModel>(document->revision);
     DocumentRegistry registry;
     TabController tab(document, registry);
-    tab.resize(900, 700);
-    tab.show();
+    resizeTestWindow(&tab, 900, 700);
+    showTestWindow(&tab);
     if (!tab.sidebarVisible()) tab.toggleSidebar();
     auto *tree = tab.findChild<QTreeView *>();
     QVERIFY(tree);
@@ -679,7 +679,7 @@ void AdapterTest::largeOutlineExpansion() {
     document->outline = std::make_shared<OutlineModel>(revision);
     document->loadAttempted = true;
     auto *window = application_->createWindow();
-    window->resize(1000, 700);
+    resizeTestWindow(window, 1000, 700);
     auto &tab = *new TabController(document, application_->registry());
     window->insertTab(&tab);
     window->selectTab(&tab);
@@ -1144,13 +1144,13 @@ void AdapterTest::readingNavigation() {
     action("Fit page")->trigger();
     QTRY_COMPARE(view->captureState().zoom.mode, ZoomMode::FitPage);
     auto scale = view->scaleFactor();
-    window->resize(900, 650);
+    resizeTestWindow(window, 900, 650);
     QTRY_VERIFY(std::abs(view->scaleFactor() - scale) > .01);
     QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitPage);
     action("Fit width")->trigger();
     QTRY_COMPARE(view->captureState().zoom.mode, ZoomMode::FitWidth);
     scale = view->scaleFactor();
-    window->resize(1200, 850);
+    resizeTestWindow(window, 1200, 850);
     QTRY_VERIFY(std::abs(view->scaleFactor() - scale) > .01);
     QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitWidth);
     native(view).scaleFactor = 1.33;

@@ -32,6 +32,7 @@ class AdapterTest : public QObject {
 
     void readingSnapshotLatency();
 
+    void init();
     void initTestCase();
     void cleanup();
     void cleanupTestCase();

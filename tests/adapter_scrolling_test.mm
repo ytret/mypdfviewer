@@ -335,7 +335,7 @@ void AdapterTest::sustainedScrolling() {
     if (tab->view()->pageCount() < 4500)
         QSKIP("Sustained scrolling needs a large manual");
     auto *window = application_->windowFor(tab);
-    window->resize(1450, 980);
+    resizeTestWindow(window, 1450, 980);
     activateNativeWindow(window);
     qInfo() << "Sustained scroll display maximum Hz"
             << native(tab->view()).window.screen.maximumFramesPerSecond;
@@ -349,8 +349,8 @@ void AdapterTest::sustainedScrolling() {
         const bool towardEnd = (run - 10) % 4 < 2;
         const bool contents = run == 8 || run == 9;
         const bool reportedSection = run >= 6;
-        if (run == 6) window->resize(1380, 980);
-        if (run == 10) window->resize(655, 832);
+        if (run == 6) resizeTestWindow(window, 1380, 980);
+        if (run == 10) resizeTestWindow(window, 655, 832);
         const bool inverted = run % 2 != 0;
         const bool fast = run < 4;
         const bool slow = !fast && !reportedSection && !narrow;
@@ -552,7 +552,7 @@ void AdapterTest::scrollingBetweenSwipes() {
     if (tab->view()->pageCount() < 8350)
         QSKIP("The swipe sequence needs page 8345 of the ARM manual");
     auto *window = application_->windowFor(tab);
-    window->resize(1380, 980);
+    resizeTestWindow(window, 1380, 980);
     activateNativeWindow(window);
     tab->setAppearance(AppearanceMode::Inverted);
     constexpr int page = 8344;
@@ -619,7 +619,7 @@ void AdapterTest::preparedScrollPagePixels() {
     if (tab->view()->pageCount() < 14600)
         QSKIP("Prepared page checks use the ARM manual's register tables");
     auto *window = application_->windowFor(tab);
-    window->resize(narrowWindow ? QSize(655, 832) : QSize(1380, 980));
+    resizeTestWindow(window, narrowWindow ? QSize(655, 832) : QSize(1380, 980));
     activateNativeWindow(window);
     auto *entry = window->findChild<QLineEdit *>("pageEntry");
     QVERIFY(entry);

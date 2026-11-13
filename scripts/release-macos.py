@@ -71,6 +71,7 @@ def main():
         build,
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_TESTING=ON",
+        "-DMYPDFVIEWER_ENABLE_INTERACTIVE_TESTS=ON",
         f"-DMYPDFVIEWER_VERSION={args.version}",
         f"-DMYPDFVIEWER_BUILD_NUMBER={args.build_number}",
     ]

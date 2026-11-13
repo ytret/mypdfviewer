@@ -3,6 +3,7 @@
 #include "main_window.h"
 #include "platform/application_events.h"
 #include "ui/tab_controller.h"
+#include "window_preparation.h"
 #include <QApplication>
 #include <QFileDialog>
 #include <QFileOpenEvent>
@@ -95,6 +96,7 @@ MainWindow *ApplicationController::createWindow() {
 #endif
         });
     });
+    window_preparation::prepare(window);
     window->show();
     window->raise();
     window->activateWindow();
@@ -143,6 +145,7 @@ void ApplicationController::addAboutAction(QMenuBar *menuBar) {
         dialog->setText(text);
         dialog->setStandardButtons(QMessageBox::Ok);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
+        window_preparation::prepare(dialog);
         dialog->show();
     });
 }

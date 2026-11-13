@@ -498,7 +498,7 @@ void AdapterTest::appearancePersistence() {
     QVERIFY(application_->transferTab(duplicate, second));
     duplicate = second->activeTab();
     QTRY_VERIFY(duplicate->view()->isReady());
-    second->resize(930, 710);
+    resizeTestWindow(second, 930, 710);
     QVERIFY(application_->checkpoint());
     restart();
     QCOMPARE(application_->windows().size(), 2);
@@ -609,8 +609,18 @@ void AdapterTest::restorationRecovery() {
     QVERIFY(store.write(seed, error));
     application_.reset();
     application_ = std::make_unique<ApplicationController>();
-    application_->startPersistence(data);
-    auto *window = application_->windows().first();
+    MainWindow *window = nullptr;
+    {
+        // Production recovery must remain visible exactly as implemented.
+        // Suspend fixture placement until its primary-screen clamp is checked,
+        // then move the fixture to the selected display for later interaction.
+        TestWindowPlacementSuspension suspension;
+        application_->startPersistence(data);
+        window = application_->windows().first();
+        QVERIFY(QGuiApplication::primaryScreen()->availableGeometry().contains(
+            window->geometry().center()));
+    }
+    placeTestWindow(window);
     auto tabs = window->tabs();
     QCOMPARE(tabs.size(), 4);
     QCOMPARE(tabs[0]->id(), a.id);
@@ -622,8 +632,6 @@ void AdapterTest::restorationRecovery() {
     QVERIFY(!tabs[1]->document()->loadAttempted);
     QVERIFY(!tabs[3]->view());
     QVERIFY(!tabs[3]->document()->loadAttempted);
-    QVERIFY(QGuiApplication::primaryScreen()->availableGeometry().contains(
-        window->geometry().center()));
     QTRY_VERIFY(tabs[2]->view()->isReady());
     QTRY_COMPARE(tabs[2]->captureState().anchor.page, 2);
     // Finder/CLI opens use the same identity and choose the latest
