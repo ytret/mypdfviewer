@@ -140,15 +140,24 @@ void AdapterTest::pageNumberFollowsWheelScroll() {
         [overlay scrollWheel:event];
         CFRelease(cg);
     };
-    // Reading chrome is driven by the logical offset once the session
-    // settles into PreviewIdle, so the toolbar page number has to follow a
-    // plain wheel scroll without any click on the page.
+    auto *entry =
+        application_->windowFor(tab)->findChild<QLineEdit *>("pageEntry");
+    QVERIFY(entry);
+    auto verifyPage = [&] {
+        QCOMPARE(entry->text(),
+                 tab->view()
+                     ->revision()
+                     ->pageLabels()[tab->captureState().anchor.page]);
+    };
+    // Check every wheel step while input keeps the session active, before
+    // the idle tick can update the toolbar.
     for (int run = 0; run < 4; ++run) {
         QSignalSpy stateChanges(tab->view(), &PdfView::stateChanged);
         const int before = tab->captureState().anchor.page;
         for (int step = 0; step < 20; ++step) {
             wheel(-60);
             QTest::qWait(12);
+            verifyPage();
         }
         QTest::qWait(400);
         QVERIFY2(!stateChanges.isEmpty(),
@@ -158,9 +167,27 @@ void AdapterTest::pageNumberFollowsWheelScroll() {
         for (int step = 0; step < 20; ++step) {
             wheel(60);
             QTest::qWait(12);
+            verifyPage();
         }
         QTest::qWait(400);
     }
+
+    entry->setFocus();
+    QTRY_VERIFY(entry->hasFocus());
+    entry->selectAll();
+    QTest::keyClicks(entry, "#17");
+    QSignalSpy editingChanges(tab->view(), &PdfView::stateChanged);
+    const int beforeEditing = tab->captureState().anchor.page;
+    for (int step = 0; step < 20; ++step) {
+        wheel(-60);
+        QTest::qWait(12);
+        QCOMPARE(entry->text(), QString("#17"));
+    }
+    QVERIFY(tab->captureState().anchor.page > beforeEditing);
+    QVERIFY(!editingChanges.isEmpty());
+    tab->focusDocument();
+    QTRY_VERIFY(!entry->hasFocus());
+    verifyPage();
 }
 
 void AdapterTest::scrollingPixels() {

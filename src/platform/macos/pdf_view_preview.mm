@@ -129,11 +129,16 @@ void MacPdfView::overlayMoved() {
     }
     auto origin = overlay_.contentView.bounds.origin;
     const auto next = geometry_->clamp({origin.x, origin.y}, viewport());
+    const int previousPage = captureState().anchor.page;
     towardFirst_ = next.y < session_.offset().y;
     beginInput();
     session_.input(next, now());
     refreshPreview();
     scrollIdle_.start();
+    // Reading controls follow the logical viewport during input and momentum.
+    // Keep per-pixel movement quiet; the idle tick still checkpoints the final
+    // position even when scrolling stays on the same page.
+    if (captureState().anchor.page != previousPage) emit stateChanged();
 }
 
 void MacPdfView::setLogicalOffset(preview::Point p) {
