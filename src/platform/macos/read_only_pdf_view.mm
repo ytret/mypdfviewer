@@ -188,6 +188,14 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 }
 - (void)layout {
     [super layout];
+    // PDFKit can materialize neighboring paper layers after the handoff.
+    // Apply the appearance to those layers before they are composited too.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    alignNativePageEdges(self.documentView.layer,
+                         self.scaleFactor * self.window.backingScaleFactor,
+                         self.invertPageColors);
+    [CATransaction commit];
     NSScrollView *scroll = self.documentView.enclosingScrollView;
     scroll.scrollerStyle = NSScrollerStyleOverlay;
     scroll.verticalScroller.alphaValue = 0;

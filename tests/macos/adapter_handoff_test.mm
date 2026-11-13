@@ -756,12 +756,17 @@ void AdapterTest::lowZoomNativeHandoff() {
 
 void AdapterTest::darkPageEdges_data() {
     QTest::addColumn<double>("zoom");
-    for (double zoom : {.72, .913, 1.13, 1.137, 1.25})
-        QTest::newRow(qPrintable(QString::number(zoom))) << zoom;
+    QTest::addColumn<QSizeF>("pageSize");
+    for (const QSizeF size : {QSizeF(595.28, 792), QSizeF(1023.31, 595.276)})
+        for (double zoom : {.52, .72, .913, .96, 1.13, 1.137, 1.25, 3.95})
+            QTest::newRow(
+                qPrintable(QString("%1-%2").arg(size.width()).arg(zoom)))
+                << zoom << size;
 }
 
 void AdapterTest::darkPageEdges() {
     QFETCH(double, zoom);
+    QFETCH(QSizeF, pageSize);
     auto *hints = qApp->styleHints();
     const auto originalScheme = hints->colorScheme();
     const auto restore =
@@ -772,7 +777,8 @@ void AdapterTest::darkPageEdges() {
     QTemporaryDir temp;
     QFile file(temp.filePath("blank.pdf"));
     QVERIFY(file.open(QIODevice::WriteOnly));
-    file.write(fixture(false, 4, "", "Helvetica", {}, QSizeF(595.28, 792)));
+    file.write(fixture(false, 4, "1 1 1 rg 0 0 2000 2000 re f\n", "Helvetica",
+                       {}, pageSize));
     file.close();
 
     auto *tab = application_->openFile(file.fileName());
@@ -786,9 +792,43 @@ void AdapterTest::darkPageEdges() {
 
     auto *pdf = native(tab->view());
     QVERIFY(waitForPreviewHidden(pdf));
+    for (PDFPage *page in pdf.visiblePages)
+        page.displaysAnnotations = NO;
     QTest::qWait(150);
     const auto still = snapshot(pdf.superview);
     QVERIFY(!still.isNull());
+    // The paper fills are separate from the raster tiles. They must be dark
+    // even before a tile arrives or where its fractional edge leaves a gap.
+    auto checkPaper = [&](bool inverted) {
+        int checked = 0;
+        for (CALayer *page in pdf.documentView.layer.sublayers) {
+            if (![NSStringFromClass(page.class)
+                    isEqualToString:@"PDFPageLayer"])
+                continue;
+            if (!NSIntersectsRect(
+                    page.frame,
+                    pdf.documentView.enclosingScrollView.documentVisibleRect))
+                continue;
+            for (CALayer *child in page.sublayers) {
+                if (child.hidden || child.opacity == 0 ||
+                    !child.backgroundColor ||
+                    std::abs(NSWidth(child.bounds) - NSWidth(page.bounds)) >
+                        .01 ||
+                    std::abs(NSHeight(child.bounds) - NSHeight(page.bounds)) >
+                        .01)
+                    continue;
+                NSColor *color =
+                    [[NSColor colorWithCGColor:child.backgroundColor]
+                        colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                if (!color ||
+                    std::abs(color.redComponent - (inverted ? 0 : 1)) > .01)
+                    return false;
+                ++checked;
+            }
+        }
+        return checked > 0;
+    };
+    QVERIFY(checkPaper(true));
 
     NSScrollView *overlay = scrollSurface(pdf);
     CGEventRef cg =
@@ -803,13 +843,22 @@ void AdapterTest::darkPageEdges() {
     QCOMPARE(moving.pixelColor(moving.width() - 60, moving.height() / 2),
              still.pixelColor(still.width() - 60, still.height() / 2));
 
-    for (const auto &image : {still, moving})
-        for (int x = 40; x < image.width() - 40; ++x)
-            QVERIFY2(
-                qGray(image.pixel(x, image.height() / 2)) <=
-                    qGray(image.pixel(image.width() - 60, image.height() / 2)) +
-                        2,
-                "Inverted page has a bright edge");
+    for (const auto &image : {still, moving}) {
+        const auto background =
+            qGray(image.pixel(image.width() - 60, image.height() / 2));
+        for (int y = 24; y < image.height() - 24; ++y)
+            for (int x = 24; x < image.width() - 40; ++x)
+                QVERIFY2(qGray(image.pixel(x, y)) <=
+                             std::max(64, background + 2),
+                         qPrintable(QString("Bright page edge at %1,%2: %3")
+                                        .arg(x)
+                                        .arg(y)
+                                        .arg(qGray(image.pixel(x, y)))));
+    }
+    tab->setAppearance(AppearanceMode::Normal);
+    [pdf accessibilityHitTest:NSZeroPoint];
+    QVERIFY(waitForPreviewHidden(pdf));
+    QVERIFY(checkPaper(false));
 }
 
 void AdapterTest::siblingPreviewHost() {

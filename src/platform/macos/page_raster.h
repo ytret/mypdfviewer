@@ -36,7 +36,8 @@ void alignPageRasterTransform(CGContextRef context);
 // PDFKit's paper and tile layers independently cover a fractional last pixel,
 // leaving white paper visible beside inverted content. Clip the composed page
 // to the same whole-pixel extent used by the preview, without moving its text.
-void alignNativePageEdges(CALayer *root, double density);
+// Match native paper fills to the raster appearance as well.
+void alignNativePageEdges(CALayer *root, double density, bool inverted);
 
 void paintPageBitmap(CGContextRef context, size_t width, size_t height,
                      double scale, void (^draw)(CGContextRef));

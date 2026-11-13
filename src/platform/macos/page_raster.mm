@@ -6,6 +6,57 @@
 #include <utility>
 
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+
+// PDFKit updates paper colors again when tiles/selection effects arrive.
+// Keep only the paper fill in sync; raster contents already carry inversion.
+@interface PagePaperAppearance : NSObject
+- (instancetype)initWithLayer:(CALayer *)layer;
+- (void)setInverted:(BOOL)inverted;
+@end
+@implementation PagePaperAppearance {
+    __weak CALayer *_layer;
+    NSColor *_color;
+}
+- (instancetype)initWithLayer:(CALayer *)layer {
+    if ((self = [super init])) {
+        _layer = layer;
+        [layer addObserver:self
+                forKeyPath:@"backgroundColor"
+                   options:0
+                   context:nullptr];
+    }
+    return self;
+}
+- (void)dealloc {
+    [_layer removeObserver:self forKeyPath:@"backgroundColor"];
+}
+- (void)apply {
+    CALayer *layer = _layer;
+    if (_color && layer &&
+        (!layer.backgroundColor ||
+         !CGColorEqualToColor(layer.backgroundColor, _color.CGColor))) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.backgroundColor = _color.CGColor;
+        [CATransaction commit];
+    }
+}
+- (void)setInverted:(BOOL)inverted {
+    _color = inverted ? NSColor.blackColor : NSColor.whiteColor;
+    [self apply];
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    (void)keyPath;
+    (void)object;
+    (void)change;
+    (void)context;
+    [self apply];
+}
+@end
 
 bool rasterOverBudget(double width, double height) {
     return width > rasterMaxSide || height > rasterMaxSide ||
@@ -47,8 +98,27 @@ void alignPageRasterTransform(CGContextRef context) {
 // PDFKit's paper and tile layers independently cover a fractional last pixel,
 // leaving white paper visible beside inverted content. Clip the composed page
 // to the same whole-pixel extent used by the preview, without moving its text.
-void alignNativePageEdges(CALayer *root, double density) {
+void alignNativePageEdges(CALayer *root, double density, bool inverted) {
+    if (!root || !std::isfinite(density) || density <= 0) return;
     if ([NSStringFromClass(root.class) isEqualToString:@"PDFPageLayer"]) {
+        // PDFKit's paper fills are independent of drawPage:toContext:.
+        // Tile rounding can expose a sliver of that paper, and newly created
+        // tiles can leave larger patches uncovered during a handoff.
+        for (CALayer *child in root.sublayers) {
+            if (!child.backgroundColor ||
+                std::abs(NSWidth(child.bounds) - NSWidth(root.bounds)) > .01 ||
+                std::abs(NSHeight(child.bounds) - NSHeight(root.bounds)) > .01)
+                continue;
+            static char appearanceKey;
+            PagePaperAppearance *appearance =
+                objc_getAssociatedObject(child, &appearanceKey);
+            if (!appearance) {
+                appearance = [[PagePaperAppearance alloc] initWithLayer:child];
+                objc_setAssociatedObject(child, &appearanceKey, appearance,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [appearance setInverted:inverted];
+        }
         CGRect bounds = root.bounds;
         bounds.size.width = std::round(bounds.size.width * density) / density;
         bounds.size.height = std::round(bounds.size.height * density) / density;
@@ -61,7 +131,7 @@ void alignNativePageEdges(CALayer *root, double density) {
     }
 
     for (CALayer *child in root.sublayers)
-        alignNativePageEdges(child, density);
+        alignNativePageEdges(child, density, inverted);
 }
 
 void paintPageBitmap(CGContextRef context, size_t width, size_t height,

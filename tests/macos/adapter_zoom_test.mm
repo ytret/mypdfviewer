@@ -589,7 +589,10 @@ void AdapterTest::interactiveZoomAnchorAndEdges() {
         for (double initial : {.5, .72}) {
             QVERIFY(tab->navigate(
                 {{1, {0, .25}}, ZoomState{ZoomMode::Manual, initial}}));
+            QTRY_VERIFY(std::abs(pdf.scaleFactor - initial) < .00001);
             QVERIFY(waitForPreviewHidden(pdf));
+            for (NSUInteger i = 0; i < pdf.document.pageCount; ++i)
+                [pdf.document pageAtIndex:i].displaysAnnotations = NO;
             NSClipView *clip = clipView(pdf);
             const NSRect viewport = [pdf convertRect:clip.bounds fromView:clip];
             PDFPage *page = [pdf.document pageAtIndex:1];
@@ -597,8 +600,9 @@ void AdapterTest::interactiveZoomAnchorAndEdges() {
                 [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
                         fromPage:page];
             QVERIFY(NSWidth(original) < NSWidth(viewport));
-            const NSPoint point = NSMakePoint(
-                NSMidX(viewport) + NSWidth(original) * .1, NSMidY(viewport));
+            const NSPoint point =
+                NSMakePoint(NSMidX(viewport) + NSWidth(original) * .1,
+                            NSMidY(NSIntersectionRect(original, viewport)));
             const double pageX =
                 (point.x - NSMinX(original)) / NSWidth(original);
             ResizePreview *preview = [[ResizePreview alloc]
@@ -621,8 +625,8 @@ void AdapterTest::interactiveZoomAnchorAndEdges() {
             for (CALayer *paper in preview.layer.sublayers) {
                 if (std::abs(NSWidth(paper.frame) -
                              NSWidth(original) * factor) < .01 &&
-                    NSMinY(paper.frame) <= NSMidY(viewport) &&
-                    NSMaxY(paper.frame) >= NSMidY(viewport)) {
+                    NSMinY(paper.frame) <= point.y &&
+                    NSMaxY(paper.frame) >= point.y) {
                     const double actual =
                         NSMinX(paper.frame) + pageX * NSWidth(paper.frame);
                     QVERIFY2(std::abs(actual - point.x) < 1,

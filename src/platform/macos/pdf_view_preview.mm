@@ -289,7 +289,8 @@ void MacPdfView::completeSync(bool ok) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     alignNativePageEdges(view_.documentView.layer,
-                         view_.scaleFactor * view_.window.backingScaleFactor);
+                         view_.scaleFactor * view_.window.backingScaleFactor,
+                         inverted_);
     preview_.hidden = YES;
     [view_ completeResizeHandoff];
     // With the previews gone the native viewport is what the reader sees,
