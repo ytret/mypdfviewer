@@ -41,6 +41,7 @@ class ApplicationController final : public QObject {
     void updateSettings(const AppSettings &settings);
     bool saveSettings();
     void showSettings();
+    bool closeSettingsIfActive();
     void addSettingsAction(QMenu *menu);
     QString settingsWarning() const { return settingsWarning_; }
     bool canSaveSettings() const;

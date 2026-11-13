@@ -279,6 +279,27 @@ class SettingsTest : public QObject {
         QCOMPARE(settingsWindow(), window);
     }
 
+    void closeShortcut() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        auto *documentWindow = app.windows().first();
+        app.showSettings();
+        auto *window = settingsWindow();
+        QVERIFY(window);
+        QTRY_VERIFY(window->isActiveWindow());
+        auto *zoom = window->findChild<QComboBox *>("zoom");
+        zoom->setFocus();
+        QTRY_VERIFY(zoom->hasFocus());
+        QTest::keySequence(zoom, QKeySequence(QKeySequence::Close));
+        QTRY_VERIFY(!window->isVisible());
+        QVERIFY(documentWindow->isVisible());
+        QCOMPARE(app.windows().size(), 1);
+        app.showSettings();
+        QCOMPARE(settingsWindow(), window);
+        QVERIFY(window->isVisible());
+    }
+
     void saveErrorAndRetry() {
         QTemporaryDir temp;
         ApplicationController app;

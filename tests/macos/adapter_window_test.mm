@@ -3,6 +3,28 @@
 #include "settings_reading_checks.h"
 #include "ui/settings_window.h"
 
+// Observe every native menu assignment, including transient nil values that
+// a final-state assertion after activation would miss.
+@interface MypdfMenuTransitionProbe : NSObject
+@property(nonatomic) BOOL recording;
+@property(nonatomic) NSUInteger emptyMenus;
+@property(nonatomic) NSUInteger menuChanges;
+@end
+
+@implementation MypdfMenuTransitionProbe
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    Q_UNUSED(context);
+    if (object == NSApp && [keyPath isEqualToString:@"mainMenu"] &&
+        self.recording) {
+        ++self.menuChanges;
+        if (change[NSKeyValueChangeNewKey] == NSNull.null) ++self.emptyMenus;
+    }
+}
+@end
+
 using namespace adapter_test;
 
 void AdapterTest::aboutDialog() {
@@ -710,11 +732,30 @@ void AdapterTest::restorationRecovery() {
 void AdapterTest::settingsReading() { checkSettingsReading(fixture()); }
 
 void AdapterTest::settingsMenu() {
+    auto *probe = [[MypdfMenuTransitionProbe alloc] init];
+    [NSApp addObserver:probe
+            forKeyPath:@"mainMenu"
+               options:NSKeyValueObservingOptionNew
+               context:nullptr];
+    const auto stopObserving = qScopeGuard(
+        [&] { [NSApp removeObserver:probe forKeyPath:@"mainMenu"]; });
     auto findSettings = []() -> SettingsWindow * {
         for (auto *widget : QApplication::topLevelWidgets())
             if (auto *settings = qobject_cast<SettingsWindow *>(widget))
                 return settings;
         return nullptr;
+    };
+    auto applicationMenuAvailable = [] {
+        auto *item = NSApp.mainMenu.itemArray.firstObject;
+        if (!item || item.title.length == 0) return false;
+        bool about = false, preferences = false, quit = false;
+        for (NSMenuItem *action in item.submenu.itemArray) {
+            if (action.hidden) continue;
+            about |= [action.title hasPrefix:@"About "];
+            preferences |= [action.keyEquivalent isEqualToString:@","];
+            quit |= [action.keyEquivalent isEqualToString:@"q"];
+        }
+        return about && preferences && quit;
     };
     auto verifyMenu = [&] {
         auto *appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
@@ -728,25 +769,98 @@ void AdapterTest::settingsMenu() {
         QVERIFY(settings);
         [appMenu update];
         QVERIFY(settings.enabled);
+        probe.recording = YES;
         QVERIFY([NSApp sendAction:settings.action
                                to:settings.target
                              from:settings]);
-        QTRY_VERIFY(findSettings() && findSettings()->isVisible());
+        QTRY_VERIFY(findSettings() && findSettings()->isActiveWindow());
+        QTest::qWait(100);
+        probe.recording = NO;
+        QCOMPARE(probe.emptyMenus, NSUInteger(0));
     };
+    QTemporaryDir temp;
+    const auto path = temp.filePath("settings-menu.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture());
+    file.close();
     QPointer window(application_->createWindow());
+    auto *tab = application_->openFile(path, window);
+    QTRY_VERIFY(tab->view()->isReady());
     activateNativeWindow(window);
+    tab->focusDocument();
     verifyMenu();
     auto *settings = findSettings();
     QVERIFY(settings);
+    activateNativeWindow(settings);
+    QTRY_VERIFY(applicationMenuAvailable());
     settings->close();
     activateNativeWindow(window);
-    QTest::keySequence(window, QKeySequence(QKeySequence::Preferences));
-    QTRY_VERIFY(settings->isVisible());
+    QTRY_VERIFY(applicationMenuAvailable());
+    probe.recording = YES;
+    auto *key = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                 location:NSZeroPoint
+                            modifierFlags:NSEventModifierFlagCommand
+                                timestamp:0
+                             windowNumber:NSApp.keyWindow.windowNumber
+                                  context:nil
+                               characters:@","
+              charactersIgnoringModifiers:@","
+                                isARepeat:NO
+                                  keyCode:43];
+    QVERIFY([NSApp.mainMenu performKeyEquivalent:key]);
+    QTRY_VERIFY(settings->isActiveWindow());
+    QTest::qWait(100);
+    probe.recording = NO;
+    QCOMPARE(probe.emptyMenus, NSUInteger(0));
     QCOMPARE(findSettings(), settings);
-    settings->close();
+    activateNativeWindow(settings);
+    QTRY_VERIFY(applicationMenuAvailable());
+    auto *closeKey = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:NSEventModifierFlagCommand
+                                     timestamp:0
+                                  windowNumber:NSApp.keyWindow.windowNumber
+                                       context:nil
+                                    characters:@"w"
+                   charactersIgnoringModifiers:@"w"
+                                     isARepeat:NO
+                                       keyCode:13];
+    [NSApp sendEvent:closeKey];
+    QCOMPARE(window->tabs().size(), 1);
+    QTRY_VERIFY(!settings->isVisible());
+    QVERIFY(window->isVisible());
+    QCOMPARE(window->tabs().size(), 1);
+    QCOMPARE(window->activeTab(), tab);
     window->close();
     QTRY_VERIFY(window.isNull());
     QCoreApplication::processEvents();
     verifyMenu();
     QCOMPARE(findSettings(), settings);
+    activateNativeWindow(settings);
+    QTRY_VERIFY(applicationMenuAvailable());
+    // Invoking Settings again must preserve the active window's application
+    // menu.
+    probe.recording = YES;
+    QTest::keySequence(settings, QKeySequence(QKeySequence::Preferences));
+    QCOMPARE(findSettings(), settings);
+    QTRY_VERIFY(applicationMenuAvailable());
+    probe.recording = NO;
+    QCOMPARE(probe.emptyMenus, NSUInteger(0));
+    QCOMPARE(probe.menuChanges, NSUInteger(0));
+    // With no reader windows left, the panel's own shortcut must still close
+    // it.
+    auto *fallbackCloseKey =
+        [NSEvent keyEventWithType:NSEventTypeKeyDown
+                               location:NSZeroPoint
+                          modifierFlags:NSEventModifierFlagCommand
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:NSApp.keyWindow.windowNumber
+                                context:nil
+                             characters:@"w"
+            charactersIgnoringModifiers:@"w"
+                              isARepeat:NO
+                                keyCode:13];
+    [NSApp sendEvent:fallbackCloseKey];
+    QTRY_VERIFY(!settings->isVisible());
 }

@@ -5,12 +5,20 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
 SettingsWindow::SettingsWindow(ApplicationController &application) {
     setWindowTitle("Settings");
+#ifdef Q_OS_MACOS
+    // Preferences is an auxiliary panel: taking keyboard focus must not
+    // replace the reader's native application menu.
+    setWindowFlag(Qt::Tool);
+#endif
+    auto *closeShortcut = new QShortcut(QKeySequence::Close, this);
+    connect(closeShortcut, &QShortcut::activated, this, &QWidget::close);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 24, 24, 24);
     layout->setSpacing(0);

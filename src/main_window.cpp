@@ -122,6 +122,8 @@ MainWindow::MainWindow(ApplicationController &application)
     closeTab_ = fileMenu->addAction("Close Tab");
     closeTab_->setShortcut(QKeySequence::Close);
     connect(closeTab_, &QAction::triggered, this, [this] {
+        if (application_.closeSettingsIfActive()) return;
+
         if (auto *tab = activeTab())
             closeTab(tab);
         else
@@ -130,7 +132,9 @@ MainWindow::MainWindow(ApplicationController &application)
 
     auto *closeWindow = fileMenu->addAction("Close Window");
     closeWindow->setShortcut(QKeySequence("Ctrl+Shift+W"));
-    connect(closeWindow, &QAction::triggered, this, &QWidget::close);
+    connect(closeWindow, &QAction::triggered, this, [this] {
+        if (!application_.closeSettingsIfActive()) close();
+    });
 
     retry_ = fileMenu->addAction("Retry Opening PDF");
     connect(retry_, &QAction::triggered, this, [this] {

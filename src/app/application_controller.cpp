@@ -59,6 +59,7 @@ ApplicationController::~ApplicationController() {
     shuttingDown_ = true;
     events_.reset();
     qApp->removeEventFilter(this);
+    settingsWindow_.reset();
 
     while (!windows_.isEmpty())
         delete windows_.last();
@@ -493,6 +494,12 @@ void ApplicationController::showSettings() {
     settingsWindow_->show();
     settingsWindow_->raise();
     settingsWindow_->activateWindow();
+}
+
+bool ApplicationController::closeSettingsIfActive() {
+    if (!settingsWindow_ || !settingsWindow_->isActiveWindow()) return false;
+
+    return settingsWindow_->close();
 }
 
 bool ApplicationController::canSaveSettings() const {
