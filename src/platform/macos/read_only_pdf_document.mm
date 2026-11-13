@@ -48,7 +48,13 @@
 @end
 
 ReadOnlyPDFDocument *makeDocument(const QByteArray &bytes) {
-    NSData *data = [NSData dataWithBytes:bytes.constData() length:bytes.size()];
+    // QByteArray copies share immutable storage. Let NSData retain that
+    // storage rather than copying the entire PDF for each native document.
+    const QByteArray backing = bytes;
+    NSData *data = [[NSData alloc]
+        initWithBytesNoCopy:const_cast<char *>(bytes.constData())
+                     length:bytes.size()
+                deallocator:^(void *, NSUInteger) { (void)backing; }];
 
     return [[ReadOnlyPDFDocument alloc] initWithData:data];
 }

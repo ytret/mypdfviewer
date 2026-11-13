@@ -1,5 +1,6 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
+#include "platform/macos/read_only_pdf_document.h"
 
 using namespace adapter_test;
 
@@ -216,6 +217,23 @@ void AdapterTest::reloadTransactions() {
     file.close();
     QTRY_VERIFY(absent->revision);
     QVERIFY(absent->error.isEmpty());
+}
+
+void AdapterTest::largeDocumentOpen() {
+    const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+    if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to a large PDF.");
+    QElapsedTimer timer;
+    timer.start();
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    QVERIFY(tab->isLoaded());
+    const auto attached = timer.elapsed();
+    QTRY_VERIFY(tab->view()->isReady());
+    qInfo() << "Large PDF open: pages" << tab->view()->pageCount()
+            << "attached ms" << attached << "ready ms" << timer.elapsed();
+    // Validate every label and outline destination after the timed open.
+    const auto revision = tab->document()->revision;
+    compareRevisionMetadata(revision, makeDocument(revision->bytes()));
 }
 
 void AdapterTest::largeDocumentAcceptance() {

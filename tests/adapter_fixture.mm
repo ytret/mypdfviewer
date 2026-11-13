@@ -1,5 +1,8 @@
 #include "adapter_fixture.h"
 
+#include <QLineF>
+#include <cmath>
+
 @implementation FileDropPayload
 - (NSDragOperation)draggingSourceOperationMask {
     return NSDragOperationCopy | NSDragOperationMove;
@@ -44,7 +47,7 @@
 namespace adapter_test {
 QByteArray fixture(bool withOutline, int pages, const QByteArray &extra,
                    const QByteArray &font, const QList<int> &rotations,
-                   QSizeF pageSize) {
+                   QSizeF pageSize, const QByteArray &pageLabels) {
     QList<QByteArray> objects{
         "<< /Type /Catalog /Pages 2 0 R /Outlines 12 0 R /PageLabels << /Nums "
         "[0 << /S /r >> 2 << /S /D /St 20 >>] >> >>",
@@ -71,6 +74,10 @@ QByteArray fixture(bool withOutline, int pages, const QByteArray &extra,
         "/First 14 0 R /Last 14 0 R /Count 1 >>",
         "<< /Title (Second section) /Parent 13 0 R /Dest [4 0 R /XYZ 0 800 0] "
         ">>"};
+    if (!pageLabels.isNull())
+        objects[0].replace(
+            " /PageLabels << /Nums [0 << /S /r >> 2 << /S /D /St 20 >>] >>",
+            pageLabels.isEmpty() ? QByteArray{} : " /PageLabels " + pageLabels);
     if (pageSize != QSizeF(600, 800))
         for (auto &object : objects)
             object.replace(
@@ -135,6 +142,72 @@ PDFView *native(PdfView *view) {
     auto *host =
         (__bridge NSView *)(reinterpret_cast<void *>(view->window()->winId()));
     return findPdf(host);
+}
+
+void compareRevisionMetadata(PdfRevision revision, PDFDocument *document) {
+    QCOMPARE(revision->pageCount(), int(document.pageCount));
+    for (int i = 0; i < revision->pageCount(); ++i) {
+        NSString *label = [document pageAtIndex:i].label;
+        QCOMPARE(revision->pageLabels().at(i),
+                 QString::fromNSString(label ? label : @""));
+    }
+    auto compare = [&](auto &&self, const QVector<OutlineNode> &nodes,
+                       PDFOutline *parent) -> void {
+        QCOMPARE(nodes.size(), qsizetype(parent.numberOfChildren));
+        for (int i = 0; i < nodes.size(); ++i) {
+            const auto &node = nodes[i];
+            PDFOutline *child = [parent childAtIndex:i];
+            QCOMPARE(node.title,
+                     QString::fromNSString(child.label ? child.label : @""));
+            PDFDestination *target = child.destination;
+            if ([child.action isKindOfClass:[PDFActionGoTo class]])
+                target = ((PDFActionGoTo *)child.action).destination;
+            PDFPage *page = target.page;
+            const auto index = page ? [document indexForPage:page] : NSNotFound;
+            QCOMPARE(node.destination.has_value(),
+                     index != NSNotFound && index < document.pageCount);
+            if (node.destination) {
+                QCOMPARE(node.destination->anchor.page, int(index));
+                const NSRect box = [page boundsForBox:kPDFDisplayBoxCropBox];
+                auto point = target.point;
+                if (!std::isfinite(point.x) ||
+                    point.x == kPDFDestinationUnspecifiedValue)
+                    point.x = NSMinX(box);
+                if (!std::isfinite(point.y) ||
+                    point.y == kPDFDestinationUnspecifiedValue)
+                    point.y = NSMaxY(box);
+                const double x = (point.x - NSMinX(box)) / NSWidth(box);
+                const double y = (point.y - NSMinY(box)) / NSHeight(box);
+                QPointF expected;
+                switch ((page.rotation % 360 + 360) % 360) {
+                case 90:
+                    expected = {y, x};
+                    break;
+                case 180:
+                    expected = {1 - x, y};
+                    break;
+                case 270:
+                    expected = {1 - y, 1 - x};
+                    break;
+                default:
+                    expected = {x, 1 - y};
+                    break;
+                }
+                QVERIFY(QLineF(node.destination->anchor.position, expected)
+                            .length() < 1e-9);
+                const bool zoom =
+                    std::isfinite(target.zoom) && target.zoom > 0 &&
+                    target.zoom != kPDFDestinationUnspecifiedValue;
+                QCOMPARE(node.destination->zoom.has_value(), zoom);
+                if (zoom) {
+                    QCOMPARE(node.destination->zoom->mode, ZoomMode::Manual);
+                    QCOMPARE(node.destination->zoom->factor, target.zoom);
+                }
+            }
+            self(self, node.children, child);
+        }
+    };
+    compare(compare, revision->outline(), document.outlineRoot);
 }
 
 int whitePaperBand(const QImage &frame, double left, double right) {

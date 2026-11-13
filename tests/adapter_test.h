@@ -62,6 +62,9 @@ class AdapterTest : public QObject {
     void preparedScrollPagePixels();
 
     void pdfkitReadiness();
+    void pageLabelMetadata();
+    void outlineMetadata();
+    void nativeDocumentBackingLifetime();
 
     void highZoomScrollPreviews();
 
@@ -78,6 +81,7 @@ class AdapterTest : public QObject {
     void renderingPixels();
     void fileLifecycle();
     void reloadTransactions();
+    void largeDocumentOpen();
     void largeDocumentAcceptance();
     void largeDocumentLifecycle();
     void keyboard();

@@ -1,7 +1,85 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
+#include "platform/macos/page_labels.h"
+#include "platform/macos/read_only_pdf_document.h"
 
 using namespace adapter_test;
+
+void AdapterTest::pageLabelMetadata() {
+    const QList<QByteArray> trees = {
+        QByteArray(""), // No PageLabels: physical numbers.
+        "<< /Nums [0 << /S /r >> 12 << /S /D /St 20 >>] >>",
+        "<< /Nums [0 << /S /R /St 38 >> "
+        "15 << /S /A /St 25 /P (Appendix-) >> "
+        "30 << /S /a /St 51 >> 45 << /P <FEFF03A9> >> "
+        "60 << >> 65 << /S /D /P (Section-) /St 7 >>] >>"};
+    for (const auto &tree : trees) {
+        const auto bytes =
+            fixture(false, 80, {}, "Helvetica", {}, QSizeF(600, 800), tree);
+        PDFDocument *native = makeDocument(bytes);
+        QVERIFY(native);
+        const auto labels = readPageLabels(native.documentRef);
+        QVERIFY(labels);
+        QCOMPARE(labels->size(), 80);
+        QString error;
+        const auto revision = preparePdfDocumentBytes(bytes, 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        QCOMPARE(revision->pageLabels(), *labels);
+        for (int i = 0; i < labels->size(); ++i) {
+            NSString *label = [native pageAtIndex:i].label;
+            QCOMPARE(labels->at(i), QString::fromNSString(label ? label : @""));
+        }
+    }
+    // Unknown styles and incomplete number trees retain PDFKit's behavior.
+    for (const auto &tree :
+         {"<< /Nums [0 << /S /Unknown >>] >>", "<< /Nums [2 << /S /D >>] >>",
+          "<< /Limits [0 2] /Nums [0 << /S /r >> 2 << /S /D >>] >>",
+          "<< /Kids [<< /Limits [0 2] /Nums [0 << /S /r >> "
+          "2 << /S /D /St 20 >>] >>] >>"}) {
+        const auto bytes =
+            fixture(false, 4, {}, "Helvetica", {}, QSizeF(600, 800), tree);
+        PDFDocument *native = makeDocument(bytes);
+        QVERIFY(!readPageLabels(native.documentRef));
+        QString error;
+        const auto revision = preparePdfDocumentBytes(bytes, 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        for (int i = 0; i < revision->pageCount(); ++i) {
+            NSString *label = [native pageAtIndex:i].label;
+            QCOMPARE(revision->pageLabels().at(i),
+                     QString::fromNSString(label ? label : @""));
+        }
+    }
+}
+
+void AdapterTest::nativeDocumentBackingLifetime() {
+    ReadOnlyPDFDocument *document;
+    @autoreleasepool {
+        auto bytes = fixture();
+        document = makeDocument(bytes);
+        // Detach the caller's QByteArray and then destroy it before PDFKit
+        // lazily loads pages, streams and annotations from the shared data.
+        bytes.fill('x');
+    }
+    QCOMPARE(document.pageCount, 4ul);
+    QVERIFY([[document pageAtIndex:3].string
+        containsString:@"Adapter fixture text"]);
+    QVERIFY([document pageAtIndex:0].annotations.count > 0);
+}
+
+void AdapterTest::outlineMetadata() {
+    for (const auto &rotations :
+         {QList<int>{0, 90, 180, 270}, QList<int>{270, 180, 90, 0}}) {
+        auto bytes = fixture(true, 4, {}, "Helvetica", rotations);
+        // The replacement has the same length, preserving the xref table.
+        // Target the cropped page as well as all four page rotations.
+        bytes.replace("/Dest [6 0 R /XYZ 70 650 1.5]",
+                      "/Dest [5 0 R /XYZ 70 650 1.5]");
+        QString error;
+        const auto revision = preparePdfDocumentBytes(bytes, 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        compareRevisionMetadata(revision, makeDocument(bytes));
+    }
+}
 
 void AdapterTest::pdfkitReadiness() {
     // SPEC-v2 section 15.1: validate a PDFKit readiness signal against

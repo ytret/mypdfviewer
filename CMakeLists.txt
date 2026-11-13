@@ -24,6 +24,8 @@ if(APPLE)
         src/platform/macos/page_raster.h
         src/platform/macos/mac_pdf_view.h
         src/platform/macos/pdf_view.mm
+        src/platform/macos/page_labels.mm src/platform/macos/page_labels.h
+        src/platform/macos/outline_index.mm src/platform/macos/outline_index.h
         src/platform/macos/pdf_view_input.mm
         src/platform/macos/pdf_view_preview.mm
         src/platform/macos/pdf_readiness.mm src/platform/macos/scroll_session.cpp
@@ -160,7 +162,7 @@ if(BUILD_TESTING)
         set_tests_properties(preview_text_handoff PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
         add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor liveResizeFitWidth liveResizeManualZoom liveResizeContentsDivider liveResizeFitPage liveResizeAfterScroll zoomedCropsStaySharp browsePanAfterZoom browseCursorAfterFill browseLinkCursor browseLinkCursorZoomed scrollClipsToPane renderingPixels pageImageBudget lateThumbnail highZoomScrollPreviews pdfkitReadiness)
         add_test(NAME application_shell COMMAND adapter_test applicationShell fileDropOverPdfPane failedOpenAndLifecycle nativeMenuActivation aboutDialog)
-        add_test(NAME reading_navigation COMMAND adapter_test readingNavigation outlineFollowsReading middleClickOutline outlineExpansionMenu)
+        add_test(NAME reading_navigation COMMAND adapter_test readingNavigation outlineFollowsReading middleClickOutline outlineExpansionMenu pageLabelMetadata outlineMetadata nativeDocumentBackingLifetime)
         add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery readingSnapshotLatency)
         add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
         set_tests_properties(preview_surface file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)

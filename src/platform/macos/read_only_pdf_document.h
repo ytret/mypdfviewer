@@ -13,7 +13,7 @@
 @interface ReadOnlyPDFPage : PDFPage
 @end
 
-// Opens a private copy of the document bytes, independent of any other view.
+// Opens an independent native document while retaining shared immutable bytes.
 ReadOnlyPDFDocument *makeDocument(const QByteArray &bytes);
 
 // Opens the revision bytes on the caller's thread for background rasterizing.

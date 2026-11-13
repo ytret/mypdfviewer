@@ -85,15 +85,17 @@ struct CapturedFrames {
 
 // Fixtures and probes shared by the adapter test groups.
 namespace adapter_test {
-QByteArray fixture(bool withOutline = true, int pages = 4,
-                   const QByteArray &extra = {},
-                   const QByteArray &font = "Helvetica",
-                   const QList<int> &rotations = {},
-                   QSizeF pageSize = QSizeF(600, 800));
+QByteArray
+fixture(bool withOutline = true, int pages = 4, const QByteArray &extra = {},
+        const QByteArray &font = "Helvetica", const QList<int> &rotations = {},
+        QSizeF pageSize = QSizeF(600, 800), const QByteArray &pageLabels = {});
 
 PDFView *findPdf(NSView *root);
 
 PDFView *native(PdfView *view);
+
+// Compare the prepared metadata with PDFKit's original, lazy lookup path.
+void compareRevisionMetadata(PdfRevision revision, PDFDocument *document);
 
 constexpr int visibleWhitePaper = 24;
 

@@ -1,6 +1,8 @@
 #include "mac_pdf_view.h"
 
 #include "documents/file_snapshot.h"
+#include "outline_index.h"
+#include "page_labels.h"
 #include "page_raster.h"
 #include "pdf_support.h"
 #include "read_only_pdf_document.h"
@@ -26,12 +28,11 @@
 
 namespace {
 // Transform PDF coordinates to a rotated, top-left crop-box fraction.
-QPointF normalizedPoint(PDFPage *page, NSPoint point) {
-    NSRect box = [page boundsForBox:kPDFDisplayBoxCropBox];
+QPointF normalizedPoint(NSRect box, NSInteger rotation, NSPoint point) {
     double x = (point.x - NSMinX(box)) / box.size.width;
     double y = (point.y - NSMinY(box)) / box.size.height;
 
-    switch ((page.rotation % 360 + 360) % 360) {
+    switch ((rotation % 360 + 360) % 360) {
     case 90:
         return {y, x};
     case 180:
@@ -43,13 +44,33 @@ QPointF normalizedPoint(PDFPage *page, NSPoint point) {
     }
 }
 std::optional<Destination> convertDestination(PDFDocument *document,
-                                              PDFDestination *native) {
-    if (!native || !native.page) return std::nullopt;
-    NSUInteger index = [document indexForPage:native.page];
+                                              PDFDestination *native,
+                                              int knownPage = -1) {
+    if (!native) return std::nullopt;
+    NSUInteger index;
+    NSRect box;
+    NSInteger rotation;
+    if (knownPage >= 0) {
+        // Core Graphics already resolved this outline's page number. Avoid
+        // PDFDestination.page, which scans PDFKit's growing page cache.
+        index = knownPage;
+        CGPDFPageRef page =
+            CGPDFDocumentGetPage(document.documentRef, index + 1);
+        if (!page) return std::nullopt;
+        box = NSRectFromCGRect(CGPDFPageGetBoxRect(page, kCGPDFCropBox));
+        rotation = CGPDFPageGetRotationAngle(page);
+    } else {
+        // Resolving a destination's page can scan PDFKit's page cache. Resolve
+        // it once, especially when extracting thousands of outline entries.
+        PDFPage *page = native.page;
+        if (!page) return std::nullopt;
+        index = [document indexForPage:page];
+        box = [page boundsForBox:kPDFDisplayBoxCropBox];
+        rotation = page.rotation;
+    }
 
     if (index == NSNotFound || index >= document.pageCount) return std::nullopt;
     NSPoint point = native.point;
-    NSRect box = [native.page boundsForBox:kPDFDisplayBoxCropBox];
     // PDFKit uses kPDFDestinationUnspecifiedValue for omitted coordinates.
     if (!std::isfinite(point.x) || point.x == kPDFDestinationUnspecifiedValue)
         point.x = NSMinX(box);
@@ -57,7 +78,7 @@ std::optional<Destination> convertDestination(PDFDocument *document,
     if (!std::isfinite(point.y) || point.y == kPDFDestinationUnspecifiedValue)
         point.y = NSMaxY(box);
     Destination result{
-        {static_cast<int>(index), normalizedPoint(native.page, point)},
+        {static_cast<int>(index), normalizedPoint(box, rotation, point)},
         std::nullopt};
 
     if (std::isfinite(native.zoom) && native.zoom > 0 &&
@@ -618,37 +639,59 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
 
         return {};
     }
-    QVector<QString> labels;
-
-    for (NSUInteger index = 0; index < document.pageCount; ++index)
-        labels.append(
-            QString::fromNSString(([document pageAtIndex:index].label
-                                       ? [document pageAtIndex:index].label
-                                       : @"")));
+    auto labels = readPageLabels(document.documentRef);
+    if (!labels) {
+        labels.emplace();
+        for (NSUInteger index = 0; index < document.pageCount; ++index) {
+            NSString *label = [document pageAtIndex:index].label;
+            labels->append(QString::fromNSString(label ? label : @""));
+        }
+    }
+    CGPDFDictionaryRef cgOutline = nullptr;
+    CGPDFDictionaryGetDictionary(CGPDFDocumentGetCatalog(document.documentRef),
+                                 "Outlines", &cgOutline);
+    std::optional<OutlinePageIndex> pageIndex;
+    if (cgOutline) pageIndex.emplace(document.documentRef);
     quint64 id = 0;
     auto extract = [&](auto &&self, PDFOutline *parent,
+                       CGPDFDictionaryRef cgParent,
                        int depth) -> QVector<OutlineNode> {
         QVector<OutlineNode> nodes;
 
         if (depth > 128) return nodes;
+        CGPDFDictionaryRef cgChild = nullptr;
+        if (cgParent) CGPDFDictionaryGetDictionary(cgParent, "First", &cgChild);
         for (NSUInteger i = 0; i < parent.numberOfChildren; ++i) {
             PDFOutline *child = [parent childAtIndex:i];
+            CGPDFStringRef title = nullptr;
+            if (cgChild && CGPDFDictionaryGetString(cgChild, "Title", &title)) {
+                CFStringRef text = CGPDFStringCopyTextString(title);
+                const bool matches = text && [(__bridge NSString *)text
+                                                 isEqualToString:child.label];
+                if (text) CFRelease(text);
+                if (!matches) cgChild = nullptr;
+            } else
+                cgChild = nullptr;
+            const int knownPage = pageIndex ? pageIndex->page(cgChild) : -1;
             PDFDestination *destination = child.destination;
 
             if ([child.action isKindOfClass:[PDFActionGoTo class]])
                 destination = ((PDFActionGoTo *)child.action).destination;
             nodes.append(
                 {++id, QString::fromNSString((child.label ? child.label : @"")),
-                 convertDestination(document, destination),
-                 self(self, child, depth + 1)});
+                 convertDestination(document, destination, knownPage),
+                 self(self, child, cgChild, depth + 1)});
+            CGPDFDictionaryRef next = nullptr;
+            if (cgChild) CGPDFDictionaryGetDictionary(cgChild, "Next", &next);
+            cgChild = next;
         }
 
         return nodes;
     };
-    auto outline = extract(extract, document.outlineRoot, 0);
+    auto outline = extract(extract, document.outlineRoot, cgOutline, 0);
 
     return std::make_shared<const PdfDocument>(
-        revision, std::move(bytes), std::move(labels), std::move(outline));
+        revision, std::move(bytes), std::move(*labels), std::move(outline));
 }
 
 std::unique_ptr<PdfView> createPdfView() {
