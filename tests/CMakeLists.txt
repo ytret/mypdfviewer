@@ -13,7 +13,7 @@ set(TEST_LINUX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux")
 
 # Keep test binaries next to the application binary so documented commands keep
 # working from the build root.
-set(TEST_TARGETS scroll_session_test state_test navigation_test)
+set(TEST_TARGETS scroll_session_test state_test navigation_test outline_tree_test)
 if(APPLE)
     list(APPEND TEST_TARGETS adapter_test)
 else()
@@ -35,6 +35,13 @@ add_test(NAME state_storage COMMAND state_test)
 qt_add_executable(navigation_test ${TEST_UNIT_DIR}/navigation_test.cpp)
 target_link_libraries(navigation_test PRIVATE reader_shell Qt6::Test)
 add_test(NAME navigation_logic COMMAND navigation_test)
+
+# Exercise widget layout without activating native windows or using PDFKit.
+qt_add_executable(outline_tree_test ${TEST_UNIT_DIR}/outline_tree_test.cpp)
+target_link_libraries(outline_tree_test PRIVATE reader_shell Qt6::Test)
+add_test(NAME outline_restoration COMMAND outline_tree_test)
+set_tests_properties(outline_restoration PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 if(APPLE)
     option(MYPDFVIEWER_ENABLE_INTERACTIVE_TESTS

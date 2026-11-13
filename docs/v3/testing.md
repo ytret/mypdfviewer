@@ -1,21 +1,22 @@
 # macOS test runs
 
-Test sources live under `tests/`: `unit/` holds the GUI-free suites,
+Test sources live under `tests/`: `unit/` holds the noninteractive suites,
 `macos/` the native PDFKit adapter suites, `linux/` the Qt PDF adapter suite, and
 `support/` the harness the native suites share. Registration is in
 `tests/CMakeLists.txt`.
 
 The macOS build produces two kinds of tests:
 
-- Three GUI-free suites that are safe to run while working:
-  `preview_state_machine`, `state_storage`, and `navigation_logic`.
+- Four noninteractive suites that are safe to run while working:
+  `preview_state_machine`, `state_storage`, `navigation_logic`, and
+  `outline_restoration`. The last uses Qt's offscreen widget platform.
 - The native PDFKit adapter suite in `adapter_test`. Its CTest groups activate
   application windows, move the physical pointer, and exercise native menus
   and modal dialogs.
 
-The three GUI-free suites do not cover the whole application; they cover the
-preview state machine, persisted state, and shared navigation logic. Linux test
-registration and execution are unchanged.
+The noninteractive suites cover the preview state machine, persisted state,
+shared navigation logic, and Contents expansion layout. Linux also runs the
+offscreen Contents test alongside its existing suites.
 
 ## Routine tests
 

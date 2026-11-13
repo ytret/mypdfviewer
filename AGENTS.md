@@ -50,8 +50,9 @@ surrounding code. Keep shared interfaces independent of native frameworks.
 ## Testing Guidelines
 
 Tests use Qt Test and CTest; files follow `*_test.cpp` or `*_test.mm` naming.
-Add regression cases for behavioral fixes. Routine macOS CTest covers the three
-GUI-free suites only. Run focused native cases from an interactive build with
+Add regression cases for behavioral fixes. Routine macOS CTest covers four
+noninteractive suites, including offscreen Contents layout. Run focused native
+cases from an interactive build with
 `./build-interactive/adapter_test browseLinkCursor browseLinkCursorZoomed`, and
 select placement with `MYPDFVIEWER_TEST_SCREEN`. Use
 `adapter_test --list-test-screens` for identifiers. Native tests require an

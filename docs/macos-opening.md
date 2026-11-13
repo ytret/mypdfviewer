@@ -11,6 +11,16 @@ change, and about 1.9–2.0 seconds afterward. This measures document opening
 inside an initialized application; it does not measure cold disk reads,
 process startup, or presentation of every native rendering tile.
 
+Saved Contents expansion also affects opening time. A later investigation
+reproduced about 6.7 seconds to readiness with the manual's saved sidebar
+state (111 expanded entries), even though metadata preparation still took
+about 0.8 seconds. Restoring expansion repeatedly measured visible titles
+through the `ResizeToContents` header. Holding the column width fixed during
+the batch reduced sidebar restoration from about 5 seconds to 4 milliseconds,
+and opening with that reading state reached readiness in about 1.9 seconds.
+The offscreen `outline_restoration` regression test bounds title measurements
+across many sibling branches and verifies expansion and final column sizing.
+
 The previous metadata preparation instantiated every PDFKit page to read its
 label, then resolved thousands of outline destinations through PDFKit's
 growing page cache. Sampling showed repeated page-cache scans and ordered-set

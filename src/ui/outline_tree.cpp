@@ -171,6 +171,12 @@ void OutlineTree::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 void OutlineTree::restoreExpansion(QModelIndexList indexes) {
+    // Each expansion updates scrollbars, which asks a ResizeToContents header
+    // to measure the visible titles again. Even hidden descendants can trigger
+    // that scan. Keep the current width throughout the batch and measure the
+    // completed tree once afterward.
+    const auto resizeMode = header()->sectionResizeMode(0);
+    header()->setSectionResizeMode(0, QHeaderView::Fixed);
     collapseAll();
 
     auto depth = [](QModelIndex index) {
@@ -189,6 +195,9 @@ void OutlineTree::restoreExpansion(QModelIndexList indexes) {
 
     for (const auto &index : indexes)
         if (index.isValid()) setExpanded(index, true);
+
+    invalidateColumnWidth();
+    header()->setSectionResizeMode(0, resizeMode);
 }
 
 void OutlineTree::contextMenuEvent(QContextMenuEvent *event) {
