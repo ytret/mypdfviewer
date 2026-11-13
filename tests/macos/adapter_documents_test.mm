@@ -114,7 +114,9 @@ void AdapterTest::pdfkitReadiness() {
 
     view->restoreState(
         {{0, {0, 0}}, {ZoomMode::Manual, 1.0}, AppearanceMode::Normal});
-    QTest::qWait(300);
+    // Settle through the handoff instead of waiting a fixed budget.
+    QTRY_VERIFY(std::abs(pdf.scaleFactor - 1.0) < .001);
+    QVERIFY(waitForPreviewHidden(pdf));
 
     // A page that was never laid out at this zoom and document viewport.
     const auto cold = runHandoff(pdf, probe, 150, 0, "cold jump", error);
@@ -122,11 +124,13 @@ void AdapterTest::pdfkitReadiness() {
     QVERIFY2(cold.framesAfterAction >= 5, qPrintable(describeHandoff(cold)));
     qInfo().noquote() << describeHandoff(cold);
 
-    // Return to pages PDFKit already drew earlier in the session.
+    // Return to pages PDFKit already drew earlier in the session. The overlay
+    // only reveals native pages once PDFKit has drawn them, so the reveal is
+    // the signal that the page is cached.
     QVERIFY(view->navigate({{150, {0, 0}}, std::nullopt}));
-    QTest::qWait(400);
+    QVERIFY(waitForPreviewHidden(pdf));
     QVERIFY(view->navigate({{40, {0, 0}}, std::nullopt}));
-    QTest::qWait(400);
+    QVERIFY(waitForPreviewHidden(pdf));
     const auto cached = runHandoff(pdf, probe, 150, 0, "cached return", error);
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QVERIFY2(cached.framesAfterAction >= 5,
@@ -135,8 +139,8 @@ void AdapterTest::pdfkitReadiness() {
 
     // A viewport that spans a page boundary.
     view->setScaleFactor(.55);
-    QTest::qWait(300);
-    QTRY_VERIFY(previewSurface(pdf).hidden);
+    QTRY_VERIFY(std::abs(pdf.scaleFactor - .55) < .001);
+    QVERIFY(waitForPreviewHidden(pdf));
     const auto spanning =
         runHandoff(pdf, probe, 100, .25, "two-page viewport", error);
     QVERIFY2(error.isEmpty(), qPrintable(error));
@@ -191,6 +195,8 @@ void AdapterTest::renderingPixels() {
     bool withinTolerance = true;
     auto settle = [] {
         // Deliver native idle notifications as in the running application.
+        // The capture reads the presented frame, which lags the layer tree by
+        // a frame or two after a handoff.
         QEventLoop loop;
         QTimer::singleShot(350, &loop, &QEventLoop::quit);
         loop.exec();

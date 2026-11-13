@@ -105,7 +105,7 @@ captureHandoff(PDFView *pdf, double density, double duration,
           }
           stage = "moving the view";
           actionTimer = [NSTimer
-              scheduledTimerWithTimeInterval:.25
+              scheduledTimerWithTimeInterval:.1
                                      repeats:NO
                                        block:^(NSTimer *) {
                                          action();
@@ -139,7 +139,9 @@ captureHandoff(PDFView *pdf, double density, double duration,
       [SCShareableContent
           getCurrentProcessShareableContentWithCompletionHandler:findWindow];
     };
-    NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.5
+    // The stream only records the window's own content, so the capture can
+    // start as soon as the stream itself is running.
+    NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.05
                                                       repeats:NO
                                                         block:requestWindow];
     QTimer::singleShot(20000, &capture, &QEventLoop::quit);
@@ -175,7 +177,7 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
     __block NSTimer *poller = nil;
     NSRect sourceRect = NSZeroRect;
     auto captured = captureHandoff(
-        pdf, pdf.window.backingScaleFactor, .5,
+        pdf, pdf.window.backingScaleFactor, .3,
         ^{
           NSClipView *clip = pdf.documentView.enclosingScrollView.contentView;
           NSView *document = pdf.documentView;
@@ -398,7 +400,7 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
       int __block step = 0;
       scroll(0);
       if (steps == 1) {
-          stopTimer = [NSTimer scheduledTimerWithTimeInterval:.8
+          stopTimer = [NSTimer scheduledTimerWithTimeInterval:.3
                                                       repeats:NO
                                                         block:stop];
           return;
@@ -411,7 +413,7 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
                                      if (step != steps - 1) return;
                                      [timer invalidate];
                                      stopTimer = [NSTimer
-                                         scheduledTimerWithTimeInterval:.4
+                                         scheduledTimerWithTimeInterval:.15
                                                                 repeats:NO
                                                                   block:stop];
                                    }];
@@ -451,7 +453,7 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
           else {
               captureStage = "capturing the scroll";
               scrollTimer =
-                  [NSTimer scheduledTimerWithTimeInterval:.2
+                  [NSTimer scheduledTimerWithTimeInterval:.05
                                                   repeats:NO
                                                     block:startScrolling];
           }
@@ -478,7 +480,7 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
       [SCShareableContent
           getCurrentProcessShareableContentWithCompletionHandler:findWindow];
     };
-    NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.5
+    NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.05
                                                       repeats:NO
                                                         block:requestWindow];
 

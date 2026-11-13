@@ -50,10 +50,10 @@ void AdapterTest::endTextHandoff() {
         for (double zoom : {4.21, 4.37, 5.1}) {
             QVERIFY(tab->navigate(
                 {{0, {.5, .5}}, ZoomState{ZoomMode::Manual, zoom}}));
-            QTest::qWait(500);
+            QTRY_VERIFY(std::abs(pdf.scaleFactor - zoom) < .001);
+            QVERIFY(waitForPreviewHidden(pdf));
             click();
-            QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
-            QTest::qWait(250);
+            QVERIFY(waitForPreviewHidden(pdf));
 
             [pdf.window makeFirstResponder:pdf];
             [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
@@ -72,13 +72,16 @@ void AdapterTest::endTextHandoff() {
                      atStart:NO];
             QTRY_COMPARE(tab->view()->captureState().anchor.page, 259);
             QTRY_VERIFY(!previewSurface(pdf).hidden);
-            QTest::qWait(500);
+            // The overlay must draw the new page before the capture compares
+            // it, so stop as soon as the raster is up.
+            QVERIFY(waitFor([&] { return previewRasterReady(pdf); }));
+            QTest::qWait(80);
 
             const auto preview = snapshot(pdf.superview);
             const auto anchor = tab->view()->captureState().anchor;
             click();
-            QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
-            QTest::qWait(150);
+            QVERIFY(waitForPreviewHidden(pdf));
+            QTest::qWait(60);
 
             const auto nativeImage = snapshot(pdf.superview);
             QCOMPARE(tab->view()->captureState().anchor.position,
@@ -161,6 +164,8 @@ void AdapterTest::highZoomTextHandoff() {
         for (QSize size :
              {QSize(750, 923), QSize(1095, 923), QSize(1095, 600)}) {
             resizeTestWindow(window, size);
+            // The window must be laid out and composited at the new size, not
+            // just have its handoff finished, before text pixels are compared.
             QTest::qWait(150);
             for (double zoom :
                  {2.1, 2.5, 2.97, 3.0, std::nextafter(3.0, 0.0), 4.0}) {
@@ -168,7 +173,7 @@ void AdapterTest::highZoomTextHandoff() {
                     {{index, {0, 0}}, ZoomState{ZoomMode::Manual, zoom}}));
                 QTest::qWait(150);
                 QTRY_VERIFY(std::abs(pdf.scaleFactor - zoom) < .00001);
-                QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+                QVERIFY(waitForPreviewHidden(pdf));
                 // A second swipe must retain the same placement after the
                 // first click has already aligned the native surface.
                 for (int run = 0; run < (zoom == 2.1 ? 2 : 1); ++run) {
@@ -179,6 +184,8 @@ void AdapterTest::highZoomTextHandoff() {
                     CFRelease(wheel);
                     QTRY_VERIFY_WITH_TIMEOUT(
                         sliceLayers(previewSurface(pdf)).count > 0, 2000);
+                    // Crops are placed at fractional offsets; the capture has
+                    // to read a frame composed after they settled.
                     QTest::qWait(350);
                     QVERIFY(!previewSurface(pdf).hidden);
                     const QImage preview = snapshot(pdf.superview);
@@ -203,7 +210,7 @@ void AdapterTest::highZoomTextHandoff() {
                                                     pressure:0]
                               atStart:NO];
                     }
-                    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+                    QVERIFY(waitForPreviewHidden(pdf));
                     QTest::qWait(150);
                     const QImage nativeImage = snapshot(pdf.superview);
                     QVERIFY(!preview.isNull() && !nativeImage.isNull());
@@ -395,7 +402,7 @@ void AdapterTest::highZoomScrollPreviews() {
             QTRY_VERIFY_WITH_TIMEOUT(fill(), 2000);
             if (pdf.window.backingScaleFactor >= 2)
                 QVERIFY([preview.contentsGravity isEqual:kCAGravityResize]);
-            QTest::qWait(150);
+            QTest::qWait(60);
             QVERIFY(!previewSurface(pdf).hidden);
             QCOMPARE(tab->view()->captureState().anchor.page, target);
         }
@@ -549,10 +556,7 @@ void AdapterTest::pageImageBudget() {
 
             QVERIFY(tab->navigate(
                 {{index, {.5, .3}}, ZoomState{ZoomMode::Manual, 10}}));
-            QEventLoop loop;
-            QTimer::singleShot(200, &loop, &QEventLoop::quit);
-            loop.exec();
-            QVERIFY(std::abs(pdf.scaleFactor - 10) < .001);
+            QTRY_VERIFY(std::abs(pdf.scaleFactor - 10) < .001);
 
             CGEventRef wheel = CGEventCreateScrollWheelEvent(
                 nullptr, kCGScrollEventUnitPixel, 1, 0);
@@ -733,8 +737,10 @@ void AdapterTest::lowZoomNativeHandoff() {
         QVERIFY(tab->navigate(
             {{page, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
         auto *pdf = native(tab->view());
-        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
-        QTest::qWait(100); // Drain deferred native layout notifications.
+        QVERIFY(waitForPreviewHidden(pdf));
+        // Drain deferred native layout notifications.
+        QCoreApplication::processEvents();
+        QTest::qWait(20);
         NSScrollView *overlay = scrollSurface(pdf);
         const auto origin = overlay.contentView.bounds.origin;
         CGEventRef wheel = CGEventCreateScrollWheelEvent(
@@ -744,7 +750,7 @@ void AdapterTest::lowZoomNativeHandoff() {
         QVERIFY(!previewSurface(pdf).hidden);
         QTRY_VERIFY(!NSEqualPoints(origin, overlay.contentView.bounds.origin));
         [pdf accessibilityHitTest:NSZeroPoint];
-        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        QVERIFY(waitForPreviewHidden(pdf));
     }
 }
 
@@ -779,7 +785,7 @@ void AdapterTest::darkPageEdges() {
     QVERIFY(tab->navigate({{1, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
 
     auto *pdf = native(tab->view());
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    QVERIFY(waitForPreviewHidden(pdf));
     QTest::qWait(150);
     const auto still = snapshot(pdf.superview);
     QVERIFY(!still.isNull());

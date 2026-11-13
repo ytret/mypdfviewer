@@ -52,6 +52,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 #import <AppKit/AppKit.h>
@@ -217,6 +218,23 @@ size_t bitmapExtent(id pixels, bool width);
 NSScrollView *scrollSurface(PDFView *pdf);
 
 PreviewHost *previewSurface(PDFView *pdf);
+
+// QTRY_* polls in 50 ms steps, so every wait pays a full step even when the
+// condition became true after one frame. These helpers process events and poll
+// through QtTest's 10 ms qWaitFor() instead.
+template <typename Predicate>
+bool waitFor(Predicate &&predicate, int timeout = 2000) {
+    return QTest::qWaitFor(std::forward<Predicate>(predicate), timeout);
+}
+
+// True once the overlay has revealed native PDFKit again.
+bool previewHidden(PDFView *pdf);
+
+bool waitForPreviewHidden(PDFView *pdf, int timeout = 2000);
+
+// True once the overlay draws page rasters, not just the sharp crops above
+// them.
+bool previewRasterReady(PDFView *pdf);
 
 NSRect logicalPageRect(PDFView *pdf, NSUInteger index);
 

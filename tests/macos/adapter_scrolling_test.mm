@@ -160,7 +160,9 @@ void AdapterTest::pageNumberFollowsWheelScroll() {
             QTest::qWait(12);
             verifyPage();
         }
-        QTest::qWait(400);
+        // PreviewIdle runs 120 ms after the last input; the toolbar updates
+        // from that tick, so this only needs the idle budget plus margin.
+        QTest::qWait(250);
         QVERIFY2(!stateChanges.isEmpty(),
                  "Settling never reached PreviewIdle, so the page number "
                  "stayed stale");
@@ -170,7 +172,7 @@ void AdapterTest::pageNumberFollowsWheelScroll() {
             QTest::qWait(12);
             verifyPage();
         }
-        QTest::qWait(400);
+        QTest::qWait(250);
     }
 
     entry->setFocus();

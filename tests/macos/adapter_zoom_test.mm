@@ -53,7 +53,7 @@ void AdapterTest::commandWheelZoom() {
     QVERIFY(
         tab->navigate({{page, {0, .25}}, ZoomState{ZoomMode::Manual, scale}}));
     PDFView *pdf = native(tab->view());
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    QVERIFY(waitForPreviewHidden(pdf));
     NSScrollView *overlay = scrollSurface(pdf);
     CGEventRef ordinary =
         CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, -30);
@@ -137,11 +137,11 @@ void AdapterTest::commandWheelZoom() {
                          "Zoom cover removed before page rasters arrived");
     }
 
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    QVERIFY(waitForPreviewHidden(pdf));
 
     for (NSView *child in pdf.superview.subviews)
         QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);
-    QTest::qWait(100);
+    QTest::qWait(50);
     const QImage rendered = snapshot(pdf.superview);
     QVERIFY(!rendered.isNull());
     int renderedInk = 0;
@@ -223,7 +223,7 @@ void AdapterTest::scrollingToMiddleZoom() {
     QVERIFY(
         tab->navigate({{page, {0, .25}}, ZoomState{ZoomMode::Manual, .72}}));
     PDFView *pdf = native(tab->view());
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    QVERIFY(waitForPreviewHidden(pdf));
     NSScrollView *overlay = scrollSurface(pdf);
     const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300) toView:nil];
     auto wheel = [&] {
@@ -294,7 +294,7 @@ void AdapterTest::scrollingToMiddleZoom() {
         QCOMPARE(paper.sublayers.count, NSUInteger(0));
     mouse(NSEventTypeOtherMouseUp, direction * 36);
     QTRY_VERIFY(direction * (pdf.scaleFactor - initialScale) > 0);
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    QVERIFY(waitForPreviewHidden(pdf));
 
     for (NSView *child in pdf.superview.subviews)
         QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);
@@ -336,7 +336,7 @@ void AdapterTest::momentumScrollZoom() {
     // The restore lands far below the top; waiting for the clip to move proves
     // the queued navigation has been applied. The handoff follows it.
     QTRY_VERIFY(overlay.contentView.bounds.origin.y > 8000);
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    QVERIFY(waitForPreviewHidden(pdf));
     const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300) toView:nil];
     auto wheel = [&](double delta) {
         CGEventRef cg = CGEventCreateScrollWheelEvent(
@@ -427,7 +427,7 @@ void AdapterTest::momentumScrollZoom() {
             zoomPreview = child;
     QVERIFY(zoomPreview);
     QTRY_VERIFY(direction * (pdf.scaleFactor - initialScale) > 0);
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    QVERIFY(waitForPreviewHidden(pdf));
 
     for (NSView *child in pdf.superview.subviews)
         QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);

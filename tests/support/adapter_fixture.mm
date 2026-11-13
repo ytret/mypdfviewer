@@ -484,6 +484,28 @@ PreviewHost *previewSurface(PDFView *pdf) {
     return nil;
 }
 
+bool previewHidden(PDFView *pdf) {
+    PreviewHost *surface = previewSurface(pdf);
+
+    return !surface || surface.hidden;
+}
+
+bool waitForPreviewHidden(PDFView *pdf, int timeout) {
+    return waitFor([pdf] { return previewHidden(pdf); }, timeout);
+}
+
+bool previewRasterReady(PDFView *pdf) {
+    PreviewHost *surface = previewSurface(pdf);
+
+    if (!surface) return false;
+
+    for (CALayer *layer in surface.layer.sublayers)
+        // Page rasters, not the sharp crops drawn above them.
+        if (layer.contents && ![layer.name hasPrefix:@"T:"]) return true;
+
+    return false;
+}
+
 NSRect logicalPageRect(PDFView *pdf, NSUInteger index) {
     NSView *document = pdf.documentView;
     const auto rect = pageDocumentRect(pdf, [pdf.document pageAtIndex:index]);
@@ -512,33 +534,39 @@ bool pageIsInverted(PDFView *view) {
 void activateNativeWindow(QWidget *window) {
     QCoreApplication::processEvents();
     auto *host = (__bridge NSView *)(reinterpret_cast<void *>(window->winId()));
-    [NSApp activateIgnoringOtherApps:YES];
-    [host.window makeKeyAndOrderFront:nil];
-    window->activateWindow();
+    auto request = [&] {
+        [NSApp activateIgnoringOtherApps:YES];
+        [host.window makeKeyAndOrderFront:nil];
+        window->activateWindow();
+    };
+    auto active = [&] {
+        return NSApp.isActive && host.window.isKeyWindow &&
+               window->isActiveWindow();
+    };
+    // An unbundled test process can still be registering its regular
+    // activation policy when the first request is sent, so retry from the
+    // native loop; keep the real native/Qt activation assertions.
+    request();
 
-    // Native activation is asynchronous. QtTest's manual event pumping can
-    // leave it pending; let the real AppKit loop deliver its notifications.
-    QEventLoop activation;
-    QTimer poll;
-    QObject::connect(&poll, &QTimer::timeout, &activation, [&] {
-        if (NSApp.isActive && host.window.isKeyWindow &&
-            window->isActiveWindow())
-            activation.quit();
-        else {
-            // An unbundled test process can still be registering its regular
-            // activation policy when the first request is sent. Retry from
-            // the native loop; keep the real native/Qt activation assertions.
-            [NSApp activateIgnoringOtherApps:YES];
-            [host.window makeKeyAndOrderFront:nil];
-            window->activateWindow();
-        }
-    });
-    poll.start(100);
-    QTimer::singleShot(2000, &activation, &QEventLoop::quit);
-    activation.exec();
+    if (!active()) {
+        // Native activation is asynchronous and QtTest's manual event pumping
+        // can leave it pending; let the real AppKit loop deliver its
+        // notifications. An already-active window must not pay a poll step,
+        // and a pending activation should not wait a full frame per attempt.
+        QEventLoop activation;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &activation, [&] {
+            if (active())
+                activation.quit();
+            else
+                request();
+        });
+        poll.start(10);
+        QTimer::singleShot(2000, &activation, &QEventLoop::quit);
+        activation.exec();
+    }
 
-    if (!NSApp.isActive || !host.window.isKeyWindow ||
-        !window->isActiveWindow())
+    if (!active())
         qWarning() << "Activation incomplete: policy/app/key/Qt"
                    << NSApp.activationPolicy << NSApp.isActive
                    << host.window.isKeyWindow << window->isActiveWindow();
