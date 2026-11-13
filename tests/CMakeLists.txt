@@ -1,0 +1,94 @@
+# Test layout:
+#   support/  shared harness for the native macOS adapter suite
+#   unit/     GUI-free Qt suites built on every platform
+#   macos/    native PDFKit adapter suites (Objective-C++)
+#   linux/    Qt PDF adapter suite
+
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
+set(TEST_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/support")
+set(TEST_UNIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/unit")
+set(TEST_MACOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/macos")
+set(TEST_LINUX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux")
+
+# Keep test binaries next to the application binary so documented commands keep
+# working from the build root.
+set(TEST_TARGETS scroll_session_test state_test navigation_test)
+if(APPLE)
+    list(APPEND TEST_TARGETS adapter_test)
+else()
+    list(APPEND TEST_TARGETS linux_adapter_test)
+endif()
+
+qt_add_executable(scroll_session_test
+    ${TEST_UNIT_DIR}/scroll_session_test.cpp
+    "${PROJECT_SOURCE_DIR}/src/platform/macos/scroll_session.cpp")
+target_include_directories(scroll_session_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/platform/macos")
+target_link_libraries(scroll_session_test PRIVATE Qt6::Test)
+add_test(NAME preview_state_machine COMMAND scroll_session_test)
+
+qt_add_executable(state_test ${TEST_UNIT_DIR}/state_test.cpp)
+target_link_libraries(state_test PRIVATE reader_shell Qt6::Test)
+add_test(NAME state_storage COMMAND state_test)
+
+qt_add_executable(navigation_test ${TEST_UNIT_DIR}/navigation_test.cpp)
+target_link_libraries(navigation_test PRIVATE reader_shell Qt6::Test)
+add_test(NAME navigation_logic COMMAND navigation_test)
+
+if(APPLE)
+    option(MYPDFVIEWER_ENABLE_INTERACTIVE_TESTS
+        "Register the native macOS adapter suite with CTest" OFF)
+    qt_add_executable(adapter_test
+        ${TEST_SUPPORT_DIR}/adapter_test.h
+        ${TEST_SUPPORT_DIR}/adapter_main.mm
+        ${TEST_SUPPORT_DIR}/adapter_fixture.h
+        ${TEST_SUPPORT_DIR}/adapter_fixture.mm
+        ${TEST_SUPPORT_DIR}/test_display.h
+        ${TEST_SUPPORT_DIR}/test_display.mm
+        ${TEST_MACOS_DIR}/adapter_capture_test.mm
+        ${TEST_MACOS_DIR}/adapter_cursor_test.mm
+        ${TEST_MACOS_DIR}/adapter_documents_test.mm
+        ${TEST_MACOS_DIR}/adapter_handoff_test.mm
+        ${TEST_MACOS_DIR}/adapter_lifecycle_test.mm
+        ${TEST_MACOS_DIR}/adapter_resize_test.mm
+        ${TEST_MACOS_DIR}/adapter_scrolling_test.mm
+        ${TEST_MACOS_DIR}/adapter_window_test.mm
+        ${TEST_MACOS_DIR}/adapter_zoom_test.mm)
+    # Suites and harness live in sibling directories, so let the adapter
+    # sources include the shared headers by bare name.
+    target_include_directories(adapter_test PRIVATE ${TEST_SUPPORT_DIR})
+    target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
+    target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test
+        "-framework ScreenCaptureKit" "-framework CoreMedia"
+        "-framework CoreVideo")
+    if(MYPDFVIEWER_ENABLE_INTERACTIVE_TESTS)
+        add_test(NAME cursor_first_open COMMAND adapter_test browseCursorOnFirstOpen)
+        set_tests_properties(cursor_first_open PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE LABELS interactive)
+        add_test(NAME preview_surface COMMAND adapter_test siblingPreviewHost darkPageEdges overlayScrollLifecycle pageNumberFollowsWheelScroll lowZoomNativeHandoff scrollingToMiddleZoom momentumScrollZoom commandWheelZoom)
+        add_test(NAME preview_text_handoff COMMAND adapter_test highZoomTextHandoff endTextHandoff)
+        set_tests_properties(preview_text_handoff PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
+        add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor liveResizeFitWidth liveResizeManualZoom liveResizeContentsDivider liveResizeFitPage liveResizeAfterScroll zoomedCropsStaySharp browsePanAfterZoom browseCursorAfterFill browseLinkCursor browseLinkCursorZoomed scrollClipsToPane renderingPixels pageImageBudget lateThumbnail highZoomScrollPreviews pdfkitReadiness)
+        add_test(NAME application_shell COMMAND adapter_test applicationShell fileDropOverPdfPane failedOpenAndLifecycle nativeMenuActivation aboutDialog)
+        add_test(NAME reading_navigation COMMAND adapter_test readingNavigation outlineFollowsReading toggleOutlineFollowing middleClickOutline outlineExpansionMenu largeOutlineExpansion pageLabelMetadata outlineMetadata nativeDocumentBackingLifetime)
+        add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery readingSnapshotLatency)
+        add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
+        set_tests_properties(file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS interactive)
+        set_tests_properties(preview_surface PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
+        # The native suite covers every adapter behavior and runs long.
+        set_tests_properties(adapter_foundation PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE LABELS interactive)
+    else()
+        message(STATUS
+            "Native adapter suite built but not registered with CTest; "
+            "configure with -DMYPDFVIEWER_ENABLE_INTERACTIVE_TESTS=ON")
+    endif()
+else()
+    qt_add_executable(linux_adapter_test
+        ${TEST_LINUX_DIR}/linux_adapter_test.cpp)
+    target_link_libraries(linux_adapter_test PRIVATE reader_shell Qt6::Test)
+    add_test(NAME linux_adapter COMMAND linux_adapter_test)
+    set_tests_properties(linux_adapter PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+endif()
+
+set_target_properties(${TEST_TARGETS} PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")

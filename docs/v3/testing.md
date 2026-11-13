@@ -1,5 +1,10 @@
 # macOS test runs
 
+Test sources live under `tests/`: `unit/` holds the GUI-free suites,
+`macos/` the native PDFKit adapter suites, `linux/` the Qt PDF adapter suite, and
+`support/` the harness the native suites share. Registration is in
+`tests/CMakeLists.txt`.
+
 The macOS build produces two kinds of tests:
 
 - Three GUI-free suites that are safe to run while working:
