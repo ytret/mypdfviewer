@@ -205,8 +205,43 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self
+                      name:NSWindowDidBecomeKeyNotification
+                    object:nil];
+    if (!self.window) return;
     self.window.acceptsMouseMovedEvents = YES;
-    [self.window invalidateCursorRectsForView:self];
+    [center addObserver:self
+               selector:@selector(pdfWindowDidBecomeKey:)
+                   name:NSWindowDidBecomeKeyNotification
+                 object:self.window];
+    [self scheduleCursorTracking];
+}
+- (void)pdfWindowDidBecomeKey:(NSNotification *)notification {
+    (void)notification;
+    [self scheduleCursorTracking];
+}
+- (void)scheduleCursorTracking {
+    // CLI startup can embed the PDF view before AppKit finishes activating
+    // and laying out the window. Rebuild tracking after that handoff, just as
+    // returning to the app would, including for an already-key window.
+    __weak ReadOnlyPDFView *weakSelf = self;
+    NSWindow *window = self.window;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      ReadOnlyPDFView *view = weakSelf;
+      if (!view || view.window != window || !window.isKeyWindow) return;
+      window.acceptsMouseMovedEvents = YES;
+      [window enableCursorRects];
+      [view updateTrackingAreas];
+      [window invalidateCursorRectsForView:view];
+      view->_haveHoverPoint = NO;
+      const NSPoint point =
+          [view convertPoint:window.mouseLocationOutsideOfEventStream
+                    fromView:nil];
+      if (NSPointInRect(point, view.visibleRect))
+          [view setCursorForAreaOfInterest:
+                    [view displayedAreaOfInterestAtPoint:point]];
+    });
 }
 - (void)setPointerTool:(PointerTool)tool {
     if (_pointerTool == tool) return;

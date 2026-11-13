@@ -46,6 +46,7 @@ class AdapterTest : public QObject {
     void liveResizeAfterScroll_data();
     void liveResizeAfterScroll();
     void zoomedCropsStaySharp();
+    void browseCursorOnFirstOpen();
     void browseCursorAfterFill();
     void browseLinkCursor();
     void browseLinkCursorZoomed();

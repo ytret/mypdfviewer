@@ -3,6 +3,85 @@
 
 using namespace adapter_test;
 
+void AdapterTest::browseCursorOnFirstOpen() {
+    QTemporaryDir temp;
+    const auto path = temp.filePath("cursor-first-open.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture(false, 6));
+    file.close();
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    auto *window = application_->windowFor(tab);
+    window->resize(880, 700);
+    // Do not use activateNativeWindow: a second activation can repair the
+    // cursor tracking that this test needs to exercise on the first open.
+    // Let AppKit process the initial activation in its native event loop.
+    QEventLoop startup;
+    QTimer::singleShot(0, &startup, [window] {
+        [NSApp activateIgnoringOtherApps:YES];
+        auto *host =
+            (__bridge NSView *)(reinterpret_cast<void *>(window->winId()));
+        // Model the disabled cursor rectangles left by the initial native
+        // embedding/layout handoff before the window becomes key.
+        [host.window disableCursorRects];
+        [host.window makeKeyAndOrderFront:nil];
+    });
+    QTimer::singleShot(500, &startup, &QEventLoop::quit);
+    startup.exec();
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *pdf = native(tab->view());
+    QTRY_VERIFY(pdf.window.isKeyWindow);
+    QTRY_VERIFY(NSApp.isActive);
+    tab->view()->setPointerTool(PointerTool::Browse);
+    tab->view()->restoreState(
+        {{0, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_VERIFY(previewSurface(pdf).hidden);
+    QTRY_VERIFY(pdf.window.areCursorRectsEnabled);
+
+    const QPoint savedCursor = QCursor::pos();
+    auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
+    auto hover = [&](NSPoint pagePoint) {
+        PDFPage *page = [pdf.document pageAtIndex:0];
+        const NSPoint point = [pdf convertPoint:[pdf convertPoint:pagePoint
+                                                         fromPage:page]
+                                         toView:nil];
+        const NSPoint screen = [pdf.window convertPointToScreen:point];
+        QCursor::setPos(
+            qRound(screen.x),
+            qRound(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+        QTest::qWait(20);
+        [pdf.window
+            sendEvent:[NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                         location:point
+                                    modifierFlags:0
+                                        timestamp:NSProcessInfo.processInfo
+                                                      .systemUptime
+                                     windowNumber:pdf.window.windowNumber
+                                          context:nil
+                                      eventNumber:1
+                                       clickCount:0
+                                         pressure:0]];
+        QTest::qWait(100);
+    };
+    hover(NSMakePoint(450, 700));
+    QTRY_VERIFY(NSCursor.currentCursor == NSCursor.openHandCursor);
+    hover(NSMakePoint(100, 625));
+    QTRY_VERIFY(NSCursor.currentCursor == NSCursor.pointingHandCursor);
+    hover(NSMakePoint(450, 700));
+    QTRY_VERIFY(NSCursor.currentCursor == NSCursor.openHandCursor);
+
+    // Native views can attach after the window is already key on CLI startup.
+    // Keep the pointer stationary: no later activation or mouse move should
+    // be necessary to initialize its tracking and cursor.
+    NSView *host = pdf.superview;
+    [pdf removeFromSuperview];
+    [host addSubview:pdf positioned:NSWindowBelow relativeTo:nil];
+    [NSCursor.arrowCursor set];
+    QTest::qWait(100);
+    QTRY_VERIFY(NSCursor.currentCursor == NSCursor.openHandCursor);
+}
+
 void AdapterTest::browseCursorAfterFill() {
     QTemporaryDir temp;
     const auto path = temp.filePath("cursor-fill.pdf");
