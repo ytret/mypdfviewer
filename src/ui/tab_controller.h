@@ -15,6 +15,7 @@ class QTreeView;
 class QLineEdit;
 class OutlineFilter;
 class QStackedLayout;
+class QCheckBox;
 using TabId = QUuid;
 
 class TabController final : public QWidget {
@@ -47,6 +48,8 @@ class TabController final : public QWidget {
     void focusOutlineSearch();
     void toggleSidebar();
     bool sidebarVisible() const;
+    bool outlineFollowsReading() const;
+    void setOutlineFollowsReading(bool follow);
     void copyReadingStateFrom(const TabController &source, bool includeHistory);
     quint64 lastActive = 0;
 
@@ -61,13 +64,14 @@ class TabController final : public QWidget {
 
   private:
     void bindDocument();
-    void updateOutline();
+    void updateOutline(bool force = false);
     void activateOutline();
     void filterOutline(const QString &text);
     QSplitter *splitter_;
     QWidget *sidebar_;
     QLineEdit *search_;
     QTreeView *tree_;
+    QCheckBox *followReading_;
     void invalidateOutlineWidth();
     QPersistentModelIndex middlePressedOutline_;
     QLabel *outlineEmpty_;

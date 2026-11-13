@@ -108,6 +108,8 @@ the Open dialog, or your desktop's Open With menu.
   The toolbar shows the current label and physical position. **Previous** / **Next** step pages.
 - **Cmd+Option+Left / Right** navigate Back / Forward, preserving within-page positions.
 - **Cmd+Shift+L** shows/hides the per-tab contents sidebar.
+- **Cmd+Shift+F** toggles automatic TOC following, also available as
+  **Follow reading** in the Contents heading. Each tab remembers this setting.
 - Set an explicit zoom, use **Cmd++** / **Cmd+-**, **100%** (**Cmd+0**), **Fit width**, or **Fit page**.
 - Over the PDF, hold the middle mouse button and drag up to zoom in or down to
   zoom out. You can also hold **Cmd** while scrolling the mouse wheel up or down.

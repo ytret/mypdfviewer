@@ -2,6 +2,7 @@
 #include "adapter_test.h"
 #include "platform/macos/page_labels.h"
 #include "platform/macos/read_only_pdf_document.h"
+#include <QCheckBox>
 
 using namespace adapter_test;
 
@@ -932,6 +933,86 @@ void AdapterTest::outlineFollowsReading() {
     }
     QTRY_COMPARE_WITH_TIMEOUT(tab->captureState().anchor.page, 0, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!tree->currentIndex().isValid(), 5000);
+}
+
+void AdapterTest::toggleOutlineFollowing() {
+    QTemporaryDir temp;
+    const auto path = temp.filePath("following.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture(true, 6));
+    file.close();
+    auto &app = *application_;
+    auto *window = app.createWindow();
+    auto *tab = app.openFile(path, window);
+    QTRY_VERIFY(tab->view()->isReady());
+    activateNativeWindow(window);
+    QTRY_VERIFY(window->isActiveWindow());
+    auto *tree = tab->findChild<QTreeView *>();
+    auto *follow = tab->findChild<QCheckBox *>();
+    QVERIFY(tree && follow);
+    QAction *action = nullptr;
+    for (auto *candidate : window->findChildren<QAction *>())
+        if (candidate->text() == "Follow Reading in Contents")
+            action = candidate;
+    QVERIFY(action);
+    QVERIFY(action->isChecked());
+    QVERIFY(follow->isChecked());
+
+    tab->restoreState(
+        {{1, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_COMPARE(tree->currentIndex().data().toString(),
+                 QString("Second section"));
+    const auto selection = tree->currentIndex();
+    // The shortcut must work while the native PDF pane has focus.
+    tab->focusDocument();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window->windowHandle());
+    QTest::qWait(30);
+    sendKey(native(tab->view()), @"F", @"F", 3,
+            NSEventModifierFlagCommand | NSEventModifierFlagShift);
+    QTRY_VERIFY(!tab->outlineFollowsReading());
+    QVERIFY(!action->isChecked());
+    QVERIFY(!follow->isChecked());
+    tree->collapseAll();
+    const int scroll = tree->verticalScrollBar()->value();
+    tab->restoreState(
+        {{4, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_COMPARE(tab->captureState().anchor.page, 4);
+    QCOMPARE(tree->currentIndex(), selection);
+    QVERIFY(!tree->isExpanded(tree->model()->index(0, 0)));
+    QCOMPARE(tree->verticalScrollBar()->value(), scroll);
+
+    const auto saved = tab->captureReading();
+    QVERIFY(!saved.sidebar["followReading"].toBool(true));
+    auto *duplicate = app.duplicateTab(tab);
+    QTRY_VERIFY(duplicate->view()->isReady());
+    QVERIFY(!duplicate->outlineFollowsReading());
+    window->selectTab(tab);
+    QVERIFY(!action->isChecked());
+    // Restoring an older session defaults to following; saved sessions retain
+    // the disabled setting and the manually collapsed branch.
+    auto legacy = saved;
+    legacy.sidebar.remove("followReading");
+    duplicate->restoreReading(legacy);
+    QVERIFY(duplicate->outlineFollowsReading());
+    duplicate->restoreReading(saved);
+    QVERIFY(!duplicate->outlineFollowsReading());
+    auto *duplicateTree = duplicate->findChild<QTreeView *>();
+    QVERIFY(!duplicateTree->isExpanded(duplicateTree->model()->index(0, 0)));
+
+    follow->click();
+    QVERIFY(action->isChecked());
+    QCOMPARE(tree->currentIndex().data().toString(), QString("Last section"));
+    // Re-enabling also reveals a collapsed branch when the current section
+    // has not changed since following was disabled.
+    tab->restoreState(
+        {{1, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_COMPARE(tree->currentIndex().data().toString(),
+                 QString("Second section"));
+    action->trigger();
+    tree->collapseAll();
+    action->trigger();
+    QVERIFY(tree->isExpanded(tree->currentIndex().parent()));
 }
 
 void AdapterTest::readingNavigation() {

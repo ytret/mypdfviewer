@@ -3,6 +3,7 @@
 #include "pdf_view.h"
 #include "tab_controller.h"
 #include <QApplication>
+#include <QCheckBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -53,7 +54,15 @@ TabController::TabController(DocumentHandle document,
     sidebar_->setMinimumWidth(160);
     auto *sidebarLayout = new QVBoxLayout(sidebar_);
     auto *heading = new QLabel("Contents", sidebar_);
-    sidebarLayout->addWidget(heading);
+    auto *headingLayout = new QHBoxLayout;
+    headingLayout->addWidget(heading);
+    headingLayout->addStretch();
+    followReading_ = new QCheckBox("Follow reading", sidebar_);
+    followReading_->setChecked(true);
+    followReading_->setToolTip(
+        "Automatically reveal the current section while reading");
+    headingLayout->addWidget(followReading_);
+    sidebarLayout->addLayout(headingLayout);
 
     search_ = new QLineEdit(sidebar_);
     search_->setPlaceholderText("Filter contents");
@@ -90,6 +99,10 @@ TabController::TabController(DocumentHandle document,
     connect(search_, &QLineEdit::textChanged, this,
             &TabController::filterOutline);
     connect(tree_, &QTreeView::clicked, this, [this] { activateOutline(); });
+    connect(followReading_, &QCheckBox::toggled, this, [this](bool follow) {
+        if (follow) updateOutline(true);
+        emit changed();
+    });
 
     auto *reader = new QWidget(splitter_);
     splitter_->handle(1)->installEventFilter(this);
@@ -335,6 +348,12 @@ void TabController::toggleSidebar() {
     emit changed();
 }
 bool TabController::sidebarVisible() const { return !sidebar_->isHidden(); }
+bool TabController::outlineFollowsReading() const {
+    return followReading_->isChecked();
+}
+void TabController::setOutlineFollowsReading(bool follow) {
+    followReading_->setChecked(follow);
+}
 void TabController::activateOutline() {
     auto *model = document_->outline.get();
     auto *node = model
@@ -398,8 +417,10 @@ void TabController::filterOutline(const QString &text) {
                                         : outlineEmpty_);
     emit changed();
 }
-void TabController::updateOutline() {
-    if (!isLoaded() || filtering_ || !document_->outline) return;
+void TabController::updateOutline(bool force) {
+    if (!outlineFollowsReading() || !isLoaded() || filtering_ ||
+        !document_->outline)
+        return;
 
     const auto index = filter_->mapFromSource(
         document_->outline->section(captureState().anchor));
@@ -408,7 +429,7 @@ void TabController::updateOutline() {
         return;
     }
 
-    if (index == tree_->currentIndex()) return;
+    if (!force && index == tree_->currentIndex()) return;
 
     // The section matching the reading position is usually nested, and
     // QTreeView cannot scroll to a row inside a collapsed branch. Reveal the
@@ -522,6 +543,7 @@ void TabController::copyReadingStateFrom(const TabController &source,
     sidebarWidth_ = source.sidebarWidth_;
     splitter_->setSizes(source.splitter_->sizes());
     sidebar_->setVisible(source.sidebarVisible());
+    setOutlineFollowsReading(source.outlineFollowsReading());
     expansion_ = source.expansion_;
 
     QSet<quint64> visibleExpansion;
@@ -628,6 +650,7 @@ QModelIndex findOutlinePath(QAbstractItemModel *model, const QString &text) {
 
 ReadingState TabController::captureReading() const {
     ReadingState result{captureState(), savedSidebar_};
+    result.sidebar.insert("followReading", outlineFollowsReading());
     // Keep pending sidebar state intact until a missing document is recovered.
     if (!document_->outline) return result;
     if (sidebarExpansionDirty_) {
@@ -654,6 +677,7 @@ ReadingState TabController::captureReading() const {
     }
 
     result.sidebar = {
+        {"followReading", outlineFollowsReading()},
         {"visible", sidebarVisible()},
         {"width", splitter_->sizes().value(0) > 0 ? splitter_->sizes()[0]
                                                   : sidebarWidth_},
@@ -665,6 +689,7 @@ ReadingState TabController::captureReading() const {
     return result;
 }
 void TabController::restoreReading(const ReadingState &state) {
+    setOutlineFollowsReading(state.sidebar["followReading"].toBool(true));
     restoreState(state.view);
 
     savedSidebar_ = state.sidebar;
@@ -675,6 +700,7 @@ void TabController::restoreSidebar() {
 
     sidebarExpansionDirty_ = true;
     const auto s = savedSidebar_;
+    setOutlineFollowsReading(s["followReading"].toBool(true));
     sidebar_->setVisible(s["visible"].toBool(true));
     int width = sidebarWidth_ = std::clamp(s["width"].toInt(260), 160, 2000);
     splitter_->setSizes({width, std::max(200, this->width() - width)});

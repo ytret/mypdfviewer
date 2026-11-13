@@ -299,6 +299,13 @@ MainWindow::MainWindow(ApplicationController &application)
         }
     });
 
+    followReading_ = viewMenu->addAction("Follow Reading in Contents");
+    followReading_->setCheckable(true);
+    followReading_->setShortcut(QKeySequence("Ctrl+Shift+F"));
+    connect(followReading_, &QAction::triggered, this, [this](bool follow) {
+        if (auto *tab = activeTab()) tab->setOutlineFollowsReading(follow);
+    });
+
     auto *colors = viewMenu->addMenu("Page Colors");
     auto *group = new QActionGroup(this);
     for (const auto &title : {"Follow System", "Normal", "Inverted"}) {
@@ -532,9 +539,10 @@ void MainWindow::refreshControls() {
 
     previous_->setEnabled(current > 1);
     next_->setEnabled(loaded && current < count);
-    for (auto *action : {fitWidth_, fitPage_, actualSize_, invert_, copy_,
-                         zoomIn_, zoomOut_, duplicate_, searchOutline_,
-                         sidebar_, goToPage_, browse_, selectText_})
+    for (auto *action :
+         {fitWidth_, fitPage_, actualSize_, invert_, copy_, zoomIn_, zoomOut_,
+          duplicate_, searchOutline_, sidebar_, followReading_, goToPage_,
+          browse_, selectText_})
         action->setEnabled(loaded);
 
     const auto mode = state.appearance;
@@ -547,6 +555,7 @@ void MainWindow::refreshControls() {
     back_->setEnabled(loaded && tab->canBack());
     forward_->setEnabled(loaded && tab->canForward());
     sidebar_->setChecked(tab && tab->sidebarVisible());
+    followReading_->setChecked(tab && tab->outlineFollowsReading());
     retry_->setEnabled(tab && !loaded);
     nextTab_->setEnabled(tabs_->count() > 1);
     previousTab_->setEnabled(tabs_->count() > 1);

@@ -63,6 +63,7 @@ class MainWindow final : public QMainWindow {
     QAction *forward_;
     QAction *searchOutline_;
     QAction *sidebar_;
+    QAction *followReading_;
     QAction *goToPage_;
     QAction *actualSize_;
     QAction *invert_;
