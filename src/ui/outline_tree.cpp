@@ -153,6 +153,7 @@ QTreeView *createOutlineTree(QWidget *parent) {
 void OutlineTree::scrollTo(const QModelIndex &index, ScrollHint hint) {
     // Following a selection should leave collapsed branches closed.
     if (visualRect(index).isEmpty()) return;
+
     // Qt scrolls both axes when bringing a row into view.
     auto *bar = horizontalScrollBar();
     const int horizontalPosition = bar->value();
@@ -171,18 +172,21 @@ void OutlineTree::mouseDoubleClickEvent(QMouseEvent *event) {
 
 void OutlineTree::restoreExpansion(QModelIndexList indexes) {
     collapseAll();
+
     auto depth = [](QModelIndex index) {
         int result = 0;
         for (; index.isValid(); index = index.parent())
             ++result;
         return result;
     };
+
     // Keep descendants hidden while recording their expansion. Opening their
     // ancestors last reveals the prepared branches in a single layout instead
     // of repeatedly measuring an increasingly large visible tree.
     std::sort(
         indexes.begin(), indexes.end(),
         [&](const auto &a, const auto &b) { return depth(a) > depth(b); });
+
     for (const auto &index : indexes)
         if (index.isValid()) setExpanded(index, true);
 }
@@ -261,6 +265,7 @@ int OutlineTree::sizeHintForColumn(int column) const {
         columnWidthValid_ = true;
         columnWidth_ = QTreeView::sizeHintForColumn(column);
     }
+
     return std::max(viewport()->width(), columnWidth_);
 }
 
@@ -268,7 +273,9 @@ int OutlineTree::sizeHintForColumn(int column) const {
 void OutlineTree::invalidateColumnWidth() {
     columnWidthValid_ = false;
     if (columnWidthRefreshQueued_) return;
+
     columnWidthRefreshQueued_ = true;
+
     // Recompute once the pending layout has settled so the horizontal
     // scroll range still covers the rows that just appeared.
     QTimer::singleShot(0, this, [this] {

@@ -16,11 +16,13 @@ class NavigationTest : public QObject {
         QCOMPARE(document.resolvePage(" D1-123 ", error),
                  std::optional<int>(5));
         QCOMPARE(document.resolvePage("ii", error), std::optional<int>(1));
+
         for (const auto &invalid :
              {"same", "#0", "#7", "#ii", "-1", "2.0", "", "+2"}) {
             QVERIFY(!document.resolvePage(invalid, error));
             QVERIFY(!error.isEmpty());
         }
+
         QVERIFY(document.resolvePage("#5", error));
         QVERIFY(error.isEmpty());
     }
@@ -41,6 +43,7 @@ class NavigationTest : public QObject {
         filter.setSourceModel(&model);
         QAbstractItemModelTester proxyTester(
             &filter, QAbstractItemModelTester::FailureReportingMode::QtTest);
+
         filter.setFilterFixedString("NEEDLE [literal]");
         QCOMPARE(filter.rowCount(), 1);
         auto parent = filter.index(0, 0);
@@ -59,6 +62,7 @@ class NavigationTest : public QObject {
                  QString("Needle [literal]"));
         QCOMPARE(model.section({1, {0, .5}}).data().toString(),
                  QString("Parent"));
+
         auto empty = std::make_shared<PdfDocument>(
             2, QByteArray{}, QVector<QString>{"1"}, QVector<OutlineNode>{});
         OutlineModel emptyModel(empty);
@@ -75,6 +79,7 @@ class NavigationTest : public QObject {
         history.back(valid); // Invalid entry now occupies Forward's departure.
         history.forward(removed);
         history.prune(2);
+
         QVERIFY(!history.canForward());
         auto back = history.back(valid);
         QVERIFY(back);
@@ -91,15 +96,18 @@ class NavigationTest : public QObject {
         QVERIFY(!history.back(first));
         history.record(first);
         auto restored = history.back(scrolled);
+
         QVERIFY(restored);
         QCOMPARE(restored->anchor.position, first.anchor.position);
         QCOMPARE(restored->zoom.factor, 1.4);
         QVERIFY(!history.canBack());
         QVERIFY(history.canForward());
+
         auto forward = history.forward(first);
         QCOMPARE(forward->anchor.page, 2);
         QCOMPARE(forward->anchor.position, scrolled.anchor.position);
         QCOMPARE(forward->zoom.mode, ZoomMode::FitPage);
+
         history.back(scrolled);
         auto independent = history;
         history.record(first);

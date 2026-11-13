@@ -7,11 +7,13 @@ void AdapterTest::reloadBannerLayout() {
     QTemporaryDir temp;
     const auto path = temp.filePath("reload.pdf");
     const auto replacement = temp.filePath("replacement.pdf");
+
     for (const auto &location : {path, replacement}) {
         QFile file(location);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(fixture());
     }
+
     auto *tab = application_->openFile(path);
     auto *window = application_->windowFor(tab);
     QTRY_VERIFY(tab->view()->isReady());
@@ -23,9 +25,11 @@ void AdapterTest::reloadBannerLayout() {
                 });
     QVERIFY(!application_->registry().relocate(tab->document(), replacement));
     QLabel *message = nullptr;
+
     for (auto *label : tab->findChildren<QLabel *>())
         if (label->text().startsWith("Could not update")) message = label;
     QVERIFY(message);
+
     for (const QSize size : {QSize(700, 450), QSize(1100, 900)}) {
         resizeTestWindow(window, size);
         QTest::qWait(30);
@@ -40,6 +44,7 @@ void AdapterTest::reloadBannerLayout() {
         }
         QCOMPARE(tab->view()->revision(), revision);
     }
+
     disconnect(reject);
     tab->retry();
     QTRY_VERIFY(tab->document()->error.isEmpty());
@@ -59,6 +64,7 @@ void AdapterTest::resizeReadingAnchor() {
     showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     auto *pdf = native(view.get());
+
     for (int page : {1, 2}) { // Ordinary and rotated/cropped pages.
         view->restoreState({{page, {0, .35}},
                             {ZoomMode::FitWidth, 1},
@@ -76,6 +82,7 @@ void AdapterTest::resizeReadingAnchor() {
         };
         const double widthFraction =
             pageRect().size.width / clip.bounds.size.width;
+
         for (int cycle = 0; cycle < 6; ++cycle) {
             for (int width : {950, 850, 750, 920, 1100}) {
                 resizeTestWindow(&window, width, 700);
@@ -140,6 +147,7 @@ void AdapterTest::liveResizeFitWidth() {
     showTestWindow(&window);
     QTRY_VERIFY(view->isReady());
     NSView *host = native(view.get()).superview;
+
     for (bool inverted : {false, true}) {
         resizeTestWindow(&window, 880, 580);
         view->setInverted(inverted);
@@ -152,6 +160,7 @@ void AdapterTest::liveResizeFitWidth() {
         const NSSize startSize = pdf.frame.size;
         const auto anchor = view->captureState().anchor;
         double topFraction = 0;
+
         auto verifyImage = [&](bool baseline) {
             const QImage image = snapshot(host);
             QVERIFY(!image.isNull());
@@ -193,6 +202,7 @@ void AdapterTest::liveResizeFitWidth() {
                                     .arg(topFraction * pageWidth)));
         };
         verifyImage(true);
+
         [pdf viewWillStartLiveResize];
         for (int width : {883, 1050, 1047, 760, 880, 1020}) {
             resizeTestWindow(&window, width, 580);
@@ -223,6 +233,7 @@ void AdapterTest::liveResizeManualZoom() {
     QVERIFY(!view->testAttribute(Qt::WA_NativeWindow));
     PDFView *pdf = native(view.get());
     NSView *host = pdf.superview;
+
     for (double scale : {.75, 2.22}) {
         resizeTestWindow(&window, 880, 580);
         QSignalSpy changed(view.get(), &PdfView::stateChanged);
@@ -289,6 +300,7 @@ void AdapterTest::liveResizeContentsDivider() {
     auto *window = application_->windowFor(tab);
     resizeTestWindow(window, 1100, 700);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (!tab->sidebarVisible()) tab->toggleSidebar();
     auto *splitter = tab->findChild<QSplitter *>();
     QVERIFY(splitter);
@@ -297,6 +309,7 @@ void AdapterTest::liveResizeContentsDivider() {
     QVERIFY(splitter->opaqueResize());
     auto *pdf = native(tab->view());
     auto *host = pdf.superview;
+
     for (const auto mode : {ZoomMode::Manual, ZoomMode::FitWidth}) {
         splitter->setSizes({260, 840});
         QSignalSpy changed(tab->view(), &PdfView::stateChanged);
@@ -423,6 +436,7 @@ void AdapterTest::liveResizeFitPage() {
     const double initialScale = pdf.scaleFactor;
     [pdf viewWillStartLiveResize];
     NSRect previewPage = NSZeroRect;
+
     for (const auto size :
          {QSize(405, 780), QSize(960, 530), QSize(830, 620)}) {
         resizeTestWindow(&window, size);
@@ -435,6 +449,7 @@ void AdapterTest::liveResizeFitPage() {
         QVERIFY(NSWidth(previewPage) <= NSWidth(preview.bounds));
         QVERIFY(NSHeight(previewPage) <= NSHeight(preview.bounds));
     }
+
     [pdf viewDidEndLiveResize];
     QVERIFY(NSEqualSizes(pdf.frame.size, host.bounds.size));
     QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitPage);
@@ -582,16 +597,19 @@ void AdapterTest::liveResizeAfterScroll() {
 
 void AdapterTest::scrollingPastPrefetchedPages() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (tab->view()->pageCount() < 8350)
         QSKIP("The jump uses pages around 8300 of the ARM manual");
     auto *window = application_->windowFor(tab);
     resizeTestWindow(window, 655, 832);
     activateNativeWindow(window);
     auto *center = NSNotificationCenter.defaultCenter;
+
     for (bool inverted : {false, true}) {
         tab->setAppearance(inverted ? AppearanceMode::Inverted
                                     : AppearanceMode::Normal);
@@ -650,10 +668,12 @@ void AdapterTest::scrollingPastPrefetchedPages() {
 
 void AdapterTest::scrollingAcrossPageGap() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (tab->view()->pageCount() < 4000)
         QSKIP("Bounds coalescing is for large documents");
     auto *window = application_->windowFor(tab);
@@ -686,6 +706,7 @@ void AdapterTest::scrollingAcrossPageGap() {
     QTRY_VERIFY(std::abs(gapEntry() + 20) < 1);
 
     bool sawGap = false;
+
     for (int step = 0; step < 12; ++step) {
         CGEventRef wheel = CGEventCreateScrollWheelEvent(
             nullptr, kCGScrollEventUnitPixel, 1, -6);
@@ -700,6 +721,7 @@ void AdapterTest::scrollingAcrossPageGap() {
             break;
         }
     }
+
     QVERIFY(sawGap);
     QTest::qWait(150);
     QVERIFY(!previewSurface(pdf).hidden);
@@ -712,6 +734,7 @@ void AdapterTest::readingSnapshotLatency() {
                         ? preparePdfDocumentBytes(fixture(), 1, error)
                         : preparePdfDocument(path, 1, error);
     QVERIFY2(revision, qPrintable(error));
+
     if (path.isEmpty()) {
         QVector<OutlineNode> outline;
         for (int i = 0; i < 16000; ++i)
@@ -722,10 +745,12 @@ void AdapterTest::readingSnapshotLatency() {
         revision = std::make_shared<PdfDocument>(
             1, revision->bytes(), revision->pageLabels(), std::move(outline));
     }
+
     auto document = std::make_shared<DocumentRecord>();
     document->revision = revision;
     document->outline = std::make_shared<OutlineModel>(revision);
     DocumentRegistry registry;
+
     // Keep this diagnostic hidden; no physical scroll input is needed.
     TabController tab(document, registry);
     auto *tree = tab.findChild<QTreeView *>();
@@ -739,9 +764,11 @@ void AdapterTest::readingSnapshotLatency() {
     QVERIFY(!reading.sidebar["expanded"].toArray().isEmpty());
     QVERIFY2(elapsed < 16.7,
              "Reading-state checkpoint blocked a display frame");
+
     // A checkpoint captures each tab for both its window and its document
     // resume record. Repeated scroll-only saves must reuse expansion data.
     timer.restart();
+
     for (int i = 0; i < 10; ++i)
         QCOMPARE(tab.captureReading().sidebar, reading.sidebar);
     const double repeated = timer.nsecsElapsed() / 1e6;

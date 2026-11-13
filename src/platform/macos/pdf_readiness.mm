@@ -25,17 +25,20 @@ std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
     const bool flipped = view.documentView.isFlipped;
     NSUInteger lower = 0;
     NSUInteger upper = document.pageCount;
+
     while (lower < upper) {
         const auto middle = lower + (upper - lower) / 2;
         const NSRect rect =
             pageRectInDocument(view, [document pageAtIndex:middle]);
         if (NSIsEmptyRect(rect)) return std::nullopt;
+
         const bool before = flipped ? NSMaxY(rect) <= top : NSMinY(rect) >= top;
         if (before)
             lower = middle + 1;
         else
             upper = middle;
     }
+
     return lower;
 }
 
@@ -45,21 +48,26 @@ std::vector<NSUInteger> pagesInViewport(PDFView *view) {
     NSView *documentView = view.documentView;
     NSClipView *clip = documentView.enclosingScrollView.contentView;
     if (!document || !documentView || !clip) return pages;
+
     const NSRect visible = clip.documentVisibleRect;
     if (NSIsEmptyRect(visible)) return pages;
+
     const bool flipped = documentView.isFlipped;
     const auto start =
         firstPageAtTop(view, flipped ? NSMinY(visible) : NSMaxY(visible));
     if (!start) return pages;
+
     for (auto index = *start; index < document.pageCount; ++index) {
         const NSRect rect =
             pageRectInDocument(view, [document pageAtIndex:index]);
         if (NSIsEmptyRect(rect)) break;
+
         if (flipped ? NSMinY(rect) >= NSMaxY(visible)
                     : NSMaxY(rect) <= NSMinY(visible))
             break;
         if (NSIntersectsRect(rect, visible)) pages.push_back(index);
     }
+
     return pages;
 }
 
@@ -69,20 +77,24 @@ bool layerOrDescendantsHaveContents(CALayer *layer, int depth) {
     if (!layer || layer.hidden) return false;
     if (layer.contents) return true;
     if (depth <= 0) return false;
+
     for (CALayer *child in layer.sublayers)
         if (layerOrDescendantsHaveContents(child, depth - 1)) return true;
+
     return false;
 }
 
 CALayer *pageLayerAt(PDFView *view, NSRect pageRect) {
     NSView *document = view.documentView;
     CALayer *root = document.layer;
+
     // PDFKit snaps page layers to screen pixels. A fixed tolerance in
     // document coordinates becomes smaller than that rounding at low zoom.
     const CGFloat backing =
         std::max(CGFloat(1), view.window.backingScaleFactor);
     const CGFloat tolerance = 1 / backing;
     pageRect = [view convertRect:pageRect fromView:document];
+
     for (CALayer *layer in root.sublayers) {
         const NSRect rect = [view convertRect:[root convertRect:layer.bounds
                                                       fromLayer:layer]
@@ -92,8 +104,10 @@ CALayer *pageLayerAt(PDFView *view, NSRect pageRect) {
             std::abs(rect.size.width - pageRect.size.width) > tolerance ||
             std::abs(rect.size.height - pageRect.size.height) > tolerance)
             continue;
+
         return layer;
     }
+
     return nil;
 }
 
@@ -110,6 +124,7 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
     case PdfReadinessSignalCount:
         break;
     }
+
     return @"unknown";
 }
 

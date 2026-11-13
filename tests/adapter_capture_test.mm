@@ -27,6 +27,7 @@ std::unique_ptr<FrameFlicker> startFlicker(NSView *host, NSView *pdf) {
                                                         : NSColor.greenColor)
                                                     .CGColor;
                                           }];
+
     return flicker;
 }
 
@@ -146,13 +147,17 @@ captureHandoff(PDFView *pdf, double density, double duration,
     [warmup invalidate];
     [actionTimer invalidate];
     [stopTimer invalidate];
+
     if (!completed) {
         [stream stopCaptureWithCompletionHandler:nil];
         failure = QStringLiteral("Native capture timed out while %1")
                       .arg(QString::fromLatin1(stage));
     }
+
     error = failure;
+
     if (!failure.isEmpty()) return {};
+
     return collector->captured;
 }
 
@@ -329,14 +334,17 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
 
 QString describeHandoff(const HandoffRun &run) {
     QString fires, falsePositives;
+
     for (auto it = run.fires.cbegin(); it != run.fires.cend(); ++it)
         fires += QStringLiteral("%1=%2ms ")
                      .arg(it.key())
                      .arg(it.value() * 1000, 0, 'f', 1);
+
     for (auto it = run.falsePositives.cbegin(); it != run.falsePositives.cend();
          ++it)
         falsePositives +=
             QStringLiteral("%1=%2 ").arg(it.key()).arg(it.value());
+
     return QStringLiteral("handoff %1 pages=%2 frames=%3/%8 convergence=%4ms "
                           "share=%5 fires[%6] falsePositives[%7]")
                .arg(run.name)
@@ -357,6 +365,7 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
     collector->captured = std::make_shared<CapturedFrames>();
     const auto windowId = pdf.window.windowNumber;
     const int displayRate = pdf.window.screen.maximumFramesPerSecond;
+
     // Requesting frames faster than the display can present them produces
     // repeated captures. Keep the input timer at its independent test rate.
     const int frameRate =
@@ -472,6 +481,7 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
     NSTimer *warmup = [NSTimer scheduledTimerWithTimeInterval:.5
                                                       repeats:NO
                                                         block:requestWindow];
+
     // WindowServer can take several seconds to start or stop a stream during
     // the suite. Measure scroll event delays separately from that setup.
     QTimer::singleShot(20000, &rendering, &QEventLoop::quit);
@@ -479,13 +489,17 @@ captureScroll(PDFView *pdf, int steps, double density, void (^scroll)(int),
     [warmup invalidate];
     [scrollTimer invalidate];
     [stopTimer invalidate];
+
     if (!completed) {
         [stream stopCaptureWithCompletionHandler:nil];
         failure = QStringLiteral("Native capture timed out while %1")
                       .arg(QString::fromLatin1(captureStage));
     }
+
     error = failure;
+
     if (!failure.isEmpty()) return {};
+
     return collector->captured;
 }
 
@@ -501,6 +515,7 @@ QImage snapshot(NSView *view) {
     const auto windowId = view.window.windowNumber;
     const auto frame = view.window.frame;
     const auto scale = view.window.backingScaleFactor;
+
     // Current-process capture never requests access to other applications.
     [SCShareableContent
         getCurrentProcessShareableContentWithCompletionHandler:^(
@@ -527,8 +542,10 @@ QImage snapshot(NSView *view) {
         }];
     QElapsedTimer timeout;
     timeout.start();
+
     while (!result->done.load() && timeout.elapsed() < 5000)
         QTest::qWait(10);
+
     if (!result->done.load() || !result->image) return {};
     NSBitmapImageRep *bitmap =
         [[NSBitmapImageRep alloc] initWithCGImage:result->image];
@@ -537,6 +554,7 @@ QImage snapshot(NSView *view) {
     QImage image = QImage::fromData(static_cast<const uchar *>(data.bytes),
                                     data.length, "PNG");
     NSRect rect = [view convertRect:view.bounds toView:nil];
+
     return image.copy(
         qRound(rect.origin.x * scale),
         qRound((view.window.frame.size.height - NSMaxY(rect)) * scale),

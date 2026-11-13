@@ -56,11 +56,13 @@ ApplicationController::~ApplicationController() {
     shuttingDown_ = true;
     events_.reset();
     qApp->removeEventFilter(this);
+
     while (!windows_.isEmpty())
         delete windows_.last();
 #ifdef Q_OS_MACOS
     setNativeWindowMenu(nullptr);
 #endif
+
     delete defaultMenu_;
 }
 

@@ -41,23 +41,28 @@ QByteArray fixture(bool mixedSizes = false) {
         "<< /Title (Chapter Three) /Parent 11 0 R /Dest [5 0 R /XYZ 0 450 0] "
         ">>",
         "<< /Nums [0 << /S /r >>] >>"};
+
     if (mixedSizes) objects[3].replace("[0 0 300 600]", "[0 0 600 300]");
     QByteArray bytes = "%PDF-1.7\n";
     QList<int> offsets;
+
     for (int i = 0; i < objects.size(); ++i) {
         offsets.append(bytes.size());
         bytes +=
             QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
     }
+
     const int xref = bytes.size();
     bytes += "xref\n0 " + QByteArray::number(objects.size() + 1) +
              "\n0000000000 65535 f \n";
+
     for (int offset : offsets)
         bytes +=
             QByteArray::number(offset).rightJustified(10, '0') + " 00000 n \n";
     bytes += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) +
              " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) +
              "\n%%EOF\n";
+
     return bytes;
 }
 bool writePdf(const QString &path, const QByteArray &bytes) {
@@ -84,16 +89,19 @@ class LinuxAdapterTest : public QObject {
         QVERIFY(std::abs(chapter.destination->anchor.position.y() - .25) < .01);
         QVERIFY(!preparePdfDocumentBytes("not a PDF", 43, error));
         QVERIFY(!error.isEmpty());
+
         auto view = createPdfView();
         QVERIFY(view->attachRevision(revision, error));
         QVERIFY(error.isEmpty());
         QVERIFY(!view->attachRevision({}, error));
         QCOMPARE(view->revision(), revision);
+
         auto broken = std::make_shared<PdfDocument>(44, QByteArray("bad"),
                                                     QVector<QString>{"1"},
                                                     QVector<OutlineNode>{});
         QVERIFY(!view->attachRevision(broken, error));
         QCOMPARE(view->revision(), revision);
+
         QVERIFY(!view->navigate({{3, {}}, {}}));
         QVERIFY(!view->navigate({{-1, {}}, {}}));
     }
@@ -117,6 +125,7 @@ class LinuxAdapterTest : public QObject {
         view->resize(800, 600);
         QTest::qWait(20);
         QVERIFY(std::abs(view->captureState().anchor.position.y() - .25) < .01);
+
         // The latest request wins, even if restoration has been queued.
         view->restoreState(
             {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
@@ -133,6 +142,7 @@ class LinuxAdapterTest : public QObject {
         view->setInverted(true);
         const auto inverted = area->viewport()->grab().toImage();
         QCOMPARE(view->captureState().appearance, AppearanceMode::FollowSystem);
+
         // The center of page one is blank white; inversion must affect its
         // pixels.
         const int x = normal.width() / 2;
@@ -143,6 +153,7 @@ class LinuxAdapterTest : public QObject {
         const auto oldZoom = view->captureState().zoom.factor;
         view->resize(1000, 600);
         QTRY_VERIFY(view->captureState().zoom.factor > oldZoom);
+
         // Internal links preserve modifiers for the shell's duplicate-tab
         // action.
         view->restoreState(
@@ -159,6 +170,7 @@ class LinuxAdapterTest : public QObject {
         QCOMPARE(area->viewport()->cursor().shape(), Qt::ClosedHandCursor);
         auto *vertical = area->verticalScrollBar();
         const int beforePan = vertical->value();
+
         // Dragging from a link pans the page without following the link.
         QTest::mousePress(area->viewport(), Qt::LeftButton, {},
                           QPoint(left + 80, 300));
@@ -196,14 +208,17 @@ class LinuxAdapterTest : public QObject {
         const auto initial = area->viewport()->grab().toImage();
         QVERIFY(initial.pixelColor(100, 250).red() > 240);
         QVERIFY(initial.pixelColor(100, 250).green() < 15);
+
         // Exercise a stream of live resize events, including height changes.
         for (int i = 0; i < 12; ++i) {
             view->resize(650 + i * 13, 480 + i % 3);
             QCoreApplication::processEvents();
             area->viewport()->grab();
         }
+
         QCoreApplication::processEvents();
         const auto preview = area->viewport()->grab().toImage();
+
         // Cached page content remains visible while the viewport is changing.
         QVERIFY(preview.pixelColor(100, 300).red() > 240);
         QVERIFY(preview.pixelColor(100, 300).green() < 15);
@@ -211,6 +226,7 @@ class LinuxAdapterTest : public QObject {
         QVERIFY(std::abs(view->captureState().anchor.position.y()) < .01);
         QTest::qWait(180);
         const auto refined = area->viewport()->grab().toImage();
+
         // Text is rerasterized after the drag, replacing the scaled preview.
         QVERIFY(refined != preview);
         auto reference = createPdfView();
@@ -223,6 +239,7 @@ class LinuxAdapterTest : public QObject {
                               ->viewport()
                               ->grab()
                               .toImage());
+
         // An appearance change during the debounce must not reuse old colors.
         view->resize(850, 500);
         view->setInverted(true);
@@ -245,10 +262,12 @@ class LinuxAdapterTest : public QObject {
         QVERIFY(view->attachRevision(
             preparePdfDocumentBytes(fixture(true), 1, error), error));
         view->show();
+
         for (int page : {1, 2, 0}) {
             view->restoreState(
                 {{page, {0, .15}}, {mode, 1}, AppearanceMode::Normal});
             QTest::qWait(20);
+
             for (const QSize size :
                  {QSize(700, 520), QSize(780, 510), QSize(640, 480)}) {
                 view->resize(size);
@@ -266,6 +285,7 @@ class LinuxAdapterTest : public QObject {
     }
     void largeDocumentResizeBenchmark() {
         const auto path = qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_PDF");
+
         if (path.isEmpty())
             QSKIP("Set MYPDFVIEWER_BENCHMARK_PDF for the optional "
                   "real-document benchmark.");
@@ -283,6 +303,7 @@ class LinuxAdapterTest : public QObject {
         QTest::qWait(250);
         auto *splitter = tab->findChild<QSplitter *>();
         QVERIFY(splitter);
+
         for (const bool toc : {false, true}) {
             QElapsedTimer total;
             total.start();
@@ -321,6 +342,7 @@ class LinuxAdapterTest : public QObject {
         const auto path = temp.filePath("test.pdf");
         const auto bytes = fixture();
         QVERIFY(writePdf(path, bytes));
+
         ApplicationController app;
         app.startPersistence(temp.filePath("state"));
         auto *tab = app.openFile(path);
@@ -328,15 +350,18 @@ class LinuxAdapterTest : public QObject {
         QVERIFY(tab->isLoaded());
         QCOMPARE(tab->document()->revision->pageCount(), 3);
         QVERIFY(app.checkpoint());
+
         const auto old = tab->document()->revision;
         QVERIFY(writePdf(path, "bad PDF"));
         app.registry().reload(tab->document());
         QTRY_VERIFY(!tab->document()->error.isEmpty());
         QCOMPARE(tab->document()->revision, old);
+
         QVERIFY(writePdf(path, bytes));
         app.registry().reload(tab->document());
         QTRY_VERIFY(tab->document()->error.isEmpty());
         QVERIFY(tab->document()->revision != old);
+
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), bytes);

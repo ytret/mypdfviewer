@@ -7,6 +7,7 @@ QByteArray destinationName(CGPDFObjectRef object) {
     const char *name = nullptr;
     if (CGPDFObjectGetValue(object, kCGPDFObjectTypeName, &name))
         return QByteArray(name);
+
     CGPDFStringRef string = nullptr;
     if (CGPDFObjectGetValue(object, kCGPDFObjectTypeString, &string))
         return QByteArray(
@@ -19,6 +20,7 @@ QByteArray destinationName(CGPDFObjectRef object) {
 CGPDFObjectRef findName(CGPDFDictionaryRef node, const QByteArray &key,
                         int &budget, int depth = 0) {
     if (!node || depth > 128 || --budget < 0) return nullptr;
+
     CGPDFArrayRef limits = nullptr, names = nullptr, kids = nullptr;
     CGPDFObjectRef lower = nullptr, upper = nullptr;
     if (CGPDFDictionaryGetArray(node, "Limits", &limits) &&
@@ -26,6 +28,7 @@ CGPDFObjectRef findName(CGPDFDictionaryRef node, const QByteArray &key,
         CGPDFArrayGetObject(limits, 1, &upper) &&
         (key < destinationName(lower) || key > destinationName(upper)))
         return nullptr;
+
     if (CGPDFDictionaryGetArray(node, "Names", &names)) {
         size_t low = 0, high = CGPDFArrayGetCount(names) / 2;
         while (low < high) {
@@ -33,6 +36,7 @@ CGPDFObjectRef findName(CGPDFDictionaryRef node, const QByteArray &key,
             CGPDFObjectRef candidate = nullptr;
             if (!CGPDFArrayGetObject(names, middle * 2, &candidate))
                 return nullptr;
+
             const auto name = destinationName(candidate);
             if (name < key)
                 low = middle + 1;
@@ -45,6 +49,7 @@ CGPDFObjectRef findName(CGPDFDictionaryRef node, const QByteArray &key,
             }
         }
     }
+
     if (CGPDFDictionaryGetArray(node, "Kids", &kids))
         for (size_t i = 0; i < CGPDFArrayGetCount(kids); ++i) {
             CGPDFDictionaryRef child = nullptr;
@@ -52,6 +57,7 @@ CGPDFObjectRef findName(CGPDFDictionaryRef node, const QByteArray &key,
                 if (auto result = findName(child, key, budget, depth + 1))
                     return result;
         }
+
     return nullptr;
 }
 } // namespace
@@ -64,6 +70,7 @@ OutlinePageIndex::OutlinePageIndex(CGPDFDocumentRef document) {
         !readPages(pages, number) ||
         number != int(CGPDFDocumentGetNumberOfPages(document)))
         pages_.clear();
+
     visited_.clear();
     CGPDFDictionaryRef names = nullptr;
     if (CGPDFDictionaryGetDictionary(catalog, "Names", &names))
@@ -74,27 +81,32 @@ OutlinePageIndex::OutlinePageIndex(CGPDFDocumentRef document) {
 bool OutlinePageIndex::readPages(CGPDFDictionaryRef node, int &number,
                                  int depth) {
     if (depth > 128 || !visited_.insert(node).second) return false;
+
     const char *type = nullptr;
     if (!CGPDFDictionaryGetName(node, "Type", &type)) return false;
     if (std::strcmp(type, "Page") == 0) {
         pages_.insert(node, number++);
         return true;
     }
+
     CGPDFArrayRef kids = nullptr;
     if (std::strcmp(type, "Pages") != 0 ||
         !CGPDFDictionaryGetArray(node, "Kids", &kids))
         return false;
+
     for (size_t i = 0; i < CGPDFArrayGetCount(kids); ++i) {
         CGPDFDictionaryRef child = nullptr;
         if (!CGPDFArrayGetDictionary(kids, i, &child) ||
             !readPages(child, number, depth + 1))
             return false;
     }
+
     return true;
 }
 
 int OutlinePageIndex::page(CGPDFDictionaryRef outline) const {
     if (!outline) return -1;
+
     CGPDFObjectRef destination = nullptr;
     CGPDFDictionaryGetObject(outline, "Dest", &destination);
     CGPDFDictionaryRef action = nullptr;
@@ -103,6 +115,7 @@ int OutlinePageIndex::page(CGPDFDictionaryRef outline) const {
         CGPDFDictionaryGetName(action, "S", &kind) &&
         std::strcmp(kind, "GoTo") == 0)
         CGPDFDictionaryGetObject(action, "D", &destination);
+
     // Named destinations may contain a dictionary wrapping the array.
     // Bound indirection so malformed cycles use the PDFKit fallback.
     for (int depth = 0; destination && depth < 8; ++depth) {
@@ -113,6 +126,7 @@ int OutlinePageIndex::page(CGPDFDictionaryRef outline) const {
                 return pages_.value(dictionary, -1);
             return -1;
         }
+
         if (CGPDFObjectGetValue(destination, kCGPDFObjectTypeDictionary,
                                 &dictionary)) {
             if (!CGPDFDictionaryGetObject(dictionary, "D", &destination))
@@ -133,5 +147,6 @@ int OutlinePageIndex::page(CGPDFDictionaryRef outline) const {
             if (!destination) destination = legacy;
         }
     }
+
     return -1;
 }

@@ -58,10 +58,12 @@ inline std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
 
 inline Qt::KeyboardModifiers modifiers(NSEventModifierFlags flags) {
     Qt::KeyboardModifiers result;
+
     // Qt maps macOS Command to ControlModifier, Control to MetaModifier.
     if (flags & NSEventModifierFlagCommand) result |= Qt::ControlModifier;
     if (flags & NSEventModifierFlagControl) result |= Qt::MetaModifier;
     if (flags & NSEventModifierFlagShift) result |= Qt::ShiftModifier;
     if (flags & NSEventModifierFlagOption) result |= Qt::AltModifier;
+
     return result;
 }

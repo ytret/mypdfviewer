@@ -122,6 +122,7 @@ void AdapterTest::browseCursorAfterFill() {
         // before AppKit replaces it when cursor rectangles are disabled.
         QTest::qWait(100);
     };
+
     // Exercise the native menu resize action in both directions. The
     // application shell matters: a bare adapter window does not reproduce
     // the disabled cursor rectangles left after the live resize handoff.
@@ -140,6 +141,7 @@ void AdapterTest::browseCursorAfterFill() {
         sendMouse(NSEventTypeMouseMoved, NSMakePoint(100, 625));
         QVERIFY(NSCursor.currentCursor == NSCursor.pointingHandCursor);
     }
+
     tab->view()->setPointerTool(PointerTool::SelectText);
     PDFPage *page = [pdf.document pageAtIndex:0];
     const NSRect letter = [page characterBoundsAtIndex:0];
@@ -519,6 +521,7 @@ void AdapterTest::keyboard() {
     QVERIFY(file.open(QIODevice::WriteOnly));
     file.write(fixture());
     file.close();
+
     auto &controller = *application_;
     MainWindow &window = *controller.createWindow();
     showTestWindow(&window);
@@ -528,6 +531,7 @@ void AdapterTest::keyboard() {
     auto *view = window.findChild<PdfView *>();
     QVERIFY(view);
     QTRY_VERIFY(view->isReady());
+
     activateNativeWindow(&window);
     QTRY_VERIFY(window.isActiveWindow());
     PDFView *pdf = native(view);
@@ -536,6 +540,7 @@ void AdapterTest::keyboard() {
     pdf.currentSelection =
         [[pdf.document pageAtIndex:0] selectionForRange:NSMakeRange(0, 7)];
     [[NSPasteboard generalPasteboard] clearContents];
+
     auto key = [&](NSString *text, unsigned short code) {
         NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                           location:NSZeroPoint
@@ -549,14 +554,17 @@ void AdapterTest::keyboard() {
                                            keyCode:code];
         [NSApp sendEvent:event];
     };
+
     key(@"c", 8);
     QTRY_COMPARE(QString::fromNSString([[NSPasteboard generalPasteboard]
                      stringForType:NSPasteboardTypeString]),
                  QString("Adapter"));
     view->setScaleFactor(1.5);
     QTRY_COMPARE(view->scaleFactor(), 1.5);
+
     key(@"0", 29);
     QTRY_COMPARE(view->scaleFactor(), 1.0);
+
     auto *page = window.findChild<QLineEdit *>("pageEntry");
     page->setFocus();
     QTRY_VERIFY(page->hasFocus());

@@ -606,14 +606,17 @@ void TabController::locate() {
 
     if (!path.isEmpty()) registry_.relocate(document_, path);
 }
+
 namespace {
 QString outlinePath(QModelIndex index) {
     QJsonArray path;
+
     while (index.isValid()) {
         path.prepend(QJsonObject{{"row", index.row()},
                                  {"title", index.data().toString()}});
         index = index.parent();
     }
+
     return QString::fromUtf8(
         QJsonDocument(path).toJson(QJsonDocument::Compact));
 }
@@ -651,6 +654,7 @@ QModelIndex findOutlinePath(QAbstractItemModel *model, const QString &text) {
 ReadingState TabController::captureReading() const {
     ReadingState result{captureState(), savedSidebar_};
     result.sidebar.insert("followReading", outlineFollowsReading());
+
     // Keep pending sidebar state intact until a missing document is recovered.
     if (!document_->outline) return result;
     if (sidebarExpansionDirty_) {
@@ -672,6 +676,7 @@ ReadingState TabController::captureReading() const {
                 self(self, index);
             }
         };
+
         visit(visit, {});
         sidebarExpansionDirty_ = false;
     }
@@ -686,6 +691,7 @@ ReadingState TabController::captureReading() const {
         {"baseline", filtering_ ? baselinePaths_ : expandedPaths_},
         {"selection", outlinePath(filter_->mapToSource(tree_->currentIndex()))},
         {"scroll", tree_->verticalScrollBar()->value()}};
+
     return result;
 }
 void TabController::restoreReading(const ReadingState &state) {

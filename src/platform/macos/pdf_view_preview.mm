@@ -71,6 +71,7 @@ preview::Point MacPdfView::nativeOffset() const {
 
 void MacPdfView::observeClip() {
     NSScrollView *native = view_.documentView.enclosingScrollView;
+
     // PDFKit resets hasVerticalScroller during its own layout. Disable the
     // controls themselves and use overlay style so they reserve no inset.
     native.scrollerStyle = NSScrollerStyleOverlay;
@@ -82,13 +83,17 @@ void MacPdfView::observeClip() {
 
 void MacPdfView::refreshPreview() {
     if (!geometry_ || !preview_) return;
+
     NSRect frame = [host_ convertRect:clipView(view_).bounds
                              fromView:clipView(view_)];
+
     __weak ReadOnlyPDFView *weakView = view_;
     preview_.pagesReady = ^{ [weakView completeResizeHandoff]; };
+
     // Native pixel alignment must not move the scrolling surface.
     frame.origin.x -= view_.frame.origin.x - host_.bounds.origin.x;
     frame.origin.y -= view_.frame.origin.y - host_.bounds.origin.y;
+
     preview_.appearance = view_.appearance;
     preview_.frame = frame;
     preview_.hidden = !session_.previewsVisible();
@@ -105,12 +110,14 @@ void MacPdfView::refreshPreview() {
 
 void MacPdfView::beginInput() {
     if (!geometry_ || applying_ || !ready_) return;
+
     // The press turned into a pan or a scroll; the gesture owns the handoff.
     clickWatch_.stop();
     watchedClick_ = nil;
     queuedClick_ = queuedRelease_ = nil;
     syncTimer_.stop();
     session_.input(session_.offset(), now());
+
     // Every caller applies the new offset right after this; refreshing the
     // old one here only doubled the layer work (and every other frame
     // requested a second crop at the stale offset).
@@ -150,17 +157,21 @@ void MacPdfView::setLogicalOffset(preview::Point p) {
 
 void MacPdfView::rebuildSurface() {
     if (!revision_ || !view_.documentView) return;
+
     observeClip();
     auto layouts = CapturePreviewLayouts(view_);
     const auto size = contentSize();
     geometry_ = std::make_unique<preview::Geometry>(
         layouts, preview::Size{size.width, size.height});
+
     updatingOverlay_ = true;
     overlay_.documentView.frame = NSMakeRect(0, 0, size.width, size.height);
     updatingOverlay_ = false;
+
     const auto offset = geometry_->clamp(nativeOffset(), viewport());
     session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
     setLogicalOffset(offset);
+
     [preview_ setPageLayouts:std::move(layouts)];
     updateNativeAppearance();
     refreshPreview();
@@ -169,6 +180,7 @@ void MacPdfView::rebuildSurface() {
 
 void MacPdfView::moveNative(preview::Point p) {
     if (!geometry_) return;
+
     if (nativeInverted_ != inverted_) {
         // Refresh PDFKit's retained tiles under the opaque demand surface.
         // Appearance changes during scrolling only update worker rasters.
@@ -185,9 +197,11 @@ void MacPdfView::moveNative(preview::Point p) {
         nativeInverted_ = inverted_;
         applying_ = false;
     }
+
     observeClip();
     NSClipView *clip = clipView(view_);
     p = geometry_->clamp(p, viewport());
+
     auto native = preview::fromNative(
         {(p.x - documentPadding().x) / nativeFactor(),
          (p.y - documentPadding().y) / nativeFactor()},
@@ -202,10 +216,12 @@ void MacPdfView::moveNative(preview::Point p) {
             .origin;
     expectedDocument_ = view_.document;
     expectedScale_ = view_.scaleFactor;
+
     applying_ = true;
     [clip scrollToPoint:expectedOrigin_];
     [clip.enclosingScrollView reflectScrolledClipView:clip];
     applying_ = false;
+
     alignmentAttempts_ = 0;
     [probe_ resetAtCurrentViewport];
 }
@@ -218,6 +234,7 @@ bool MacPdfView::nativeReady() {
         std::abs(clipView(view_).bounds.origin.y - expectedOrigin_.y) < .001 &&
         [probe_ isReadyForSignal:PdfReadinessSignalPageContents];
     if (!ready) return false;
+
     NSRect expected = NSZeroRect, displayed = NSZeroRect;
     double largestArea = 0;
     for (unsigned index : geometry_->visible(session_.offset(), viewport())) {
@@ -225,14 +242,18 @@ bool MacPdfView::nativeReady() {
         const NSRect visible = NSIntersectionRect(frame, preview_.bounds);
         const double area = NSWidth(visible) * NSHeight(visible);
         if (area <= largestArea) continue;
+
         const NSRect native =
             [probe_ displayRectForPage:[view_.document pageAtIndex:index]];
         if (NSIsEmptyRect(native)) continue;
+
         expected = frame;
         displayed = native;
         largestArea = area;
     }
+
     if (NSIsEmptyRect(displayed)) return true;
+
     const NSRect actual = [preview_ convertRect:displayed fromView:view_];
     const double backing = view_.window.backingScaleFactor;
     const auto delta = preview::aligned({expected.origin.x - actual.origin.x,
@@ -240,6 +261,7 @@ bool MacPdfView::nativeReady() {
                                         backing);
     if (delta.x == 0 && delta.y == 0) return true;
     if (alignmentAttempts_++ >= 4) return false;
+
     // PDFKit snaps page views independently of its logical page rects.
     // Align the page occupying most of the viewport, rather than a sliver
     // at the previous page's bottom edge. Move the native surface by the

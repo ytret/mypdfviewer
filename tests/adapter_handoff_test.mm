@@ -14,6 +14,7 @@ void AdapterTest::endTextHandoff() {
                        "All rights reserved.) Tj ET\n",
                        "Helvetica-Oblique", {}, QSizeF(540, 648)));
     file.close();
+
     const auto realDocument = qEnvironmentVariable("MYPDFVIEWER_END_DOCUMENT");
     auto *tab = application_->openFile(realDocument.isEmpty() ? file.fileName()
                                                               : realDocument);
@@ -23,6 +24,7 @@ void AdapterTest::endTextHandoff() {
     QTRY_VERIFY(tab->view()->isReady());
     activateNativeWindow(window);
     auto *pdf = native(tab->view());
+
     auto click = [&] {
         const auto point = [pdf convertPoint:NSMakePoint(20, 20) toView:nil];
         for (NSEventType type :
@@ -40,9 +42,11 @@ void AdapterTest::endTextHandoff() {
                                              pressure:0]
                   atStart:NO];
     };
+
     for (bool inverted : {false, true}) {
         tab->setAppearance(inverted ? AppearanceMode::Inverted
                                     : AppearanceMode::Normal);
+
         for (double zoom : {4.21, 4.37, 5.1}) {
             QVERIFY(tab->navigate(
                 {{0, {.5, .5}}, ZoomState{ZoomMode::Manual, zoom}}));
@@ -50,6 +54,7 @@ void AdapterTest::endTextHandoff() {
             click();
             QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
             QTest::qWait(250);
+
             [pdf.window makeFirstResponder:pdf];
             [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
                                                     location:NSZeroPoint
@@ -68,11 +73,13 @@ void AdapterTest::endTextHandoff() {
             QTRY_COMPARE(tab->view()->captureState().anchor.page, 259);
             QTRY_VERIFY(!previewSurface(pdf).hidden);
             QTest::qWait(500);
+
             const auto preview = snapshot(pdf.superview);
             const auto anchor = tab->view()->captureState().anchor;
             click();
             QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
             QTest::qWait(150);
+
             const auto nativeImage = snapshot(pdf.superview);
             QCOMPARE(tab->view()->captureState().anchor.position,
                      anchor.position);
@@ -82,6 +89,7 @@ void AdapterTest::endTextHandoff() {
             if (!pdf.superview.isFlipped)
                 footer.origin.y =
                     NSHeight(pdf.superview.bounds) - NSMaxY(footer);
+
             const double backing = pdf.window.backingScaleFactor;
             const QRect region = QRect(qCeil(NSMinX(footer) * backing),
                                        qCeil(NSMinY(footer) * backing),
@@ -121,9 +129,11 @@ void AdapterTest::highZoomTextHandoff() {
     QTemporaryDir temp;
     QFile file(temp.filePath("zoom-click.pdf"));
     QVERIFY(file.open(QIODevice::WriteOnly));
+
     // Fractional page dimensions and baselines exercise glyph snapping,
     // including deep pages whose converted coordinates lose precision.
     QByteArray textLines;
+
     for (int line = 0; line < 36; ++line)
         textLines += "BT /F1 9 Tf 50 " +
                      QByteArray::number(675.0 - line * 10.125, 'f', 3) +
@@ -139,7 +149,9 @@ void AdapterTest::highZoomTextHandoff() {
     activateNativeWindow(window);
     auto *pdf = native(tab->view());
     const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+
     if (!output.isEmpty()) QDir().mkpath(output);
+
     for (bool inverted : {false, true}) {
         tab->view()->setPointerTool(inverted ? PointerTool::SelectText
                                              : PointerTool::Browse);
@@ -335,16 +347,19 @@ void AdapterTest::highZoomScrollPreviews() {
     QVERIFY(file.open(QIODevice::WriteOnly));
     QVERIFY(file.write(fixture(false, 4000)) > 0);
     file.close();
+
     auto *tab = application_->openFile(file.fileName());
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
     activateNativeWindow(application_->windowFor(tab));
     auto *center = NSNotificationCenter.defaultCenter;
     constexpr int start = 1000;
+
     for (bool inverted : {true, false}) {
         tab->setAppearance(inverted ? AppearanceMode::Inverted
                                     : AppearanceMode::Normal);
         PDFView *pdf = native(tab->view());
+
         for (int target : {start + 1, start - 1}) {
             QSignalSpy changed(tab->view(), &PdfView::stateChanged);
             QVERIFY(tab->navigate(
@@ -355,6 +370,7 @@ void AdapterTest::highZoomScrollPreviews() {
             NSScrollView *scroll = scrollSurface(pdf);
             NSClipView *clip = scroll.contentView;
             const NSRect rect = logicalPageRect(pdf, target);
+
             [center
                 postNotificationName:NSScrollViewWillStartLiveScrollNotification
                               object:scroll];
@@ -375,6 +391,7 @@ void AdapterTest::highZoomScrollPreviews() {
                 }
                 return false;
             };
+
             QTRY_VERIFY_WITH_TIMEOUT(fill(), 2000);
             if (pdf.window.backingScaleFactor >= 2)
                 QVERIFY([preview.contentsGravity isEqual:kCAGravityResize]);
@@ -518,27 +535,32 @@ void AdapterTest::pageImageBudget() {
     QVERIFY(file.open(QIODevice::WriteOnly));
     file.write(fixture());
     file.close();
+
     auto *tab = application_->openFile(path);
     QTRY_VERIFY(tab->view()->isReady());
     activateNativeWindow(application_->windowFor(tab));
+
     // Repeated mode/zoom changes exercise replacement invalidation, layer
     // reuse and the high-zoom allocation bound on ordinary/rotated pages.
     for (int index : {0, 2, 0}) {
         for (auto mode : {AppearanceMode::Normal, AppearanceMode::Inverted}) {
             tab->setAppearance(mode);
             auto *pdf = native(tab->view());
+
             QVERIFY(tab->navigate(
                 {{index, {.5, .3}}, ZoomState{ZoomMode::Manual, 10}}));
             QEventLoop loop;
             QTimer::singleShot(200, &loop, &QEventLoop::quit);
             loop.exec();
             QVERIFY(std::abs(pdf.scaleFactor - 10) < .001);
+
             CGEventRef wheel = CGEventCreateScrollWheelEvent(
                 nullptr, kCGScrollEventUnitPixel, 1, 0);
             [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:wheel]];
             CFRelease(wheel);
             QTRY_VERIFY(
                 previewSurface(pdf).layer.sublayers.firstObject.contents);
+
             int images = 0;
             auto inspect = [&](auto &&self, CALayer *layer) -> bool {
                 id contents = layer.contents;
@@ -565,6 +587,7 @@ void AdapterTest::pageImageBudget() {
                     if (!self(self, child)) return false;
                 return true;
             };
+
             QVERIFY2(inspect(inspect, previewSurface(pdf).layer),
                      "Temporary image exceeds 32 MiB");
             QVERIFY2(images > 0,
@@ -587,16 +610,19 @@ void AdapterTest::lateThumbnail() {
     QVERIFY(file.open(QIODevice::WriteOnly));
     QVERIFY(file.write(fixture()) > 0);
     file.close();
+
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     auto *window = application_->windowFor(tab);
     resizeTestWindow(window, 1095, 923);
     activateNativeWindow(window);
     QTRY_VERIFY(tab->view()->isReady());
+
     tab->setAppearance(inverted ? AppearanceMode::Inverted
                                 : AppearanceMode::Normal);
     QVERIFY(tab->navigate({{0, {0, 0}}, ZoomState{ZoomMode::Manual, .72}}));
     PDFView *pdf = native(tab->view());
+
     const auto findPaper = [pdf]() -> CALayer * {
         PDFPage *page = [pdf.document pageAtIndex:0];
         const NSRect expected =
@@ -614,6 +640,7 @@ void AdapterTest::lateThumbnail() {
         }
         return nil;
     };
+
     QTRY_VERIFY(findPaper());
     CALayer *paper = findPaper();
     CALayer *thumbnail = [CALayer layer];
@@ -621,6 +648,7 @@ void AdapterTest::lateThumbnail() {
     raw.fill(Qt::magenta);
     id rawPixels = CFBridgingRelease(raw.toCGImage());
     QString error;
+
     auto captured = captureScroll(
         pdf, 1, 1,
         ^(int) {
@@ -650,9 +678,11 @@ void AdapterTest::lateThumbnail() {
     QVERIFY(thumbnail.contents == rawPixels);
     QCOMPARE(thumbnail.opacity, 1.0f); // No mutation of PDFKit's page tree.
     QVERIFY(!previewSurface(pdf).hidden);
+
     [thumbnail removeFromSuperlayer];
     std::lock_guard lock(captured->mutex);
     QVERIFY(captured->frames.size() >= 2);
+
     for (const auto &frame : captured->frames) {
         int thumbnailPixels = 0;
         for (int y = 0; y < frame.height(); y += 4)
@@ -663,6 +693,7 @@ void AdapterTest::lateThumbnail() {
             }
         QVERIFY2(thumbnailPixels == 0,
                  "A late native thumbnail overlays the page at its old size");
+
         if (inverted)
             QVERIFY2(whitePaperBand(frame, .25, .4) < visibleWhitePaper,
                      "A late native thumbnail exposes white paper");
@@ -679,6 +710,7 @@ void AdapterTest::lowZoomNativeHandoff() {
     QFETCH(double, zoom);
     QTemporaryDir temp;
     QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) {
         path = temp.filePath("low-zoom.pdf");
         QFile file(path);
@@ -688,6 +720,7 @@ void AdapterTest::lowZoomNativeHandoff() {
         file.write(
             fixture(false, 40, {}, "Helvetica", {}, QSizeF(595.28, 792)));
     }
+
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
@@ -695,6 +728,7 @@ void AdapterTest::lowZoomNativeHandoff() {
     resizeTestWindow(window, 950, 850);
     activateNativeWindow(window);
     const int middle = tab->view()->pageCount() > 8350 ? 8344 : 10;
+
     for (int page : {middle, 0, tab->view()->pageCount() - 1}) {
         QVERIFY(tab->navigate(
             {{page, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
@@ -728,11 +762,13 @@ void AdapterTest::darkPageEdges() {
         qScopeGuard([&] { hints->setColorScheme(originalScheme); });
     hints->setColorScheme(Qt::ColorScheme::Dark);
     QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Dark);
+
     QTemporaryDir temp;
     QFile file(temp.filePath("blank.pdf"));
     QVERIFY(file.open(QIODevice::WriteOnly));
     file.write(fixture(false, 4, "", "Helvetica", {}, QSizeF(595.28, 792)));
     file.close();
+
     auto *tab = application_->openFile(file.fileName());
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
@@ -741,11 +777,13 @@ void AdapterTest::darkPageEdges() {
     activateNativeWindow(window);
     tab->setAppearance(AppearanceMode::Inverted);
     QVERIFY(tab->navigate({{1, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
+
     auto *pdf = native(tab->view());
     QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
     QTest::qWait(150);
     const auto still = snapshot(pdf.superview);
     QVERIFY(!still.isNull());
+
     NSScrollView *overlay = scrollSurface(pdf);
     CGEventRef cg =
         CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, -30);
@@ -753,10 +791,12 @@ void AdapterTest::darkPageEdges() {
     CFRelease(cg);
     QTRY_VERIFY(!previewSurface(pdf).hidden);
     QTest::qWait(300);
+
     const auto moving = snapshot(pdf.superview);
     QVERIFY(!moving.isNull());
     QCOMPARE(moving.pixelColor(moving.width() - 60, moving.height() / 2),
              still.pixelColor(still.width() - 60, still.height() / 2));
+
     for (const auto &image : {still, moving})
         for (int x = 40; x < image.width() - 40; ++x)
             QVERIFY2(
@@ -797,6 +837,7 @@ void AdapterTest::siblingPreviewHost() {
                               // resurrect a page.
     QTest::qWait(100);
     QCOMPARE(host.displayedPageCount, NSUInteger(0));
+
     // Exercise the worker's nonzero crop origin and rotated output
     // dimensions.
     NSData *bytes = [NSData dataWithBytes:revision->bytes().constData()
@@ -824,6 +865,7 @@ void AdapterTest::siblingPreviewHost() {
     QTRY_VERIFY(rotatedHost.layer.sublayers.firstObject.contents != nil);
     CFTypeRef pixels =
         (__bridge CFTypeRef)rotatedHost.layer.sublayers.firstObject.contents;
+
     if (CFGetTypeID(pixels) == IOSurfaceGetTypeID()) {
         QCOMPARE(IOSurfaceGetWidth((IOSurfaceRef)pixels), size_t(200));
         QCOMPARE(IOSurfaceGetHeight((IOSurfaceRef)pixels), size_t(120));
@@ -831,6 +873,7 @@ void AdapterTest::siblingPreviewHost() {
         QCOMPARE(CGImageGetWidth((CGImageRef)pixels), size_t(200));
         QCOMPARE(CGImageGetHeight((CGImageRef)pixels), size_t(120));
     }
+
     [host purgeRasterCache];
     [host setPageLayouts:{{99999, {{0, 0}, {600, 800}}, 0, 2}}];
     update(0, false, 4);

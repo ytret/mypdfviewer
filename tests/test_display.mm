@@ -63,6 +63,7 @@ QList<DisplayInfo> currentDisplays() {
     NSArray<NSScreen *> *screens = NSScreen.screens;
     NSScreen *primaryNative = screens.firstObject;
     QScreen *primaryQt = QGuiApplication::primaryScreen();
+
     for (NSScreen *screen in screens) {
         DisplayInfo info;
         info.native = screen;
@@ -99,6 +100,7 @@ QList<DisplayInfo> currentDisplays() {
                                  : qtRect(screen.visibleFrame, primaryNative);
         result.append(info);
     }
+
     return result;
 }
 
@@ -128,6 +130,7 @@ const DisplayInfo *selectedDisplay() {
 
 void noteDisplayRemoval() {
     displayRemoved_ = true;
+
     if (removalReported_) return;
     removalReported_ = true;
     QTest::qFail("The selected test display was disconnected; refusing to "
@@ -137,6 +140,7 @@ void noteDisplayRemoval() {
 
 void reportUnsuitable(QWidget *window, QSize required, const QRect &available) {
     if (window->property(unsuitableProperty).toBool()) return;
+
     window->setProperty(unsuitableProperty, true);
     const QString message =
         QStringLiteral("%1 requires %2x%3 but the selected display %4 only "
@@ -149,6 +153,7 @@ void reportUnsuitable(QWidget *window, QSize required, const QRect &available) {
             .arg(selectedId_)
             .arg(available.width())
             .arg(available.height());
+
     QTest::qFail(qPrintable(message), __FILE__, __LINE__);
 }
 
@@ -208,10 +213,13 @@ void placeWindow(QWidget *window, bool strict, bool center) {
 class PlacementFilter : public QObject {
     bool eventFilter(QObject *watched, QEvent *event) override {
         auto *window = qobject_cast<QWidget *>(watched);
+
         if (!window || !window->isWindow()) return false;
+
         if (placementSuspensions_) return false;
 
         const bool popup = window->windowType() & (Qt::Popup | Qt::ToolTip);
+
         if (event->type() == QEvent::Show) {
             if (popup) {
                 placeWindow(window, false, false);
@@ -224,6 +232,7 @@ class PlacementFilter : public QObject {
                    window->isVisible()) {
             placeWindow(window, false, false);
         }
+
         return false;
     }
 };
@@ -356,22 +365,28 @@ bool initializeTestDisplay(QString *error) {
 
 bool listTestScreens(QString *error) {
     const auto displays = currentDisplays();
+
     if (displays.isEmpty()) {
         if (error) *error = QStringLiteral("no displays are connected");
         return false;
     }
+
     QTextStream out(stdout);
+
     for (const auto &info : displays)
         out << describe(info) << '\n';
+
     return true;
 }
 
 bool testDisplayIsAvailable() {
     if (!initialized_ || displayRemoved_) return false;
+
     if (!selectedDisplay()) {
         displayRemoved_ = true;
         return false;
     }
+
     return !selectedQtScreen_.isNull();
 }
 

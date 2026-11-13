@@ -30,9 +30,11 @@ void AdapterTest::aboutDialog() {
         dialog->close();
         QTRY_VERIFY(dialog.isNull());
     };
+
     QPointer window(application_->createWindow());
     activateNativeWindow(window);
     verifyAbout();
+
     window->close();
     QTRY_VERIFY(window.isNull());
     QCoreApplication::processEvents();
@@ -143,11 +145,13 @@ void AdapterTest::fileDropOverPdfPane() {
     const auto firstPath = temp.filePath("first.pdf");
     const auto secondPath = temp.filePath("second file.pdf");
     const auto bytes = fixture();
+
     for (const auto &path : {firstPath, secondPath}) {
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write(bytes), bytes.size());
     }
+
     auto *window = application_->createWindow();
     auto *first = application_->openFile(firstPath, window);
     QVERIFY(first->isLoaded());
@@ -374,6 +378,7 @@ void AdapterTest::failedOpenAndLifecycle() {
     QVERIFY(!failed->error().isEmpty());
     QCOMPARE(app.openFile(path), failed);
     QCOMPARE(window->tabs().size(), 1);
+
     for (auto *action : window->findChildren<QAction *>())
         if (action->text() == "Duplicate Tab" || action->text() == "Copy" ||
             action->text() == "Zoom in")
@@ -389,6 +394,7 @@ void AdapterTest::failedOpenAndLifecycle() {
     QVERIFY(QFile::remove(path));
     QCOMPARE(app.openFile(path), failed);
     QCOMPARE(failed->view()->revision(), revision);
+
     // Invalid opens create a visible error tab and preserve the good view.
     const auto invalidPath = temp.filePath("invalid.pdf");
     QFile invalid(invalidPath);
@@ -400,6 +406,7 @@ void AdapterTest::failedOpenAndLifecycle() {
     QCOMPARE(failed->view()->revision(), revision);
     window->closeTab(invalidTab);
     QCOMPARE(window->activeTab(), failed);
+
     // A close destroys queued callbacks safely. The app retains no PDF
     // bytes.
     std::weak_ptr<DocumentRecord> weak = failed->document();
@@ -409,6 +416,7 @@ void AdapterTest::failedOpenAndLifecycle() {
     QVERIFY(weak.expired());
     QVERIFY(app.windows().isEmpty());
     QVERIFY(!qApp->quitOnLastWindowClosed());
+
     // Cocoa updates its active menu after the window-close notification.
     auto hasNewWindow = [] {
         for (NSMenuItem *root in NSApp.mainMenu.itemArray)
@@ -417,12 +425,14 @@ void AdapterTest::failedOpenAndLifecycle() {
         return false;
     };
     QTRY_VERIFY(hasNewWindow());
+
     // Invoke the native menu key equivalent with no key window.
     sendKey(nil, @"n", @"n", 45, NSEventModifierFlagCommand);
     QTRY_COMPARE(app.windows().size(), 1);
     QPointer<MainWindow> emptyWindow(app.windows().first());
     emptyWindow->close();
     QTRY_VERIFY(emptyWindow.isNull());
+
     // Exercise the actual Dock-reopen delegate bridge while already active.
     [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
     QTRY_COMPARE(app.windows().size(), 1);
@@ -454,6 +464,7 @@ void AdapterTest::appearancePersistence() {
     auto windowId = window->id();
     auto *hints = qApp->styleHints();
     auto originalScheme = hints->colorScheme();
+
     // Exercise Qt's platform appearance notification and inspect the actual
     // PDFKit page drawing, rather than only the stored mode.
     hints->setColorScheme(Qt::ColorScheme::Light);
@@ -522,6 +533,7 @@ void AdapterTest::appearancePersistence() {
     QVERIFY(!duplicate->sidebarVisible());
     QCOMPARE(second->size(), QSize(930, 710));
     QVERIFY(!duplicate->canBack()); // History is session-memory only.
+
     // The most recently active view wins even if an older duplicate closes
     // last.
     second->selectTab(duplicate);
@@ -533,9 +545,11 @@ void AdapterTest::appearancePersistence() {
     QTRY_COMPARE(reopened->captureState().anchor.page, 3);
     QCOMPARE(reopened->captureState().appearance, AppearanceMode::Inverted);
     QCOMPARE(reopened->document()->id, documentId);
+
     // Quit checkpoint happens before teardown; a later empty snapshot
     // cannot replace it.
     application_->prepareQuit();
+
     for (auto *w : application_->windows())
         w->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -620,6 +634,7 @@ void AdapterTest::restorationRecovery() {
         QVERIFY(QGuiApplication::primaryScreen()->availableGeometry().contains(
             window->geometry().center()));
     }
+
     placeTestWindow(window);
     auto tabs = window->tabs();
     QCOMPARE(tabs.size(), 4);
@@ -634,6 +649,7 @@ void AdapterTest::restorationRecovery() {
     QVERIFY(!tabs[3]->document()->loadAttempted);
     QTRY_VERIFY(tabs[2]->view()->isReady());
     QTRY_COMPARE(tabs[2]->captureState().anchor.page, 2);
+
     // Finder/CLI opens use the same identity and choose the latest
     // duplicate.
     QCOMPARE(application_->openFile(path), tabs[2]);
@@ -653,6 +669,7 @@ void AdapterTest::restorationRecovery() {
     QTRY_VERIFY(tabs[3]->isLoaded());
     QTRY_VERIFY(tabs[3]->view()->isReady());
     QTRY_COMPARE(tabs[3]->captureState().anchor.page, 1);
+
     // A checkpoint must retain a requested jump even before PDFKit applies
     // its queued update (for example when the user immediately quits).
     tabs[3]->navigate({{2, {0, .2}}, ZoomState{ZoomMode::Manual, 1.2}});
@@ -660,6 +677,7 @@ void AdapterTest::restorationRecovery() {
     auto pending = store.read(error);
     QCOMPARE(pending.windows[0].tabs[3].reading.view.anchor.page, 2);
     QTRY_COMPARE(tabs[3]->captureState().anchor.page, 2);
+
     // The debounce writes an orderly checkpoint without explicit flushing.
     tabs[3]->setAppearance(AppearanceMode::Inverted);
     QTRY_VERIFY([&] {
@@ -668,6 +686,7 @@ void AdapterTest::restorationRecovery() {
                saved.windows[0].tabs[3].reading.view.appearance ==
                    AppearanceMode::Inverted;
     }());
+
     // A new process can start safely from invalid or future state, and
     // neither the debounce nor shutdown overwrites the original bytes.
     application_.reset();

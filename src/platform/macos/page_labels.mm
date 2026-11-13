@@ -9,6 +9,7 @@ using Ranges = std::map<int, CGPDFDictionaryRef>;
 
 bool readRanges(CGPDFDictionaryRef node, int count, Ranges &ranges) {
     CGPDFArrayRef nums = nullptr;
+
     // PDFKit applies leaf Limits differently from the PDF number-tree
     // rules. Preserve its labels for nested trees through the fallback.
     CGPDFObjectRef kids = nullptr, limits = nullptr;
@@ -16,8 +17,10 @@ bool readRanges(CGPDFDictionaryRef node, int count, Ranges &ranges) {
         CGPDFDictionaryGetObject(node, "Limits", &limits) ||
         !CGPDFDictionaryGetArray(node, "Nums", &nums))
         return false;
+
     const auto size = CGPDFArrayGetCount(nums);
     if (size % 2) return false;
+
     for (size_t i = 0; i < size; i += 2) {
         CGPDFInteger start = 0;
         CGPDFDictionaryRef range = nullptr;
@@ -28,6 +31,7 @@ bool readRanges(CGPDFDictionaryRef node, int count, Ranges &ranges) {
             !ranges.emplace(int(start), range).second)
             return false;
     }
+
     return true;
 }
 
@@ -36,19 +40,23 @@ QString roman(int value) {
     const int values[] = {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1};
     const char *digits[] = {"M",  "CM", "D",  "CD", "C",  "XC", "L",
                             "XL", "X",  "IX", "V",  "IV", "I"};
+
     for (int i = 0; i < 13; ++i)
         while (value >= values[i]) {
             result += QLatin1String(digits[i]);
             value -= values[i];
         }
+
     return result;
 }
 } // namespace
 
 std::optional<QVector<QString>> readPageLabels(CGPDFDocumentRef document) {
     if (!document) return {};
+
     const auto count = CGPDFDocumentGetNumberOfPages(document);
     if (count > size_t(std::numeric_limits<int>::max())) return {};
+
     CGPDFDictionaryRef tree = nullptr;
     CGPDFObjectRef rawTree = nullptr;
     Ranges ranges;
@@ -67,6 +75,7 @@ std::optional<QVector<QString>> readPageLabels(CGPDFDocumentRef document) {
     CGPDFInteger first = 1;
     QString prefix;
     char style = 'D';
+
     for (int page = 0; page < int(count); ++page) {
         if (next != ranges.end() && next->first == page) {
             start = page;
@@ -80,6 +89,7 @@ std::optional<QVector<QString>> readPageLabels(CGPDFDocumentRef document) {
                 prefix = QString::fromCFString(string);
                 CFRelease(string);
             }
+
             const char *name = nullptr;
             style = 0;
             if (CGPDFDictionaryGetName(range, "S", &name)) {
@@ -87,11 +97,13 @@ std::optional<QVector<QString>> readPageLabels(CGPDFDocumentRef document) {
                     return {};
                 style = name[0];
             }
+
             CGPDFDictionaryGetInteger(range, "St", &first);
             if (first < 1 ||
                 first > std::numeric_limits<int>::max() - int(count))
                 return {};
         }
+
         const int number = int(first) + page - start;
         QString suffix;
         switch (style) {
@@ -115,5 +127,6 @@ std::optional<QVector<QString>> readPageLabels(CGPDFDocumentRef document) {
         }
         labels.append(prefix + suffix);
     }
+
     return labels;
 }

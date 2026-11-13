@@ -236,10 +236,12 @@ MacPdfView::MacPdfView() {
 
 MacPdfView::~MacPdfView() {
     assertGuiThread();
+
     // Context-bound queued Qt callbacks are cancelled by QObject teardown.
     if (zoomEventMonitor_) [NSEvent removeMonitor:zoomEventMonitor_];
     host_.fileDrop = nil;
     removeNativeView();
+
     delete container_;
 }
 

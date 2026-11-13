@@ -74,10 +74,12 @@ QByteArray fixture(bool withOutline, int pages, const QByteArray &extra,
         "/First 14 0 R /Last 14 0 R /Count 1 >>",
         "<< /Title (Second section) /Parent 13 0 R /Dest [4 0 R /XYZ 0 800 0] "
         ">>"};
+
     if (!pageLabels.isNull())
         objects[0].replace(
             " /PageLabels << /Nums [0 << /S /r >> 2 << /S /D /St 20 >>] >>",
             pageLabels.isEmpty() ? QByteArray{} : " /PageLabels " + pageLabels);
+
     if (pageSize != QSizeF(600, 800))
         for (auto &object : objects)
             object.replace(
@@ -86,12 +88,14 @@ QByteArray fixture(bool withOutline, int pages, const QByteArray &extra,
                     QByteArray::number(pageSize.width(), 'f', 4) + " " +
                     QByteArray::number(pageSize.height(), 'f', 4) + "]");
     objects[6].replace("Helvetica", font);
+
     for (int index = 0; index < std::min(4, int(rotations.size())); ++index) {
         objects[2 + index].replace(" /Rotate 90", "");
         objects[2 + index].replace(
             " /Resources",
             " /Rotate " + QByteArray::number(rotations[index]) + " /Resources");
     }
+
     if (pages == 2) {
         objects[1] = "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>";
         objects[12].replace("6 0 R", "4 0 R");
@@ -104,6 +108,7 @@ QByteArray fixture(bool withOutline, int pages, const QByteArray &extra,
         objects[1] = "<< /Type /Pages /Count " + QByteArray::number(pages) +
                      " /Kids [" + kids + "] >>";
     }
+
     if (!withOutline) objects[0].replace(" /Outlines 12 0 R", "");
     objects[3].replace("/Contents 8 0 R", "/Contents 8 0 R /Annots [11 0 R]");
     objects[2].replace("9 0 R 11", "9 0 R 10 0 R 11");
@@ -113,20 +118,24 @@ QByteArray fixture(bool withOutline, int pages, const QByteArray &extra,
                  " >>\nstream\n" + content + "endstream";
     QByteArray pdf = "%PDF-1.7\n";
     QList<int> offsets{0};
+
     for (int i = 0; i < objects.size(); ++i) {
         offsets.append(pdf.size());
         pdf +=
             QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
     }
+
     int xref = pdf.size();
     pdf += "xref\n0 " + QByteArray::number(objects.size() + 1) +
            "\n0000000000 65535 f \n";
+
     for (int i = 1; i < offsets.size(); ++i)
         pdf += QByteArray::number(offsets[i]).rightJustified(10, '0') +
                " 00000 n \n";
     pdf += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) +
            " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) +
            "\n%%EOF\n";
+
     return pdf;
 }
 
@@ -146,11 +155,13 @@ PDFView *native(PdfView *view) {
 
 void compareRevisionMetadata(PdfRevision revision, PDFDocument *document) {
     QCOMPARE(revision->pageCount(), int(document.pageCount));
+
     for (int i = 0; i < revision->pageCount(); ++i) {
         NSString *label = [document pageAtIndex:i].label;
         QCOMPARE(revision->pageLabels().at(i),
                  QString::fromNSString(label ? label : @""));
     }
+
     auto compare = [&](auto &&self, const QVector<OutlineNode> &nodes,
                        PDFOutline *parent) -> void {
         QCOMPARE(nodes.size(), qsizetype(parent.numberOfChildren));
@@ -214,6 +225,7 @@ int whitePaperBand(const QImage &frame, double left, double right) {
     // Paper flashes occupy a wide, continuous band across the viewport.
     int band = 0;
     int longest = 0;
+
     for (int y = 0; y < frame.height(); y += 2) {
         int white = 0, samples = 0;
         for (int x = frame.width() * left; x < frame.width() * right; x += 4) {
@@ -225,6 +237,7 @@ int whitePaperBand(const QImage &frame, double left, double right) {
         band = white * 100 >= samples * 97 ? band + 2 : 0;
         longest = std::max(longest, band);
     }
+
     return longest;
 }
 
@@ -235,18 +248,21 @@ QByteArray readinessFixture(int pages) {
                                         {0.80, 0.45, 0.20}, {0.45, 0.45, 0.45}};
     QList<QByteArray> objects;
     QByteArray kids;
+
     for (int index = 0; index < pages; ++index)
         kids += QByteArray::number(3 + index) + " 0 R ";
     objects.append("<< /Type /Catalog /Pages 2 0 R >>");
     objects.append("<< /Type /Pages /Count " + QByteArray::number(pages) +
                    " /Kids [" + kids + "] >>");
     const QByteArray font = QByteArray::number(3 + 2 * pages) + " 0 R";
+
     for (int index = 0; index < pages; ++index) {
         objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] "
                        "/Resources << /Font << /F1 " +
                        font + " >> >> /Contents " +
                        QByteArray::number(3 + pages + index) + " 0 R >>");
     }
+
     for (int index = 0; index < pages; ++index) {
         const auto &color = palette[index % 8];
         const QByteArray content = QByteArray::number(color[0]) + ' ' +
@@ -261,23 +277,28 @@ QByteArray readinessFixture(int pages) {
         objects.append("<< /Length " + QByteArray::number(content.size()) +
                        " >>\nstream\n" + content + "endstream");
     }
+
     objects.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     QByteArray pdf = "%PDF-1.7\n";
     QList<int> offsets{0};
+
     for (int index = 0; index < objects.size(); ++index) {
         offsets.append(pdf.size());
         pdf += QByteArray::number(index + 1) + " 0 obj\n" + objects[index] +
                "\nendobj\n";
     }
+
     const int xref = pdf.size();
     pdf += "xref\n0 " + QByteArray::number(objects.size() + 1) +
            "\n0000000000 65535 f \n";
+
     for (int index = 1; index < offsets.size(); ++index)
         pdf += QByteArray::number(offsets[index]).rightJustified(10, '0') +
                " 00000 n \n";
     pdf += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) +
            " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) +
            "\n%%EOF\n";
+
     return pdf;
 }
 
@@ -286,6 +307,7 @@ QRgb dominantColor(const QImage &image, const QRect &region) {
     QHash<QRgb, int> counts;
     QRgb best = qRgb(255, 255, 255);
     int bestCount = 0;
+
     for (int y = region.top(); y < region.bottom(); y += 2) {
         for (int x = region.left(); x < region.right(); x += 2) {
             const QRgb pixel = image.pixel(x, y);
@@ -298,6 +320,7 @@ QRgb dominantColor(const QImage &image, const QRect &region) {
             }
         }
     }
+
     return qRgb(qRed(best) + 8, qGreen(best) + 8, qBlue(best) + 8);
 }
 
@@ -305,6 +328,7 @@ double colorShare(const QImage &image, const QRect &region, QRgb target,
                   int tolerance) {
     if (region.isEmpty()) return 0;
     int matching = 0, samples = 0;
+
     for (int y = region.top(); y < region.bottom(); y += 2) {
         for (int x = region.left(); x < region.right(); x += 2) {
             const QRgb pixel = image.pixel(x, y);
@@ -315,6 +339,7 @@ double colorShare(const QImage &image, const QRect &region, QRgb target,
                 ++matching;
         }
     }
+
     return samples ? double(matching) / samples : 0;
 }
 
@@ -330,11 +355,13 @@ QImage referencePage(PDFPage *page) {
         static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
             kCGBitmapByteOrder32Little);
     CGColorSpaceRelease(space);
+
     if (!context) return {};
     CGContextSetRGBFillColor(context, 1, 1, 1, 1);
     CGContextFillRect(context, CGRectMake(0, 0, width, height));
     [page drawWithBox:kPDFDisplayBoxCropBox toContext:context];
     CGContextRelease(context);
+
     return image;
 }
 
@@ -349,10 +376,12 @@ QList<NSUInteger> pagesInDocumentRect(PDFView *pdf, NSRect target) {
     QList<NSUInteger> pages;
     PDFDocument *document = pdf.document;
     NSView *documentView = pdf.documentView;
+
     if (!document || !documentView || NSIsEmptyRect(target)) return pages;
     const bool flipped = documentView.isFlipped;
     const double top = flipped ? NSMinY(target) : NSMaxY(target);
     NSUInteger lower = 0, upper = document.pageCount;
+
     while (lower < upper) {
         const auto middle = lower + (upper - lower) / 2;
         const NSRect rect =
@@ -364,6 +393,7 @@ QList<NSUInteger> pagesInDocumentRect(PDFView *pdf, NSRect target) {
         else
             upper = middle;
     }
+
     for (auto index = lower; index < document.pageCount; ++index) {
         const NSRect rect = pageDocumentRect(pdf, [document pageAtIndex:index]);
         if (NSIsEmptyRect(rect)) break;
@@ -372,17 +402,20 @@ QList<NSUInteger> pagesInDocumentRect(PDFView *pdf, NSRect target) {
             break;
         if (NSIntersectsRect(rect, target)) pages.append(index);
     }
+
     return pages;
 }
 
 void visibleFractions(NSRect pageRect, NSRect viewport, double &top,
                       double &bottom) {
     const NSRect visible = NSIntersectionRect(pageRect, viewport);
+
     if (NSIsEmptyRect(visible) || pageRect.size.height <= 0) {
         top = 0;
         bottom = 1;
         return;
     }
+
     top = (NSMaxY(pageRect) - NSMaxY(visible)) / pageRect.size.height;
     bottom = (NSMaxY(pageRect) - NSMinY(visible)) / pageRect.size.height;
 }
@@ -398,6 +431,7 @@ QRect referenceArea(const QImage &reference, double top, double bottom) {
 QRect frameRegion(PDFView *pdf, NSRect viewRect, NSRect sourceRect,
                   double density, QSize frameSize) {
     const NSRect visible = NSIntersectionRect(viewRect, pdf.bounds);
+
     if (NSIsEmptyRect(visible)) return {};
     const NSRect inWindow = [pdf convertRect:visible toView:nil];
     const double windowHeight = pdf.window.frame.size.height;
@@ -407,6 +441,7 @@ QRect frameRegion(PDFView *pdf, NSRect viewRect, NSRect sourceRect,
                density),
         qRound(inWindow.size.width * density),
         qRound(inWindow.size.height * density));
+
     return region.intersected(QRect(QPoint(0, 0), frameSize));
 }
 
@@ -421,13 +456,17 @@ NSArray<CALayer *> *sliceLayers(PreviewHost *host) {
 
 size_t bitmapExtent(id pixels, bool width) {
     CFTypeRef ref = (__bridge CFTypeRef)pixels;
+
     if (!ref) return 0;
+
     if (CFGetTypeID(ref) == IOSurfaceGetTypeID())
         return width ? IOSurfaceGetWidth((IOSurfaceRef)ref)
                      : IOSurfaceGetHeight((IOSurfaceRef)ref);
+
     if (CFGetTypeID(ref) == CGImageGetTypeID())
         return width ? CGImageGetWidth((CGImageRef)ref)
                      : CGImageGetHeight((CGImageRef)ref);
+
     return 0;
 }
 
@@ -456,6 +495,7 @@ NSRect logicalPageRect(PDFView *pdf, NSUInteger index) {
         std::max(0.0, (viewport.width - NSWidth(document.bounds) * factor) / 2);
     const double yPad = std::max(
         0.0, (viewport.height - NSHeight(document.bounds) * factor) / 2);
+
     return NSMakeRect(NSMinX(rect) * factor + xPad,
                       (document.isFlipped
                            ? NSMinY(rect)
@@ -475,6 +515,7 @@ void activateNativeWindow(QWidget *window) {
     [NSApp activateIgnoringOtherApps:YES];
     [host.window makeKeyAndOrderFront:nil];
     window->activateWindow();
+
     // Native activation is asynchronous. QtTest's manual event pumping can
     // leave it pending; let the real AppKit loop deliver its notifications.
     QEventLoop activation;
@@ -495,6 +536,7 @@ void activateNativeWindow(QWidget *window) {
     poll.start(100);
     QTimer::singleShot(2000, &activation, &QEventLoop::quit);
     activation.exec();
+
     if (!NSApp.isActive || !host.window.isKeyWindow ||
         !window->isActiveWindow())
         qWarning() << "Activation incomplete: policy/app/key/Qt"
@@ -514,6 +556,7 @@ void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
                    charactersIgnoringModifiers:unmodified
                                      isARepeat:NO
                                        keyCode:code];
+
     if (view) {
         [view.window makeKeyAndOrderFront:nil];
         [NSApp sendEvent:event];
@@ -524,9 +567,11 @@ void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
 void clickLink(PDFView *view, NSEventModifierFlags modifiers,
                NSPoint pagePoint) {
     QTRY_VERIFY_WITH_TIMEOUT(previewSurface(view).hidden, 1500);
+
     PDFPage *page = [view.document pageAtIndex:0];
     NSPoint point = [view convertPoint:pagePoint fromPage:page];
     point = [view convertPoint:point toView:nil];
+
     NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
                                        location:point
                                   modifierFlags:modifiers
@@ -537,6 +582,7 @@ void clickLink(PDFView *view, NSEventModifierFlags modifiers,
                                      clickCount:1
                                        pressure:1];
     [view mouseDown:down];
+
     NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
                                      location:point
                                 modifierFlags:modifiers

@@ -14,6 +14,7 @@ void AdapterTest::pageLabelMetadata() {
         "15 << /S /A /St 25 /P (Appendix-) >> "
         "30 << /S /a /St 51 >> 45 << /P <FEFF03A9> >> "
         "60 << >> 65 << /S /D /P (Section-) /St 7 >>] >>"};
+
     for (const auto &tree : trees) {
         const auto bytes =
             fixture(false, 80, {}, "Helvetica", {}, QSizeF(600, 800), tree);
@@ -31,6 +32,7 @@ void AdapterTest::pageLabelMetadata() {
             QCOMPARE(labels->at(i), QString::fromNSString(label ? label : @""));
         }
     }
+
     // Unknown styles and incomplete number trees retain PDFKit's behavior.
     for (const auto &tree :
          {"<< /Nums [0 << /S /Unknown >>] >>", "<< /Nums [2 << /S /D >>] >>",
@@ -61,6 +63,7 @@ void AdapterTest::nativeDocumentBackingLifetime() {
         // lazily loads pages, streams and annotations from the shared data.
         bytes.fill('x');
     }
+
     QCOMPARE(document.pageCount, 4ul);
     QVERIFY([[document pageAtIndex:3].string
         containsString:@"Adapter fixture text"]);
@@ -71,10 +74,12 @@ void AdapterTest::outlineMetadata() {
     for (const auto &rotations :
          {QList<int>{0, 90, 180, 270}, QList<int>{270, 180, 90, 0}}) {
         auto bytes = fixture(true, 4, {}, "Helvetica", rotations);
+
         // The replacement has the same length, preserving the xref table.
         // Target the cropped page as well as all four page rotations.
         bytes.replace("/Dest [6 0 R /XYZ 70 650 1.5]",
                       "/Dest [5 0 R /XYZ 70 650 1.5]");
+
         QString error;
         const auto revision = preparePdfDocumentBytes(bytes, 1, error);
         QVERIFY2(revision, qPrintable(error));
@@ -190,6 +195,7 @@ void AdapterTest::renderingPixels() {
         QTimer::singleShot(350, &loop, &QEventLoop::quit);
         loop.exec();
     };
+
     for (double zoom : {1.0, 1.35, 1.8}) {
         for (int index : {0, 2, 1, 3}) {
             tab->setAppearance(AppearanceMode::Normal);
@@ -451,6 +457,7 @@ void AdapterTest::renderingPixels() {
             pdf.currentSelection = nil;
         }
     }
+
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), bytes);
     QVERIFY2(withinTolerance,
@@ -459,10 +466,12 @@ void AdapterTest::renderingPixels() {
 
 void AdapterTest::invertedPageTransitions() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (tab->view()->pageCount() < 13100)
         QSKIP("Page transitions need the contents and SIMD instruction "
               "descriptions");
@@ -474,6 +483,7 @@ void AdapterTest::invertedPageTransitions() {
     const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
     int longestBand = 0;
     const int pages[] = {15, 20, 13009, 13020};
+
     for (int run = 0; run < 4; ++run) {
         const int page = pages[run];
         QVERIFY(tab->navigate(
@@ -513,6 +523,7 @@ void AdapterTest::invertedPageTransitions() {
                 << page + 1 << captured->frames.size() << runBand;
         longestBand = std::max(longestBand, runBand);
     }
+
     QVERIFY2(longestBand < visibleWhitePaper,
              "Inverted page transitions expose white paper or a white image");
 }
@@ -535,6 +546,7 @@ void AdapterTest::outlineExpansionMenu() {
     TabController tab(document, registry);
     resizeTestWindow(&tab, 900, 700);
     showTestWindow(&tab);
+
     if (!tab.sidebarVisible()) tab.toggleSidebar();
     auto *tree = tab.findChild<QTreeView *>();
     QVERIFY(tree);
@@ -545,12 +557,14 @@ void AdapterTest::outlineExpansionMenu() {
     const auto other = tree->model()->index(1, 0);
     tree->collapseAll();
     const auto point = tree->visualRect(root).center();
+
     for (bool expanded : {false, true}) {
         tree->setExpanded(root, expanded);
         QTest::mouseClick(tree->viewport(), Qt::RightButton, {}, point);
         QTest::mouseDClick(tree->viewport(), Qt::RightButton, {}, point);
         QCOMPARE(tree->isExpanded(root), expanded);
     }
+
     QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, point);
     QTest::mouseDClick(tree->viewport(), Qt::LeftButton, {}, point);
     QVERIFY(!tree->isExpanded(root));
@@ -594,6 +608,7 @@ void AdapterTest::outlineExpansionMenu() {
     tree->expand(grandchild);
     menu = openMenu(leaf);
     QVERIFY(menu);
+
     for (int action = 0; action < 3; ++action)
         QVERIFY(!menu->actions()[action]->isEnabled());
     QVERIFY(menu->actions()[3]->isSeparator());
@@ -602,14 +617,17 @@ void AdapterTest::outlineExpansionMenu() {
     QVERIFY(menu->actions()[4]->isEnabled());
     QVERIFY(menu->actions()[5]->isEnabled());
     trigger(menu, 4);
+
     for (const auto &index : {root, child, grandchild, other})
         QVERIFY(tree->isExpanded(index));
     trigger(openMenu(leaf), 5);
+
     for (const auto &index : {root, child, grandchild, other})
         QVERIFY(!tree->isExpanded(index));
     auto *pdf = native(tab.view());
     QVERIFY(pdf);
     const auto at = [pdf convertPoint:NSMakePoint(100, 100) toView:nil];
+
     for (const auto type : {NSEventTypeLeftMouseDown, NSEventTypeRightMouseDown,
                             NSEventTypeOtherMouseDown}) {
         menu = openMenu(root);
@@ -1045,6 +1063,7 @@ void AdapterTest::readingNavigation() {
         {{0, {0, .25}}, {ZoomMode::Manual, 1.6}, AppearanceMode::Normal});
     QTRY_VERIFY(std::abs(tab->captureState().anchor.position.y() - .25) < .02);
     const auto departure = tab->captureState();
+
     // Native ordinary links go through application history.
     clickLink(native(view), 0);
     QTRY_COMPARE(view->currentPage(), 4);
@@ -1066,6 +1085,7 @@ void AdapterTest::readingNavigation() {
     tab->back();
     QTRY_COMPARE(view->currentPage(), 1);
     QCOMPARE(tab->captureState().appearance, AppearanceMode::Inverted);
+
     // Filtering selects without navigating. Keyboard Enter activates.
     sendKey(native(view), @"f", @"f", 3, NSEventModifierFlagCommand);
     QTRY_VERIFY(search->hasFocus());
@@ -1095,6 +1115,7 @@ void AdapterTest::readingNavigation() {
     QCOMPARE(search->geometry().top(), searchTop);
     QCOMPARE(search->height(), searchHeight);
     QLabel *emptyMessage = nullptr;
+
     for (auto *label : tab->findChildren<QLabel *>())
         if (label->text() == "No matching contents") emptyMessage = label;
     QVERIFY(emptyMessage && emptyMessage->isVisible());
@@ -1124,6 +1145,7 @@ void AdapterTest::readingNavigation() {
     postKey(@"\r", 36);
     QTRY_COMPARE(view->currentPage(), 2);
     search->clear();
+
     // Page field accepts labels and explicit physical pages; invalid input
     // stays put.
     entry->setFocus();
@@ -1140,6 +1162,7 @@ void AdapterTest::readingNavigation() {
     QCOMPARE(view->currentPage(), 3);
     QCOMPARE(entry->text(), QString("missing"));
     view->focusDocument();
+
     // Fit modes survive a resize; native zoom turns the mode into Manual.
     action("Fit page")->trigger();
     QTRY_COMPARE(view->captureState().zoom.mode, ZoomMode::FitPage);
@@ -1155,6 +1178,7 @@ void AdapterTest::readingNavigation() {
     QCOMPARE(view->captureState().zoom.mode, ZoomMode::FitWidth);
     native(view).scaleFactor = 1.33;
     QTRY_COMPARE(view->captureState().zoom.mode, ZoomMode::Manual);
+
     // Duplicates start with independent history; transfers retain it and
     // the filter.
     search->setText("section");
@@ -1181,6 +1205,7 @@ void AdapterTest::readingNavigation() {
     QTRY_VERIFY(emptyOutline->view()->isReady());
     QVERIFY(emptyOutline->document()->revision->outline().isEmpty());
     bool showsEmpty = false;
+
     for (auto *label : emptyOutline->findChildren<QLabel *>())
         if (label->text() == "This PDF has no table of contents" &&
             label->isVisible())

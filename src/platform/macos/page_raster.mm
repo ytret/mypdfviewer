@@ -32,12 +32,14 @@ void alignPageRasterTransform(CGContextRef context) {
     const auto scale = [](double value) {
         return std::round(value * 1e9) / 1e9;
     };
+
     aligned.a = scale(original.a);
     aligned.b = scale(original.b);
     aligned.c = scale(original.c);
     aligned.d = scale(original.d);
     aligned.tx = std::round(original.tx);
     aligned.ty = std::round(original.ty);
+
     CGContextConcatCTM(context, CGAffineTransformInvert(original));
     CGContextConcatCTM(context, aligned);
 }
@@ -50,12 +52,14 @@ void alignNativePageEdges(CALayer *root, double density) {
         CGRect bounds = root.bounds;
         bounds.size.width = std::round(bounds.size.width * density) / density;
         bounds.size.height = std::round(bounds.size.height * density) / density;
+
         CALayer *mask = root.mask ? root.mask : [CALayer layer];
         mask.frame = bounds;
         mask.backgroundColor = NSColor.blackColor.CGColor;
         root.mask = mask;
         return;
     }
+
     for (CALayer *child in root.sublayers)
         alignNativePageEdges(child, density);
 }

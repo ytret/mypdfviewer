@@ -226,6 +226,7 @@ void AdapterTest::reloadTransactions() {
 
 void AdapterTest::largeDocumentOpen() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to a large PDF.");
     QElapsedTimer timer;
     timer.start();
@@ -236,6 +237,7 @@ void AdapterTest::largeDocumentOpen() {
     QTRY_VERIFY(tab->view()->isReady());
     qInfo() << "Large PDF open: pages" << tab->view()->pageCount()
             << "attached ms" << attached << "ready ms" << timer.elapsed();
+
     // Validate every label and outline destination after the timed open.
     const auto revision = tab->document()->revision;
     compareRevisionMetadata(revision, makeDocument(revision->bytes()));
@@ -243,6 +245,7 @@ void AdapterTest::largeDocumentOpen() {
 
 void AdapterTest::largeDocumentAcceptance() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty())
         QSKIP("Set MYPDFVIEWER_TEST_PDF to the supplied ARM manual.");
     QFile source(path);
@@ -276,6 +279,7 @@ void AdapterTest::largeDocumentAcceptance() {
     QTRY_COMPARE(duplicate->captureState().anchor.page, 99);
     QCOMPARE(tab->captureState().anchor.page, 68);
     bool checkedLabel = false;
+
     for (int page = 0; page < revision->pageCount(); ++page) {
         const auto label = revision->pageLabels()[page];
         if (label == QString::number(page + 1) ||
@@ -286,6 +290,7 @@ void AdapterTest::largeDocumentAcceptance() {
         checkedLabel = true;
         break;
     }
+
     QVERIFY2(checkedLabel,
              "The representative manual should contain custom page labels");
     auto *tree = tab->findChild<QTreeView *>();
@@ -331,6 +336,7 @@ void AdapterTest::largeDocumentAcceptance() {
     QTest::keyClick(search, Qt::Key_Escape);
     QVERIFY(search->text().isEmpty());
     tab->view()->fitWidth();
+
     for (int width : {1080, 973, 972, 811, 812, 1080}) {
         resizeTestWindow(window, width, 760);
         QTest::qWait(40);
@@ -340,6 +346,7 @@ void AdapterTest::largeDocumentAcceptance() {
                     scroll.contentView.bounds.size.width + 1);
         QCOMPARE(tab->captureState().zoom.mode, ZoomMode::FitWidth);
     }
+
     tab->view()->setZoom({ZoomMode::FitPage, 1});
     QTRY_COMPARE(tab->captureState().zoom.mode, ZoomMode::FitPage);
     tab->view()->setZoom({ZoomMode::Manual, 1.25});
@@ -356,6 +363,7 @@ void AdapterTest::largeDocumentAcceptance() {
 
 void AdapterTest::largeDocumentLifecycle() {
     const auto sourcePath = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (sourcePath.isEmpty())
         QSKIP("Set MYPDFVIEWER_TEST_PDF to a large PDF for this opt-in "
               "check.");
@@ -372,12 +380,14 @@ void AdapterTest::largeDocumentLifecycle() {
     QVERIFY(copy.open(QIODevice::WriteOnly));
     QCOMPARE(copy.write(bytes), bytes.size());
     copy.close();
+
     auto &app = *application_;
     auto *first = app.openFile(path);
     QVERIFY(first->isLoaded());
     auto document = first->document();
     QVERIFY(document->revision->pageCount() > 100);
     const int pageCount = document->revision->pageCount();
+
     first->restoreState(
         {{68, {0, .2}}, {ZoomMode::Manual, 1.5}, AppearanceMode::Inverted});
     auto *second = app.duplicateTab(first);
@@ -389,18 +399,21 @@ void AdapterTest::largeDocumentLifecycle() {
     QTRY_VERIFY(first->view()->isReady());
     QTRY_VERIFY(second->view()->isReady());
     const auto retained = document->revision;
+
     QVERIFY(copy.open(QIODevice::WriteOnly | QIODevice::Truncate));
     copy.write("partial update");
     copy.close();
     QTRY_VERIFY(!document->error.isEmpty());
     QCOMPARE(first->view()->revision(), retained);
     QCOMPARE(second->view()->revision(), retained);
+
     QSaveFile replacement(path);
     QVERIFY(replacement.open(QIODevice::WriteOnly));
     QCOMPARE(replacement.write(bytes), bytes.size());
     QVERIFY(replacement.commit());
     QTRY_VERIFY_WITH_TIMEOUT(document->revision != retained, 10000);
     QCOMPARE(document->revision->pageCount(), pageCount);
+
     QTRY_VERIFY(first->view()->isReady());
     QTRY_VERIFY(second->view()->isReady());
     QTRY_COMPARE(first->captureState().anchor.page, 68);
@@ -409,6 +422,7 @@ void AdapterTest::largeDocumentLifecycle() {
     QCOMPARE(first->captureState().appearance, AppearanceMode::Inverted);
     QCOMPARE(second->captureState().zoom.mode, ZoomMode::FitWidth);
     QCOMPARE(second->captureState().appearance, AppearanceMode::Normal);
+
     QVERIFY(copy.open(QIODevice::ReadOnly));
     QCOMPARE(
         QCryptographicHash::hash(copy.readAll(), QCryptographicHash::Sha256),

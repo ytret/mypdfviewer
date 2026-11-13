@@ -149,6 +149,7 @@ void AdapterTest::pageNumberFollowsWheelScroll() {
                      ->revision()
                      ->pageLabels()[tab->captureState().anchor.page]);
     };
+
     // Check every wheel step while input keeps the session active, before
     // the idle tick can update the toolbar.
     for (int run = 0; run < 4; ++run) {
@@ -178,11 +179,13 @@ void AdapterTest::pageNumberFollowsWheelScroll() {
     QTest::keyClicks(entry, "#17");
     QSignalSpy editingChanges(tab->view(), &PdfView::stateChanged);
     const int beforeEditing = tab->captureState().anchor.page;
+
     for (int step = 0; step < 20; ++step) {
         wheel(-60);
         QTest::qWait(12);
         QCOMPARE(entry->text(), QString("#17"));
     }
+
     QVERIFY(tab->captureState().anchor.page > beforeEditing);
     QVERIFY(!editingChanges.isEmpty());
     tab->focusDocument();
@@ -192,6 +195,7 @@ void AdapterTest::pageNumberFollowsWheelScroll() {
 
 void AdapterTest::scrollingPixels() {
     auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty())
         QSKIP("Set MYPDFVIEWER_TEST_PDF for temporal rendering checks");
     auto *tab = application_->openFile(path);
@@ -201,6 +205,7 @@ void AdapterTest::scrollingPixels() {
     const int startPage = std::min(7296, tab->view()->pageCount() - 12);
     QVERIFY(startPage >= 0);
     bool degraded = false;
+
     for (int run = 0; run < 12; ++run) {
         const auto mode =
             run < 6 ? AppearanceMode::Normal : AppearanceMode::Inverted;
@@ -275,15 +280,18 @@ void AdapterTest::scrollingPixels() {
         // The old queued-scroll path showed an intermediate error of ~3.4.
         degraded |= intermediateError >= 1;
     }
+
     QVERIFY2(!degraded, "Scrolling exposes a transient degraded frame");
 }
 
 void AdapterTest::fastInvertedScrolling() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (tab->view()->pageCount() < 750)
         QSKIP("Fast scrolling needs an extended range of uncached pages");
     activateNativeWindow(application_->windowFor(tab));
@@ -292,6 +300,7 @@ void AdapterTest::fastInvertedScrolling() {
     const int startPage = std::min(7296, tab->view()->pageCount() - 750);
     bool flashed = false;
     const int deltas[] = {380, 850, -2300, 380, 850, 2300};
+
     for (int run = 0; run < 6; ++run) {
         const int page = startPage + 125 * run;
         const ZoomState zoom{ZoomMode::Manual, run < 3 ? 1.35 : .8};
@@ -323,15 +332,18 @@ void AdapterTest::fastInvertedScrolling() {
                 << frames.size() << longestBand;
         flashed |= longestBand >= visibleWhitePaper;
     }
+
     QVERIFY2(!flashed, "Inverted scrolling exposes white paper");
 }
 
 void AdapterTest::sustainedScrolling() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (tab->view()->pageCount() < 4500)
         QSKIP("Sustained scrolling needs a large manual");
     auto *window = application_->windowFor(tab);
@@ -343,6 +355,7 @@ void AdapterTest::sustainedScrolling() {
              "Acceptance measurements require the 120 Hz display");
     bool budgetsPassed = true;
     double firstMedian[2]{};
+
     for (int run = 0; run < 18; ++run) {
         const bool narrow = run >= 10;
         const bool ramped = run >= 14;
@@ -539,16 +552,19 @@ void AdapterTest::sustainedScrolling() {
             QVERIFY2(median <= firstMedian[inverted] * 1.5 + .004,
                      "Switching appearance progressively slows scrolling");
     }
+
     QVERIFY2(budgetsPassed,
              "Section 13 input/frame budgets failed; see ACCEPTANCE rows");
 }
 
 void AdapterTest::scrollingBetweenSwipes() {
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (tab->view()->pageCount() < 8350)
         QSKIP("The swipe sequence needs page 8345 of the ARM manual");
     auto *window = application_->windowFor(tab);
@@ -570,6 +586,7 @@ void AdapterTest::scrollingBetweenSwipes() {
         CFRelease(wheel);
     };
     QVERIFY(clip.postsBoundsChangedNotifications);
+
     // Direct delivery omits the native gesture-start notification. The
     // first movement should prepare the viewer for the next event.
     const auto initial = clip.bounds.origin.y;
@@ -596,6 +613,7 @@ void AdapterTest::preparedScrollPagePixels_data() {
     QTest::addColumn<double>("zoom");
     QTest::addColumn<int>("jumpDelta");
     QTest::addColumn<int>("lateralDelta");
+
     QTest::newRow("register-tables") << false << 1 << 1.76 << 0 << 0;
     QTest::newRow("72-percent") << true << 1 << .72 << 0 << 0;
     QTest::newRow("rolling-prepared-pages") << false << 3 << 1.76 << 0 << 0;
@@ -612,10 +630,12 @@ void AdapterTest::preparedScrollPagePixels() {
     QFETCH(int, jumpDelta);
     QFETCH(int, lateralDelta);
     const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
     if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
+
     if (tab->view()->pageCount() < 14600)
         QSKIP("Prepared page checks use the ARM manual's register tables");
     auto *window = application_->windowFor(tab);
@@ -623,6 +643,7 @@ void AdapterTest::preparedScrollPagePixels() {
     activateNativeWindow(window);
     auto *entry = window->findChild<QLineEdit *>("pageEntry");
     QVERIFY(entry);
+
     for (const bool inverted : {false, true}) {
         tab->setAppearance(inverted ? AppearanceMode::Inverted
                                     : AppearanceMode::Normal);

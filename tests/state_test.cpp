@@ -31,9 +31,11 @@ class StateTest : public QObject {
         state.windows = {
             {QUuid::createUuid(), {-200, 100, 1100, 900}, false, b.id, {a, b}},
             {QUuid::createUuid(), {400, 200, 900, 700}, true, {}, {}}};
+
         QString error;
         QVERIFY(store.write(state, error));
         QVERIFY(error.isEmpty());
+
         auto restored = store.read(error);
         QVERIFY(error.isEmpty());
         QCOMPARE(StateStore::encode(restored), StateStore::encode(state));
@@ -42,6 +44,7 @@ class StateTest : public QObject {
                  AppearanceMode::Inverted);
         QCOMPARE(restored.windows.first().tabs[0].reading.view.appearance,
                  AppearanceMode::FollowSystem);
+
         // An atomic replacement remains readable and contains the entire next
         // checkpoint.
         state.windows.clear();
@@ -68,12 +71,14 @@ class StateTest : public QObject {
             QVERIFY(file.open(QIODevice::ReadOnly));
             QCOMPARE(file.readAll(), bytes);
         }
+
         QString error;
         QTemporaryDir temp;
         StateStore fresh(temp.filePath("new"));
         QVERIFY(fresh.read(error).windows.isEmpty());
         QVERIFY(error.isEmpty());
         QVERIFY(fresh.write({}, error));
+
         // Reject dangling references and invalid numeric/enumerated reading
         // state.
         SessionState s;
