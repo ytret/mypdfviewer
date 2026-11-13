@@ -28,6 +28,12 @@
                                     scale:(double)scale
                                colorSpace:(NSColorSpace *)colorSpace
                                  inverted:(BOOL)inverted;
+// Display-oriented tile with a bottom-left origin, used during zoom.
+- (id)zoomTileAtIndex:(NSUInteger)index
+                 rect:(NSRect)tile
+                scale:(double)scale
+           colorSpace:(NSColorSpace *)space
+             inverted:(BOOL)inverted;
 // Device-resolution crop of one page for the area the reader is looking at.
 // `covered` is normalized to the page with a top-left origin; the result
 // reports the rect it actually rendered after fitting the raster budget.

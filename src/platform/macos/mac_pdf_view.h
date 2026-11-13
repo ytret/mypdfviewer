@@ -26,6 +26,8 @@
 // layout catches up. Implemented across pdf_view.mm (lifecycle and state),
 // pdf_view_input.mm (events and gestures) and pdf_view_preview.mm (the sync
 // pipeline).
+@class ZoomFrameClock;
+
 class MacPdfView final : public PdfView {
   public:
     MacPdfView();
@@ -131,7 +133,8 @@ class MacPdfView final : public PdfView {
     NSPoint middleDragStart_ = NSZeroPoint;
     std::optional<GestureZoom> gestureZoom_;
     ResizePreview *__strong zoomPreview_;
-    QTimer zoomFrame_, zoomIdle_;
+    ZoomFrameClock *__strong zoomFrame_;
+    QTimer zoomIdle_;
     OverlayScrollView *__strong overlay_;
     PreviewHost *__strong preview_;
     PdfReadinessProbe *__strong probe_;

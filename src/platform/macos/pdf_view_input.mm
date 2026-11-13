@@ -23,6 +23,20 @@
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 
+// Bind the gesture clock to the view's display, including ProMotion screens.
+// The link is invalidated when the gesture ends so it cannot retain its target.
+@interface ZoomFrameClock : NSObject
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic, copy) void (^frame)(void);
+- (void)tick:(CADisplayLink *)link;
+@end
+@implementation ZoomFrameClock
+- (void)tick:(CADisplayLink *)link {
+    (void)link;
+    if (self.frame) self.frame();
+}
+@end
+
 void MacPdfView::queueGestureZoom(double multiplier, NSPoint windowPoint,
                                   ZoomInput input) {
     if (pending_ || (multiplier == 1 && input != ZoomInput::Pinch)) return;
@@ -58,8 +72,19 @@ void MacPdfView::queueGestureZoom(double multiplier, NSPoint windowPoint,
     gestureZoom_->target = target;
 
     if (input == ZoomInput::Wheel) zoomIdle_.start();
-    if (target != gestureZoom_->displayed && !zoomFrame_.isActive())
-        zoomFrame_.start();
+    if (target != gestureZoom_->displayed) {
+        if (!zoomFrame_) {
+            zoomFrame_ = [ZoomFrameClock new];
+            zoomFrame_.frame = ^{ drawZoomFrame(); };
+            zoomFrame_.link = [view_ displayLinkWithTarget:zoomFrame_
+                                                  selector:@selector(tick:)];
+            zoomFrame_.link.preferredFrameRateRange =
+                CAFrameRateRangeMake(60, 120, 120);
+            [zoomFrame_.link addToRunLoop:NSRunLoop.mainRunLoop
+                                  forMode:NSRunLoopCommonModes];
+        }
+        zoomFrame_.link.paused = NO;
+    }
 }
 
 void MacPdfView::drawZoomFrame() {
@@ -69,7 +94,7 @@ void MacPdfView::drawZoomFrame() {
                             ? easeWheelZoom(zoom.displayed, zoom.target)
                             : zoom.target;
 
-    if (next == zoom.target) zoomFrame_.stop();
+    if (next == zoom.target) zoomFrame_.link.paused = YES;
     if (next == zoom.displayed) return;
     zoom.displayed = next;
     [CATransaction begin];
@@ -83,10 +108,12 @@ void MacPdfView::drawZoomFrame() {
         zoomPreview_ = [[ResizePreview alloc] initWithPDFView:view_
                                                         state:state];
 
-        if (zoomPreview_)
+        if (zoomPreview_) {
+            [zoomPreview_ prepareInteractiveZoom:revision_];
             [host_ addSubview:zoomPreview_
                    positioned:NSWindowAbove
                    relativeTo:nil];
+        }
     }
     preview_.hidden = YES;
     [zoomPreview_ zoomTo:next
@@ -95,7 +122,9 @@ void MacPdfView::drawZoomFrame() {
 }
 
 void MacPdfView::clearGestureZoom() {
-    zoomFrame_.stop();
+    [zoomFrame_.link invalidate];
+    zoomFrame_.frame = nil;
+    zoomFrame_ = nil;
     zoomIdle_.stop();
     gestureZoom_.reset();
     [zoomPreview_ removeFromSuperview];

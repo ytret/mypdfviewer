@@ -15,6 +15,7 @@ class AdapterTest : public QObject {
     std::unique_ptr<ApplicationController> application_;
   private slots:
     void interactiveZoomStaysSharp();
+    void interactiveZoomAnchorAndEdges();
     void commandWheelZoom_data();
     void commandWheelZoom();
 

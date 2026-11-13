@@ -66,6 +66,27 @@
 
     return raster;
 }
+- (id)zoomTileAtIndex:(NSUInteger)index
+                 rect:(NSRect)tile
+                scale:(double)scale
+           colorSpace:(NSColorSpace *)space
+             inverted:(BOOL)inverted {
+    if (!_document) _document = makeRasterDocument(_revision);
+    PDFPage *page = [_document pageAtIndex:index];
+    if (!page.pageRef) return nil;
+    NSSize size = [page boundsForBox:kPDFDisplayBoxCropBox].size;
+    if (page.rotation % 180) std::swap(size.width, size.height);
+    return CFBridgingRelease(drawPageImage(
+        tile.size, scale, space.CGColorSpace, ^(CGContextRef context) {
+          CGContextTranslateCTM(context, -tile.origin.x, -tile.origin.y);
+          CGContextConcatCTM(
+              context, CGPDFPageGetDrawingTransform(
+                           page.pageRef, kCGPDFCropBox,
+                           CGRectMake(0, 0, size.width, size.height), 0, true));
+          CGContextDrawPDFPage(context, page.pageRef);
+          if (inverted) invertBitmap(context);
+        }));
+}
 - (NativePageImage *)previewSliceAtIndex:(NSUInteger)index
                                    scale:(double)scale
                           normalizedRect:(CGRect)covered

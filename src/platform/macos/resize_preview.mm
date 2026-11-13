@@ -1,4 +1,5 @@
 #include "page_raster.h"
+#include "page_raster_source.h"
 #include "pdf_support.h"
 #include "read_only_pdf_view.h"
 #include "resize_preview.h"
@@ -16,6 +17,8 @@
     NSCache<NSNumber *, CALayer *> *_pages;
     NSCache<NSString *, CALayer *> *_zoomTiles;
     BOOL _interactiveZoom;
+    PageRasterSource *_zoomSource;
+    NSOperationQueue *_zoomQueue;
     double _rasterScale;
     double _initialScale;
     // Reading position inside the captured document layout. PDFKit's own clip
@@ -185,6 +188,16 @@
     }
     [self showPagesAtRatio:ratio offset:offset xOrigin:xOrigin height:height];
 }
+- (void)prepareInteractiveZoom:(PdfRevision)revision {
+    _zoomSource =
+        [[PageRasterSource alloc] initWithRevision:std::move(revision)];
+    _zoomQueue = [NSOperationQueue new];
+    _zoomQueue.maxConcurrentOperationCount = 1;
+    _zoomQueue.qualityOfService = NSQualityOfServiceUserInitiated;
+}
+- (void)dealloc {
+    [_zoomQueue cancelAllOperations];
+}
 - (void)zoomTo:(double)scale around:(NSPoint)point {
     PDFView *view = _pdf;
     const double ratio = scale / _initialScale;
@@ -200,17 +213,26 @@
         std::clamp((_scrollTop + cursorTop) * ratio - cursorTop, 0.0,
                    std::max(0.0, NSHeight(_document) * ratio - height));
     const double extraWidth = width - NSWidth(_document) * ratio;
+    const double initialMargin =
+        std::max(0.0, (width - NSWidth(_document)) / 2);
     const double cursorLeft = point.x - NSMinX(_viewport);
-    const double scrollX =
-        std::clamp((_scrollLeft + cursorLeft) * ratio - cursorLeft, 0.0,
-                   std::max(0.0, -extraWidth));
+    const double documentX = _scrollLeft + cursorLeft - initialMargin;
+    const double scrollX = std::clamp(documentX * ratio - cursorLeft, 0.0,
+                                      std::max(0.0, -extraWidth));
     const double xOrigin = _insets.left + std::max(0.0, extraWidth / 2) -
                            scrollX - NSMinX(_document) * ratio;
     _interactiveZoom = YES;
     // Reuse tiles through small changes, but never magnify a low-density
     // bitmap. Half-octave steps bound both oversampling and cache churn.
     const double density = scale * view.window.backingScaleFactor;
-    _rasterScale = std::pow(2.0, std::ceil(2 * std::log2(density)) / 2);
+    const double rasterScale =
+        std::pow(2.0, std::ceil(2 * std::log2(density)) / 2);
+    if (_zoomSource && rasterScale != _rasterScale) {
+        // Obsolete densities must not queue work ahead of the current one.
+        [_zoomQueue cancelAllOperations];
+        [_zoomTiles removeAllObjects];
+    }
+    _rasterScale = rasterScale;
     [self showPagesAtRatio:ratio offset:offset xOrigin:xOrigin height:height];
 }
 // Tiles use display-oriented page coordinates with a bottom-left origin,
@@ -240,34 +262,98 @@
         std::ceil((CGRectGetMaxY(visible) - CGRectGetMinY(frame)) / sy / edge));
     CALayer *paper = [CALayer layer];
     paper.frame = frame;
+    paper.masksToBounds = YES;
+    if (_zoomSource) {
+        // Keep an opaque whole-page raster under tiles still being prepared.
+        // Only this initial bounded raster is needed on the input thread.
+        CALayer *fallback = [self layerForPage:page index:index];
+        fallback.frame = CGRectMake(0, 0, NSWidth(frame), NSHeight(frame));
+        if (fallback) [paper addSublayer:fallback];
+    }
+    paper.backgroundColor =
+        (_pdf.invertPageColors ? NSColor.blackColor : NSColor.whiteColor)
+            .CGColor;
     for (int y = firstY; y < endY; ++y) {
         for (int x = firstX; x < endX; ++x) {
-            const NSRect tile = NSMakeRect(
-                x * edge, y * edge, std::min(edge, size.width - x * edge),
-                std::min(edge, size.height - y * edge));
+            // Include a guard pixel on every side. Filtering a tile at a
+            // fractional device position must sample page pixels, not paper
+            // or transparent pixels outside the neighboring tile.
+            const double guard = 1 / _rasterScale;
+            const NSRect tile = NSIntersectionRect(
+                NSMakeRect(x * edge - guard, y * edge - guard, edge + 2 * guard,
+                           edge + 2 * guard),
+                NSMakeRect(0, 0, size.width, size.height));
             NSString *key = [NSString stringWithFormat:@"%lu:%a:%d:%d",
                                                        (unsigned long)index,
                                                        _rasterScale, x, y];
             CALayer *layer = [_zoomTiles objectForKey:key];
             if (!layer) {
                 double density = _rasterScale;
-                CGImageRef image = drawPageImage(
-                    tile.size, density, _pdf.window.colorSpace.CGColorSpace,
-                    ^(CGContextRef context) {
-                      CGContextTranslateCTM(context, -tile.origin.x,
-                                            -tile.origin.y);
-                      [_pdf drawPage:page toBitmapContext:context];
-                    });
-                if (!image) continue;
-                layer = [CALayer layer];
-                const auto width = CGImageGetWidth(image);
-                const auto height = CGImageGetHeight(image);
-                const double usedHeight = tile.size.height * density / height;
-                layer.contentsRect =
-                    CGRectMake(0, 1 - usedHeight,
-                               tile.size.width * density / width, usedHeight);
-                layer.contents = CFBridgingRelease(image);
-                [_zoomTiles setObject:layer forKey:key cost:width * height * 4];
+                if (_zoomSource) {
+                    layer = [CALayer layer];
+                    [_zoomTiles
+                        setObject:layer
+                           forKey:key
+                             cost:(tilePixels + 2) * (tilePixels + 2) * 4];
+                    PageRasterSource *source = _zoomSource;
+                    NSColorSpace *space = _pdf.window.colorSpace;
+                    const BOOL inverted = _pdf.invertPageColors;
+                    __weak CALayer *weakLayer = layer;
+                    [_zoomQueue addOperationWithBlock:^{
+                      @autoreleasepool {
+                          id pixels = [source zoomTileAtIndex:index
+                                                         rect:tile
+                                                        scale:density
+                                                   colorSpace:space
+                                                     inverted:inverted];
+                          if (!pixels) return;
+                          dispatch_async(dispatch_get_main_queue(), ^{
+                            CALayer *target = weakLayer;
+                            if (!target) return;
+                            CGImageRef image = (__bridge CGImageRef)pixels;
+                            const double w = CGImageGetWidth(image);
+                            const double h = CGImageGetHeight(image);
+                            const double usedHeight =
+                                tile.size.height * density / h;
+                            [CATransaction begin];
+                            [CATransaction setDisableActions:YES];
+                            target.contentsRect = CGRectMake(
+                                0, 1 - usedHeight,
+                                tile.size.width * density / w, usedHeight);
+                            target.contents = pixels;
+                            [CATransaction commit];
+                          });
+                      }
+                    }];
+                } else {
+                    CGImageRef image = drawPageImage(
+                        tile.size, density, _pdf.window.colorSpace.CGColorSpace,
+                        ^(CGContextRef context) {
+                          CGContextTranslateCTM(context, -tile.origin.x,
+                                                -tile.origin.y);
+                          CGContextConcatCTM(
+                              context,
+                              CGPDFPageGetDrawingTransform(
+                                  page.pageRef, kCGPDFCropBox,
+                                  CGRectMake(0, 0, size.width, size.height), 0,
+                                  true));
+                          CGContextDrawPDFPage(context, page.pageRef);
+                          if (_pdf.invertPageColors) invertBitmap(context);
+                        });
+                    if (!image) continue;
+                    layer = [CALayer layer];
+                    const auto width = CGImageGetWidth(image);
+                    const auto height = CGImageGetHeight(image);
+                    const double usedHeight =
+                        tile.size.height * density / height;
+                    layer.contentsRect = CGRectMake(
+                        0, 1 - usedHeight, tile.size.width * density / width,
+                        usedHeight);
+                    layer.contents = CFBridgingRelease(image);
+                    [_zoomTiles setObject:layer
+                                   forKey:key
+                                     cost:width * height * 4];
+                }
             }
             layer.frame =
                 CGRectMake(tile.origin.x * sx, tile.origin.y * sy,

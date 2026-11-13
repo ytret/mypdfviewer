@@ -1,5 +1,6 @@
 #pragma once
 
+#include "documents/pdf_document.h"
 #include "pdf_view.h"
 
 #import <AppKit/AppKit.h>
@@ -17,5 +18,6 @@
 - (instancetype)initWithPDFView:(ReadOnlyPDFView *)view
                           state:(const ViewState &)state;
 - (void)resizeTo:(NSSize)size;
+- (void)prepareInteractiveZoom:(PdfRevision)revision;
 - (void)zoomTo:(double)scale around:(NSPoint)point;
 @end

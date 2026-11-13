@@ -194,9 +194,6 @@ MacPdfView::MacPdfView() {
         queuedRelease_ = nil;
         demandSync();
     });
-    zoomFrame_.setTimerType(Qt::PreciseTimer);
-    zoomFrame_.setInterval(16);
-    connect(&zoomFrame_, &QTimer::timeout, this, [this] { drawZoomFrame(); });
     zoomIdle_.setSingleShot(true);
     zoomIdle_.setInterval(140);
     connect(&zoomIdle_, &QTimer::timeout, this,
@@ -238,6 +235,7 @@ MacPdfView::MacPdfView() {
 MacPdfView::~MacPdfView() {
     assertGuiThread();
 
+    clearGestureZoom();
     // Context-bound queued Qt callbacks are cancelled by QObject teardown.
     if (zoomEventMonitor_) [NSEvent removeMonitor:zoomEventMonitor_];
     host_.fileDrop = nil;

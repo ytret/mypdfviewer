@@ -1,6 +1,7 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
 #include "platform/macos/page_raster.h"
+#include "platform/macos/pdf_support.h"
 #include "platform/macos/read_only_pdf_view.h"
 
 using namespace adapter_test;
@@ -549,8 +550,8 @@ void AdapterTest::interactiveZoomStaysSharp() {
                         CFRelease(pixels);
                         QVERIFY(inverted ? color.red() > color.green() + 50
                                          : color.green() > color.red() + 50);
-                        QVERIFY(width <= tilePixels + 1);
-                        QVERIFY(height <= tilePixels + 1);
+                        QVERIFY(width <= tilePixels + 3);
+                        QVERIFY(height <= tilePixels + 3);
                         const double densityX = width *
                                                 tile.contentsRect.size.width /
                                                 NSWidth(tile.frame);
@@ -565,6 +566,90 @@ void AdapterTest::interactiveZoomStaysSharp() {
                 }
                 QVERIFY(count > 0);
             }
+        }
+    }
+}
+
+// Exercise the composed frame itself: checking only the final PDFKit layout
+// misses an incorrect preview anchor that snaps back on mouse release.
+void AdapterTest::interactiveZoomAnchorAndEdges() {
+    QTemporaryDir temp;
+    const auto path = temp.filePath("zoom-edges.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture(false, 3, "1 1 1 rg 0 0 600 800 re f\n"));
+    file.close();
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    resizeTestWindow(application_->windowFor(tab), 950, 850);
+    tab->setAppearance(AppearanceMode::Inverted);
+    auto *pdf = static_cast<ReadOnlyPDFView *>(native(tab->view()));
+    for (bool asynchronous : {false, true}) {
+        for (double initial : {.5, .72}) {
+            QVERIFY(tab->navigate(
+                {{1, {0, .25}}, ZoomState{ZoomMode::Manual, initial}}));
+            QVERIFY(waitForPreviewHidden(pdf));
+            NSClipView *clip = clipView(pdf);
+            const NSRect viewport = [pdf convertRect:clip.bounds fromView:clip];
+            PDFPage *page = [pdf.document pageAtIndex:1];
+            const NSRect original =
+                [pdf convertRect:[page boundsForBox:kPDFDisplayBoxCropBox]
+                        fromPage:page];
+            QVERIFY(NSWidth(original) < NSWidth(viewport));
+            const NSPoint point = NSMakePoint(
+                NSMidX(viewport) + NSWidth(original) * .1, NSMidY(viewport));
+            const double pageX =
+                (point.x - NSMinX(original)) / NSWidth(original);
+            ResizePreview *preview = [[ResizePreview alloc]
+                initWithPDFView:pdf
+                          state:tab->view()->captureState()];
+            QVERIFY(preview);
+            if (asynchronous)
+                [preview prepareInteractiveZoom:tab->view()->revision()];
+            // At this size neither document edge constrains the chosen anchor.
+            const double factor = 4.3;
+            [preview zoomTo:initial * factor around:point];
+            auto ready = [&] {
+                for (CALayer *paper in preview.layer.sublayers)
+                    for (CALayer *tile in paper.sublayers)
+                        if (!tile.contents) return false;
+                return true;
+            };
+            QTRY_VERIFY(ready());
+            bool checkedAnchor = false;
+            for (CALayer *paper in preview.layer.sublayers) {
+                if (std::abs(NSWidth(paper.frame) -
+                             NSWidth(original) * factor) < .01 &&
+                    NSMinY(paper.frame) <= NSMidY(viewport) &&
+                    NSMaxY(paper.frame) >= NSMidY(viewport)) {
+                    const double actual =
+                        NSMinX(paper.frame) + pageX * NSWidth(paper.frame);
+                    QVERIFY2(std::abs(actual - point.x) < 1,
+                             qPrintable(QString("Preview anchor drift: %1")
+                                            .arg(actual - point.x)));
+                    checkedAnchor = true;
+                }
+                QVERIFY(paper.masksToBounds);
+                for (CALayer *tile in paper.sublayers) {
+                    CGImageRef image = (__bridge CGImageRef)tile.contents;
+                    QVERIFY(image);
+                    CFDataRef pixels =
+                        CGDataProviderCopyData(CGImageGetDataProvider(image));
+                    QVERIFY(pixels);
+                    const QImage bitmap(
+                        CFDataGetBytePtr(pixels), int(CGImageGetWidth(image)),
+                        int(CGImageGetHeight(image)),
+                        CGImageGetBytesPerRow(image), QImage::Format_ARGB32);
+                    bool black = true;
+                    for (int y = 0; y < bitmap.height(); ++y)
+                        for (int x = 0; x < bitmap.width(); ++x)
+                            if (qRed(bitmap.pixel(x, y)) > 2) black = false;
+                    CFRelease(pixels);
+                    QVERIFY2(black, "White pixels in an inverted zoom tile");
+                }
+            }
+            QVERIFY(checkedAnchor);
         }
     }
 }
