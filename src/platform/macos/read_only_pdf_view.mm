@@ -322,7 +322,14 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 }
 - (void)cursorUpdate:(NSEvent *)event {
     if (_pointerTool != PointerTool::Browse) {
-        [super cursorUpdate:event];
+        // PDFKit applies its default cursor from the cursor rectangles here,
+        // which resets the text I-beam that it only sets from mouse moves.
+        // Tool changes, activation, and zoom rebuild those rectangles, so ask
+        // for the cursor of the area under the pointer instead.
+        const NSPoint point = [self convertPoint:event.locationInWindow
+                                        fromView:nil];
+        [super setCursorForAreaOfInterest:
+                   [self displayedAreaOfInterestAtPoint:point]];
 
         return;
     }
@@ -358,22 +365,22 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 
     if (_pointerTool == PointerTool::Browse) [self refreshHoverArea];
 }
+- (NSPoint)displayedViewPoint:(NSPoint)point {
+    auto provider = self.nativeOffsetProvider;
+
+    if (!_havePreviewOffset || !provider) return point;
+    const preview::Point native = provider();
+    // Document offsets grow downward; PDFView normally grows upward. Applying
+    // the same sign would move the point against the page.
+    return NSMakePoint(point.x + _previewOffset.x - native.x,
+                       point.y + (self.isFlipped ? 1 : -1) *
+                                     (_previewOffset.y - native.y));
+}
 // PDFKit hit-tests the frozen viewport, which may be showing a different part
 // of the document than the preview surface on top of it. Shift the point by the
 // difference between the two offsets so the answer describes what is visible.
 - (PDFAreaOfInterest)displayedAreaOfInterestAtPoint:(NSPoint)point {
-    NSPoint query = point;
-    auto provider = self.nativeOffsetProvider;
-
-    if (_havePreviewOffset && provider) {
-        const preview::Point native = provider();
-        query.x += _previewOffset.x - native.x;
-        // Scroll offsets grow downward; PDFView normally grows upward.
-        // Applying the same sign would move the hit region against the page.
-        query.y += (self.isFlipped ? 1 : -1) * (_previewOffset.y - native.y);
-    }
-
-    return [self areaOfInterestForPoint:query];
+    return [self areaOfInterestForPoint:[self displayedViewPoint:point]];
 }
 // Preview handoffs move the page under a stationary pointer, and PDFKit only
 // re-tests the area of interest when the mouse moves. Ask again once the native

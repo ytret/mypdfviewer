@@ -327,15 +327,10 @@ void MacPdfView::installNativeView() {
     overlay_.documentView = [[ScrollDocument alloc] initWithFrame:host_.bounds];
     overlay_.inputBegan = ^{ beginInput(); };
     overlay_.acceptWheel = ^BOOL {
-      // Mouse smoothers can keep sending ordinary wheel events after
-      // zoom takes over. Retain ownership through the active drag or
-      // the Command-wheel gesture's idle deadline.
-      if (middleDragY_ ||
-          (gestureZoom_ && gestureZoom_->input == ZoomInput::Wheel))
-          return NO;
-
-      if (gestureZoom_) finishGestureZoom();
-      return YES;
+      // A zoom gesture owns the wheel stream until it ends. Mouse smoothers
+      // and trackpad drift keep sending ordinary wheel events after zoom takes
+      // over, and they must neither scroll nor commit the gesture.
+      return gestureZoom_ ? NO : YES;
     };
     view_.scrollSurface = overlay_;
     view_.scrollIntent = ^{ beginInput(); };

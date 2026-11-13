@@ -39,6 +39,9 @@
 - (void)setPreviewOffset:(preview::Point)preview;
 // Live position of the frozen native viewport in document coordinates.
 @property(nonatomic, copy) preview::Point (^nativeOffsetProvider)(void);
+// Maps a point in view coordinates to the place in the frozen layout holding
+// the same document content, so page lookups describe what is on screen.
+- (NSPoint)displayedViewPoint:(NSPoint)point;
 - (void)setPaneResizeActive:(BOOL)active;
 - (void)finishResizePreview;
 - (void)completeResizeHandoff;

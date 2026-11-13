@@ -20,6 +20,9 @@ class AdapterTest : public QObject {
     void scrollingToMiddleZoom_data();
     void scrollingToMiddleZoom();
 
+    void momentumScrollZoom_data();
+    void momentumScrollZoom();
+
     void lowZoomNativeHandoff_data();
     void lowZoomNativeHandoff();
 

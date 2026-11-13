@@ -290,6 +290,15 @@ void MacPdfView::completeSync(bool ok) {
 
 void MacPdfView::demandSync(DemandCause cause) {
     if (!geometry_ || !revision_ || !view_ || !sync_) return;
+    // An interactive zoom holds the surface, and the takeover position, until
+    // it commits. A handoff underneath it would move PDFKit's layout while the
+    // gesture still resolves page coordinates against it, and would replace
+    // the surface the reader is zooming. The commit demands its own sync.
+    if (gestureZoom_) {
+        pendingDemand_ = pendingDemand_ || cause == DemandCause::Reader;
+
+        return;
+    }
     // A handoff started while the reader is still scrolling replaces the sharp
     // surface under the pointer. Reader requests wait for the settle tick that
     // already owns this transition; layout noise during a gesture is dropped.

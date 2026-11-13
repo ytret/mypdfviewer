@@ -279,6 +279,137 @@ void AdapterTest::scrollingToMiddleZoom() {
         QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);
 }
 
+void AdapterTest::momentumScrollZoom_data() {
+    QTest::addColumn<int>("direction");
+    QTest::newRow("zoom-in") << 1;
+    QTest::newRow("zoom-out") << -1;
+}
+
+void AdapterTest::momentumScrollZoom() {
+    QFETCH(int, direction);
+    QTemporaryDir temp;
+    QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+    if (path.isEmpty()) {
+        path = temp.filePath("momentum-zoom.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture(false, 40));
+    }
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 950, 850);
+    activateNativeWindow(window);
+    const int page = tab->view()->pageCount() > 8350 ? 8344 : 10;
+    // Wider than the viewport at this scale, so the zoom anchor is not
+    // clamped horizontally.
+    QVERIFY(
+        tab->navigate({{page, {0, .25}}, ZoomState{ZoomMode::Manual, 2.0}}));
+    PDFView *pdf = native(tab->view());
+    NSScrollView *overlay = scrollSurface(pdf);
+    // The restore lands far below the top; waiting for the clip to move proves
+    // the queued navigation has been applied. The handoff follows it.
+    QTRY_VERIFY(overlay.contentView.bounds.origin.y > 8000);
+    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    const NSPoint point = [pdf convertPoint:NSMakePoint(250, 300) toView:nil];
+    auto wheel = [&](double delta) {
+        CGEventRef cg = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, delta);
+        CGEventSetLocation(
+            cg, NSPointToCGPoint([pdf.window convertPointToScreen:point]));
+        [overlay scrollWheel:[NSEvent eventWithCGEvent:cg]];
+        CFRelease(cg);
+        QCoreApplication::processEvents();
+    };
+    const NSPoint settled = overlay.contentView.bounds.origin;
+    wheel(-30);
+    QTRY_VERIFY(!NSEqualPoints(settled, overlay.contentView.bounds.origin));
+    QVERIFY(!previewSurface(pdf).hidden);
+    // Inertia keeps moving the logical offset while the frozen PDFView stays
+    // at the position the scroll started from. AppKit applies momentum as a
+    // clip animation, so move the clip the way it would.
+    [overlay.contentView scrollToPoint:NSMakePoint(settled.x, settled.y + 290)];
+    QCoreApplication::processEvents();
+    const NSPoint scrolled = overlay.contentView.bounds.origin;
+    QVERIFY2(scrolled.y - settled.y > 250, "The session did not scroll");
+    // The page fraction under the pointer is what the reader is looking at;
+    // it must survive the zoom, not the position the scroll started from.
+    auto pageAt = [&](NSPoint document, int &index) {
+        index = -1;
+        for (int i = std::max(0, page); i < page + 4; ++i) {
+            if (i >= int(pdf.document.pageCount)) break;
+            const NSRect rect = logicalPageRect(pdf, i);
+            if (document.y < NSMinY(rect) || document.y >= NSMaxY(rect))
+                continue;
+            index = i;
+            return (document.y - NSMinY(rect)) / NSHeight(rect);
+        }
+        return 0.0;
+    };
+    int beforePage = -1;
+    const double before = pageAt(
+        [overlay.contentView convertPoint:point fromView:nil], beforePage);
+    QCOMPARE(beforePage, page);
+    // Command-wheel is one of the three interactive zoom inputs; all of them
+    // share the takeover in queueGestureZoom.
+    auto commandWheel = [&] {
+        NSEvent *event =
+            [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                               location:point
+                          modifierFlags:NSEventModifierFlagCommand
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                            eventNumber:1
+                             clickCount:0
+                               pressure:0];
+        CGEventRef cg = event.CGEvent;
+        CGEventSetType(cg, kCGEventScrollWheel);
+        CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, 1);
+        CGEventSetIntegerValueField(cg, kCGScrollWheelEventDeltaAxis1,
+                                    direction * 10);
+        CGEventSetDoubleValueField(cg, kCGScrollWheelEventFixedPtDeltaAxis1,
+                                   direction * 10);
+        CGEventSetIntegerValueField(cg, kCGScrollWheelEventPointDeltaAxis1,
+                                    direction * 400);
+        event = [NSEvent eventWithCGEvent:cg];
+        QCOMPARE(event.windowNumber, pdf.window.windowNumber);
+        [NSApp postEvent:event atStart:NO];
+        QCoreApplication::processEvents();
+    };
+    const double initialScale = pdf.scaleFactor;
+    commandWheel();
+    QTest::qWait(25);
+    const NSPoint stopped = overlay.contentView.bounds.origin;
+    // Inertia the system had already queued must not keep scrolling under the
+    // zoom, and must not cancel it either.
+    for (int step = 0; step < 6; ++step) {
+        wheel(-30);
+        QTest::qWait(10);
+    }
+    QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
+    QCOMPARE(pdf.scaleFactor, initialScale);
+    NSView *zoomPreview = nil;
+    for (NSView *child in pdf.superview.subviews)
+        if ([NSStringFromClass(child.class) isEqual:@"ResizePreview"])
+            zoomPreview = child;
+    QVERIFY(zoomPreview);
+    QTRY_VERIFY(direction * (pdf.scaleFactor - initialScale) > 0);
+    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+    for (NSView *child in pdf.superview.subviews)
+        QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);
+    int afterPage = -1;
+    const double after = pageAt(
+        [overlay.contentView convertPoint:point fromView:nil], afterPage);
+    QCOMPARE(afterPage, beforePage);
+    QVERIFY2(std::abs(after - before) < .02,
+             qPrintable(QString("Zoom moved the reading position by %1 of a "
+                                "page (scrolled %2 px)")
+                            .arg(after - before)
+                            .arg(scrolled.y - settled.y)));
+}
+
 void AdapterTest::scrollClipsToPane() {
     QTemporaryDir temp;
     const auto path = temp.filePath("clip.pdf");

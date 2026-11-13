@@ -35,9 +35,18 @@ void MacPdfView::queueGestureZoom(double multiplier, NSPoint windowPoint,
     if (target == current && !gestureZoom_ && input != ZoomInput::Pinch) return;
 
     if (!gestureZoom_) {
+        // A rolling session owns the visible position. End its momentum here
+        // rather than only inside demandSync, so the takeover is the same
+        // whether or not a handoff is demanded for the current state.
+        [overlay_ stopMomentum];
         [view_ finishResizePreview];
         demandSync();
-        const auto point = [view_ convertPoint:windowPoint fromView:nil];
+        // While previews cover the frozen PDFView the two offsets differ, and
+        // PDFKit still holds the position the scroll started from. Resolve the
+        // anchor against the page content under the cursor, so the zoom starts
+        // where the reader is looking instead of jumping back to it later.
+        const auto point = [view_
+            displayedViewPoint:[view_ convertPoint:windowPoint fromView:nil]];
         PDFPage *page = [view_ pageForPoint:point nearest:YES];
 
         if (!page) return;
