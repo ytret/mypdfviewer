@@ -6,14 +6,16 @@ PDFKit `PDFView`; the Linux adapter renders with Qt PDF (PDFium).
 The macOS adapter foundation,
 application shell, reading/navigation, appearance/persistence, and file lifecycle
 from [SPEC-v1.md](docs/v1/SPEC-v1.md) §10.1–6 are implemented, including
-automated packaging and acceptance checks. v1.2 adds Arch Linux support and
-improves large-document scrolling and page previews on macOS.
+automated packaging and acceptance checks. v2 replaces the macOS scroll path
+with a dedicated scroll surface and preview layer, and adds the About window,
+an application icon, drag and Cmd+wheel zoom, Browse/Select Text tools, file
+drop, and new outline/link context menus.
 See the [adapter notes](docs/v1/adapter-foundation.md),
 [application-shell notes](docs/v1/application-shell.md),
 [reading/navigation notes](docs/v1/reading-navigation.md),
 [appearance/persistence notes](docs/v1/appearance-persistence.md), and
 [file lifecycle notes](docs/v1/file-lifecycle.md) for architecture and verification.
-See the [v1.2 release notes](docs/v1.2/release.md) for changes, packaging, and
+See the [v2 release notes](docs/v2/release.md) for changes, packaging, and
 verification.
 The Linux adapter supports continuous scrolling, page labels, bookmarks, internal
 links, text selection within a page, zoom, inversion, and the shared tab,

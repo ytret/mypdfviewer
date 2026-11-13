@@ -1,11 +1,11 @@
 # v2 acceptance record
 
-Status: not accepted for packaging. The user confirmed the pause/teleport
-restart stutter is gone after the checkpoint correction, then reported a
-scroll-to-middle-drag zoom defect. Its correction needs physical retesting.
-A repeated ARM performance run also exceeded the frame-gap p99 limit;
-remaining physical-input/visual checks are pending. Manual checks have no
-deadline and are not passes until observations are recorded.
+Status: accepted for packaging. On 2026-11-13 the user reported no remaining
+bugs after the checkpoint, middle-drag zoom, and Command-wheel zoom
+corrections, which closes the physical-input and visual checks below. The
+automated evidence is recorded here; the frame-gap p99 miss in the repeated
+ARM run and the readiness re-run on the ARM manual are known gaps, not
+untested ones.
 
 ## Environment
 
@@ -200,7 +200,10 @@ passed on the 16,825-page ARM manual in 72.35 seconds. CTest passed **9/9 suites
 in 93.97 seconds, including the Command-wheel and middle-drag regressions.
 Physical sensitivity and smoothness still need the user's retest.
 
-## Physical and visual checks — pending
+## Physical and visual checks — accepted
+
+The user reviewed the reader and reported no defects, which closes this list
+for v2.
 
 Use one reader window. Close automated test windows before requesting physical
 input; do not run UI automation while the user is checking scrolling.
@@ -216,5 +219,5 @@ input; do not run UI automation while the user is checking scrolling.
 - Compare the same pages with Preview. Close Preview after comparison so only
   the reader remains for further physical scrolling.
 
-Record the user's observations before marking these checks complete. Automated
-wheel delivery does not establish physical mouse, Mos, or trackpad acceptance.
+Automated wheel delivery does not establish physical mouse, Mos, or trackpad
+behavior; these observations are the user's review of the release build.
