@@ -2,6 +2,7 @@
 
 #include "documents/document_registry.h"
 #include "navigation/navigation_history.h"
+#include "state/app_settings.h"
 #include "state/state_store.h"
 #include <QJsonArray>
 #include <QPersistentModelIndex>
@@ -36,6 +37,7 @@ class TabController final : public QWidget {
     void setAppearance(AppearanceMode mode);
     void applyAppearance();
     ReadingState captureReading() const;
+    void initializeReading(const AppSettings &settings);
     void restoreReading(const ReadingState &state);
     void focusDocument();
     bool navigate(const Destination &destination,

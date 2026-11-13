@@ -741,3 +741,12 @@ void TabController::restoreSidebar() {
     });
     savedSidebar_ = {};
 }
+
+void TabController::initializeReading(const AppSettings &settings) {
+    ReadingState reading;
+    reading.view.zoom = {settings.zoom, settings.customZoomPercent / 100.0};
+    reading.view.appearance = settings.pageColors;
+    reading.sidebar = {{"visible", settings.showContents},
+                       {"followReading", settings.followReading}};
+    restoreReading(reading);
+}

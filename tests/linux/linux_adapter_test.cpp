@@ -1,3 +1,4 @@
+#include "../support/settings_reading_checks.h"
 #include "app/application_controller.h"
 #include "documents/document_registry.h"
 #include "main_window.h"
@@ -74,6 +75,7 @@ bool writePdf(const QString &path, const QByteArray &bytes) {
 class LinuxAdapterTest : public QObject {
     Q_OBJECT
   private slots:
+    void settingsReading() { checkSettingsReading(fixture()); }
     void metadataAndFailure() {
         QString error;
         auto revision = preparePdfDocumentBytes(fixture(), 42, error);

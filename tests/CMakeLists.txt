@@ -13,7 +13,7 @@ set(TEST_LINUX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux")
 
 # Keep test binaries next to the application binary so documented commands keep
 # working from the build root.
-set(TEST_TARGETS scroll_session_test state_test navigation_test outline_tree_test)
+set(TEST_TARGETS scroll_session_test state_test navigation_test outline_tree_test settings_test)
 if(APPLE)
     list(APPEND TEST_TARGETS adapter_test)
 else()
@@ -42,6 +42,11 @@ target_link_libraries(outline_tree_test PRIVATE reader_shell Qt6::Test)
 add_test(NAME outline_restoration COMMAND outline_tree_test)
 set_tests_properties(outline_restoration PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(settings_test ${TEST_UNIT_DIR}/settings_test.cpp)
+target_link_libraries(settings_test PRIVATE reader_shell Qt6::Test)
+add_test(NAME settings COMMAND settings_test)
+set_tests_properties(settings PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 if(APPLE)
     option(MYPDFVIEWER_ENABLE_INTERACTIVE_TESTS
@@ -79,6 +84,8 @@ if(APPLE)
         add_test(NAME application_shell COMMAND adapter_test applicationShell fileDropOverPdfPane failedOpenAndLifecycle nativeMenuActivation aboutDialog)
         add_test(NAME reading_navigation COMMAND adapter_test readingNavigation outlineFollowsReading toggleOutlineFollowing middleClickOutline outlineExpansionMenu largeOutlineExpansion pageLabelMetadata outlineMetadata nativeDocumentBackingLifetime)
         add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery readingSnapshotLatency)
+        add_test(NAME settings_integration COMMAND adapter_test settingsReading settingsMenu)
+        set_tests_properties(settings_integration PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS interactive)
         add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
         set_tests_properties(file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS interactive)
         set_tests_properties(preview_surface PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)

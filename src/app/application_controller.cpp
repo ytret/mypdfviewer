@@ -2,10 +2,12 @@
 #include "build_info.h"
 #include "main_window.h"
 #include "platform/application_events.h"
+#include "ui/settings_window.h"
 #include "ui/tab_controller.h"
 #include "window_preparation.h"
 #include <QApplication>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -38,6 +40,7 @@ ApplicationController::ApplicationController(QObject *parent)
     quit->setShortcut(QKeySequence::Quit);
     quit->setMenuRole(QAction::QuitRole);
     connect(quit, &QAction::triggered, qApp, &QApplication::quit);
+    addSettingsAction(defaultMenu_->addMenu("Edit"));
 #ifdef Q_OS_MACOS
     defaultWindowMenu_ = defaultMenu_->addMenu("Window");
     setNativeWindowMenu(defaultWindowMenu_);
@@ -179,8 +182,11 @@ TabController *ApplicationController::openFile(const QString &path,
     if (!window) window = createWindow();
 
     auto *tab = new TabController(document, registry_);
-    if (auto saved = resumes_.constFind(document->id); saved != resumes_.cend())
+    auto saved = resumes_.constFind(document->id);
+    if (settings_.restoreReadingState && saved != resumes_.cend())
         tab->restoreReading(saved->resume);
+    else
+        tab->initializeReading(settings_);
 
     window->insertTab(tab);
     window->selectTab(tab);
@@ -379,7 +385,15 @@ void ApplicationController::startPersistence(const QString &directory) {
         directory.isEmpty()
             ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
             : directory);
+    settingsStore_ = std::make_unique<SettingsStore>(
+        QFileInfo(store_->path()).absolutePath());
+    settings_ = settingsStore_->read(settingsWarning_);
+    emit settingsChanged();
     auto state = store_->read(persistenceWarning_);
+    if (!settingsWarning_.isEmpty()) {
+        if (!persistenceWarning_.isEmpty()) persistenceWarning_ += "\n";
+        persistenceWarning_ += settingsWarning_;
+    }
 
     QHash<QUuid, DocumentHandle> documents;
     for (const auto &d : state.documents) {
@@ -393,7 +407,8 @@ void ApplicationController::startPersistence(const QString &directory) {
     // loads first; unrelated inactive records stay lazy until selected.
     QList<QPair<MainWindow *, TabController *>> selections;
     QList<MainWindow *> maximized;
-    for (const auto &w : state.windows) {
+    for (const auto &w :
+         settings_.reopenSession ? state.windows : QList<SavedWindow>{}) {
         auto *window = createWindow();
         window->setPersistentId(w.id);
         QRect available = QGuiApplication::primaryScreen()->availableGeometry();
@@ -423,7 +438,10 @@ void ApplicationController::startPersistence(const QString &directory) {
             if (t.activity >= resumeActivity_.value(t.document))
                 resumeActivity_[t.document] = t.activity;
 
-            tab->restoreReading(t.reading);
+            if (settings_.restoreReadingState)
+                tab->restoreReading(t.reading);
+            else
+                tab->initializeReading(settings_);
             window->insertTab(tab, window->tabs().size());
             if (t.id == w.active) active = tab;
         }
@@ -456,4 +474,44 @@ void ApplicationController::startPersistence(const QString &directory) {
     }
 
     stateChanged();
+}
+
+void ApplicationController::addSettingsAction(QMenu *menu) {
+    auto *action = menu->addAction("Settings…");
+    action->setMenuRole(QAction::PreferencesRole);
+    action->setShortcut(QKeySequence::Preferences);
+    connect(action, &QAction::triggered, this,
+            &ApplicationController::showSettings);
+}
+
+void ApplicationController::showSettings() {
+    if (!settingsWindow_) {
+        settingsWindow_ = std::make_unique<SettingsWindow>(*this);
+        window_preparation::prepare(settingsWindow_.get());
+    }
+    if (settingsWindow_->isMinimized()) settingsWindow_->showNormal();
+    settingsWindow_->show();
+    settingsWindow_->raise();
+    settingsWindow_->activateWindow();
+}
+
+bool ApplicationController::canSaveSettings() const {
+    return settingsStore_ && settingsStore_->writable();
+}
+
+void ApplicationController::updateSettings(const AppSettings &settings) {
+    settings_ = settings;
+    saveSettings();
+}
+
+bool ApplicationController::saveSettings() {
+    bool saved = false;
+    if (canSaveSettings()) {
+        QString error;
+        saved = settingsStore_->write(settings_, error);
+        settingsWarning_ =
+            saved ? QString() : "Could not save settings: " + error;
+    }
+    emit settingsChanged();
+    return saved;
 }

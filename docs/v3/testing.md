@@ -7,16 +7,20 @@ Test sources live under `tests/`: `unit/` holds the noninteractive suites,
 
 The macOS build produces two kinds of tests:
 
-- Four noninteractive suites that are safe to run while working:
-  `preview_state_machine`, `state_storage`, `navigation_logic`, and
-  `outline_restoration`. The last uses Qt's offscreen widget platform.
+- Five noninteractive suites that are safe to run while working:
+  `preview_state_machine`, `state_storage`, `navigation_logic`,
+  `outline_restoration`, and `settings`. The last two use Qt's offscreen
+  widget platform.
 - The native PDFKit adapter suite in `adapter_test`. Its CTest groups activate
   application windows, move the physical pointer, and exercise native menus
   and modal dialogs.
 
 The noninteractive suites cover the preview state machine, persisted state,
-shared navigation logic, and Contents expansion layout. Linux also runs the
-offscreen Contents test alongside its existing suites.
+shared navigation logic, Contents expansion layout, and settings storage,
+startup policy, and control binding. Settings tests use unavailable documents
+to avoid native PDF windows. The platform suites also cover reading defaults
+with real PDFs, duplicate/transfer inheritance, and Settings menu access.
+Linux also runs the offscreen Contents test alongside its existing suites.
 
 ## Routine tests
 

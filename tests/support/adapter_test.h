@@ -106,6 +106,8 @@ class AdapterTest : public QObject {
     void failedOpenAndLifecycle();
 
     void appearancePersistence();
+    void settingsReading();
+    void settingsMenu();
 
     void restorationRecovery();
 

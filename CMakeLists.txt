@@ -79,6 +79,8 @@ add_library(reader_shell STATIC
     src/documents/document_registry.cpp src/documents/document_registry.h
     src/navigation/outline_model.cpp src/navigation/outline_model.h
     src/state/state_store.cpp src/state/state_store.h
+    src/state/app_settings.h src/state/settings_store.cpp src/state/settings_store.h
+    src/ui/settings_window.cpp src/ui/settings_window.h
     src/ui/outline_tree.cpp src/ui/outline_tree.h
     src/ui/tab_controller.cpp src/ui/tab_controller.h
     src/main_window.cpp src/main_window.h

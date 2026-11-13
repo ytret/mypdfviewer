@@ -1,6 +1,7 @@
 #pragma once
 
 #include "documents/document_registry.h"
+#include "state/settings_store.h"
 #include "state/state_store.h"
 #include <QHash>
 #include <QObject>
@@ -8,6 +9,7 @@
 #include <memory>
 
 class MainWindow;
+class SettingsWindow;
 class TabController;
 class QMenu;
 class QMenuBar;
@@ -35,8 +37,18 @@ class ApplicationController final : public QObject {
     void remember(TabController *tab);
     void prepareQuit();
     void addAboutAction(QMenuBar *menuBar);
+    const AppSettings &settings() const { return settings_; }
+    void updateSettings(const AppSettings &settings);
+    bool saveSettings();
+    void showSettings();
+    void addSettingsAction(QMenu *menu);
+    QString settingsWarning() const { return settingsWarning_; }
+    bool canSaveSettings() const;
     QString persistenceWarning() const { return persistenceWarning_; }
     DocumentRegistry &registry() { return registry_; }
+
+  signals:
+    void settingsChanged();
 
   protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -45,6 +57,10 @@ class ApplicationController final : public QObject {
     MainWindow *preferredWindow() const;
     SessionState snapshot();
     std::unique_ptr<StateStore> store_;
+    std::unique_ptr<SettingsStore> settingsStore_;
+    AppSettings settings_;
+    QString settingsWarning_;
+    std::unique_ptr<SettingsWindow> settingsWindow_;
     QHash<QUuid, SavedDocument> resumes_;
     QHash<QUuid, quint64> resumeActivity_;
     QTimer saveTimer_;

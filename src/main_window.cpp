@@ -252,6 +252,9 @@ MainWindow::MainWindow(ApplicationController &application)
             tab->view()->copySelection();
     });
 
+    editMenu->addSeparator();
+    application_.addSettingsAction(editMenu);
+
     auto *viewMenu = menuBar()->addMenu("View");
     auto *tools = new QActionGroup(this);
     browse_ = tools->addAction("Browse");

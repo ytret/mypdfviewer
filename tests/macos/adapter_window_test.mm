@@ -1,5 +1,7 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
+#include "settings_reading_checks.h"
+#include "ui/settings_window.h"
 
 using namespace adapter_test;
 
@@ -703,4 +705,48 @@ void AdapterTest::restorationRecovery() {
     application_->prepareQuit();
     QVERIFY(bad.open(QIODevice::ReadOnly));
     QCOMPARE(bad.readAll(), unreadable);
+}
+
+void AdapterTest::settingsReading() { checkSettingsReading(fixture()); }
+
+void AdapterTest::settingsMenu() {
+    auto findSettings = []() -> SettingsWindow * {
+        for (auto *widget : QApplication::topLevelWidgets())
+            if (auto *settings = qobject_cast<SettingsWindow *>(widget))
+                return settings;
+        return nullptr;
+    };
+    auto verifyMenu = [&] {
+        auto *appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
+        NSMenuItem *settings = nil;
+        for (NSMenuItem *item in appMenu.itemArray) {
+            if ([item.keyEquivalent isEqualToString:@","] && !item.hidden) {
+                settings = item;
+                break;
+            }
+        }
+        QVERIFY(settings);
+        [appMenu update];
+        QVERIFY(settings.enabled);
+        QVERIFY([NSApp sendAction:settings.action
+                               to:settings.target
+                             from:settings]);
+        QTRY_VERIFY(findSettings() && findSettings()->isVisible());
+    };
+    QPointer window(application_->createWindow());
+    activateNativeWindow(window);
+    verifyMenu();
+    auto *settings = findSettings();
+    QVERIFY(settings);
+    settings->close();
+    activateNativeWindow(window);
+    QTest::keySequence(window, QKeySequence(QKeySequence::Preferences));
+    QTRY_VERIFY(settings->isVisible());
+    QCOMPARE(findSettings(), settings);
+    settings->close();
+    window->close();
+    QTRY_VERIFY(window.isNull());
+    QCoreApplication::processEvents();
+    verifyMenu();
+    QCOMPARE(findSettings(), settings);
 }
