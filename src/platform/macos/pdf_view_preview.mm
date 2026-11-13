@@ -105,6 +105,9 @@ void MacPdfView::refreshPreview() {
 
 void MacPdfView::beginInput() {
     if (!geometry_ || applying_ || !ready_) return;
+    // The press turned into a pan or a scroll; the gesture owns the handoff.
+    clickWatch_.stop();
+    watchedClick_ = nil;
     queuedClick_ = queuedRelease_ = nil;
     syncTimer_.stop();
     session_.input(session_.offset(), now());
@@ -280,10 +283,28 @@ void MacPdfView::completeSync(bool ok) {
     emit stateChanged();
 }
 
-void MacPdfView::demandSync() {
+void MacPdfView::demandSync(DemandCause cause) {
     if (!geometry_ || !revision_ || !view_ || !sync_) return;
+    // A handoff started while the reader is still scrolling replaces the sharp
+    // surface under the pointer. Reader requests wait for the settle tick that
+    // already owns this transition; layout noise during a gesture is dropped.
+    if (session_.state() == preview::State::Scrolling ||
+        session_.state() == preview::State::Settling) {
+        [overlay_ stopMomentum];
+        pendingDemand_ = cause == DemandCause::Reader;
+        if (pendingDemand_ && !scrollIdle_.isActive()) scrollIdle_.start();
+
+        return;
+    }
     [overlay_ stopMomentum];
+    // PDFKit announcing a layout change is not a reader action. While the
+    // preview is up it already covers this offset, and the next real demand
+    // recaptures the geometry anyway.
+    if (cause == DemandCause::Layout &&
+        session_.state() != preview::State::Syncing)
+        return;
     scrollIdle_.stop();
+    pendingDemand_ = false;
 
     if (session_.state() == preview::State::Settled) return;
     [preview_ setHandoffFailed:NO];
@@ -314,7 +335,7 @@ void MacPdfView::scheduleUpdate(bool geometry) {
 
     if (clip && !sameViewport(clip.bounds.size, viewportSize_)) geometry = true;
 
-    if (geometry) demandSync();
+    if (geometry) demandSync(DemandCause::Layout);
     geometryDirty_ |= geometry;
 
     if (scheduled_) return;

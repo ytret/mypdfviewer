@@ -61,6 +61,11 @@ class MacPdfView final : public PdfView {
     // A settle tick that lands before the deadline retries shortly; input
     // during the retry restarts the timer at the full settle delay anyway.
     static constexpr int settleRetryDelay = 8;
+    // A press whose release never arrives (AppKit can swallow a queued pair
+    // inside a nested tracking loop) still owes the reader a handoff. Longer
+    // than any plausible click and shorter than a stuck preview.
+    static constexpr int deferredClickDelay = 400;
+    static constexpr int deferredClickAttempts = 5;
     enum class ZoomInput { Wheel, Drag, Pinch };
 
     struct GestureZoom {
@@ -107,7 +112,12 @@ class MacPdfView final : public PdfView {
     bool nativeReady();
 
     void completeSync(bool ok);
-    void demandSync();
+    // Reader requests (clicks, navigation, zoom, resize) own the handoff.
+    // Layout notifications from PDFKit must never start one: the preview
+    // already shows the current offset, and ending it would replace the sharp
+    // surface the reader is looking at.
+    enum class DemandCause { Reader, Layout };
+    void demandSync(DemandCause cause = DemandCause::Reader);
     bool routeInput(NSEvent *event);
     void updateNativeAppearance();
     void scheduleUpdate(bool geometry);
@@ -133,12 +143,13 @@ class MacPdfView final : public PdfView {
     std::unique_ptr<preview::SyncController> sync_;
     std::uint64_t layoutGeneration_ = 0;
     QElapsedTimer clock_;
-    QTimer syncTimer_, scrollIdle_;
-    int alignmentAttempts_ = 0;
-    NSEvent *__strong queuedClick_, *__strong queuedRelease_;
-    bool rasterFailure_ = false, replayingClick_ = false,
-         updatingOverlay_ = false, towardFirst_ = false,
-         navigateApplied_ = false;
+    QTimer syncTimer_, scrollIdle_, clickWatch_;
+    int alignmentAttempts_ = 0, clickWatchAttempts_ = 0;
+    NSEvent *__strong queuedClick_, *__strong queuedRelease_,
+        *__strong watchedClick_;
+    bool rasterFailure_ = false, pendingDemand_ = false,
+         replayingClick_ = false, updatingOverlay_ = false,
+         towardFirst_ = false, navigateApplied_ = false;
     NSView *__weak chromeDocument_;
     NSSize viewportSize_ = NSZeroSize;
     PdfRevision revision_;

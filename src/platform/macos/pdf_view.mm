@@ -115,6 +115,12 @@ MacPdfView::MacPdfView() {
                 rasterFailure_ = false;
                 demandSync();
             }
+            // A demand that arrived mid-gesture waits for this tick, so the
+            // sharp surface never disappears under a moving finger.
+            if (pendingDemand_) {
+                pendingDemand_ = false;
+                demandSync();
+            }
 
             return;
         }
@@ -122,6 +128,50 @@ MacPdfView::MacPdfView() {
         if (session_.state() == preview::State::Scrolling ||
             session_.state() == preview::State::Settling)
             scrollIdle_.start(settleRetryDelay);
+    });
+    // A queued press can lose its release inside an AppKit tracking loop.
+    // The preview is purely visual, so nothing else would ever demand the
+    // handoff and the reader would be left with a frozen sharp surface.
+    clickWatch_.setSingleShot(true);
+    clickWatch_.setTimerType(Qt::PreciseTimer);
+    clickWatch_.setInterval(deferredClickDelay);
+    connect(&clickWatch_, &QTimer::timeout, this, [this] {
+        NSEvent *press = watchedClick_;
+
+        if (!press || queuedClick_) {
+            watchedClick_ = nil;
+
+            return;
+        }
+        if (session_.state() == preview::State::Settled ||
+            clickWatchAttempts_++ >= deferredClickAttempts) {
+            // The native surface is up (or the pair is gone for good).
+            watchedClick_ = nil;
+
+            return;
+        }
+        // A gesture that started after the press owns the surface. Ask again
+        // once the session has settled its own transition.
+        if (session_.state() != preview::State::PreviewIdle) {
+            clickWatch_.start();
+
+            return;
+        }
+        // A press that is still down but has already travelled is a drag.
+        const NSPoint from =
+            press.window
+                ? [press.window convertPointToScreen:press.locationInWindow]
+                : press.locationInWindow;
+        const NSPoint now = NSEvent.mouseLocation;
+
+        watchedClick_ = nil;
+        if (std::hypot(now.x - from.x, now.y - from.y) >
+            QApplication::startDragDistance())
+            return;
+        queuedPointer_ = NSEvent.mouseLocation;
+        queuedClick_ = press;
+        queuedRelease_ = nil;
+        demandSync();
     });
     zoomFrame_.setTimerType(Qt::PreciseTimer);
     zoomFrame_.setInterval(16);
@@ -195,7 +245,7 @@ void MacPdfView::installNativeView() {
         };
     view_.geometryWillChange = ^{
       finishGestureZoom();
-      demandSync();
+      demandSync(DemandCause::Layout);
       // Preserve PDF coordinates before PDFKit changes its viewport/layout.
       // Keep the same intent through subsequent native layout callbacks.
       if (ready_ && !applying_ && !pending_ && isVisible()) {
@@ -294,6 +344,8 @@ void MacPdfView::installNativeView() {
                               documentPadding().y + p.y * nativeFactor()};
     };
     view_.deferredClickIntent = ^(NSEvent *press, NSEvent *release) {
+      clickWatch_.stop();
+      watchedClick_ = nil;
       queuedPointer_ = NSEvent.mouseLocation;
       queuedClick_ = press;
       queuedRelease_ = release;

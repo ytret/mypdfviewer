@@ -399,6 +399,21 @@ bool MacPdfView::routeInput(NSEvent *event) {
             return true;
         }
 
+        if (type == NSEventTypeLeftMouseUp) {
+            // The release reached the router, so the view will run its own
+            // deferred click; do not fire the watchdog for this press.
+            clickWatch_.stop();
+            watchedClick_ = nil;
+        } else if (session_.previewsVisible()) {
+            // A browse press may be a pan, so the handoff still waits for the
+            // release. If AppKit swallows that release (a nested tracking
+            // loop consumes the pair), this press is the last event the app
+            // is guaranteed to see.
+            watchedClick_ = event;
+            clickWatchAttempts_ = 0;
+            clickWatch_.start();
+        }
+
         if (type == NSEventTypeLeftMouseDown) [overlay_ stopMomentum];
         return false;
     }
