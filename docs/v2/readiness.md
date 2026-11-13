@@ -3,7 +3,7 @@
 Resolution of [SPEC-v2](SPEC-v2.md) section 15 step 1 and section 17 open
 question 2: which PDFKit signal reliably identifies drawable pages at a demand
 sync, in cold and cached handoffs. The measurement lives in
-`tests/adapter_test.mm` (`pdfkitReadiness`) and
+`tests/adapter_documents_test.mm` (`pdfkitReadiness`) and
 `src/platform/macos/pdf_readiness.{h,mm}`.
 
 ## What was measured

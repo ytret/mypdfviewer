@@ -20,8 +20,20 @@ if(APPLE)
     enable_language(OBJCXX)
     set(CMAKE_OBJCXX_STANDARD 20)
     set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
-    set(PLATFORM_SOURCES src/platform/macos/pdf_view.mm
-        src/platform/macos/pdf_readiness.mm src/platform/macos/scroll_session.cpp)
+    set(PLATFORM_SOURCES src/platform/macos/page_raster.mm
+        src/platform/macos/page_raster.h
+        src/platform/macos/mac_pdf_view.h
+        src/platform/macos/pdf_view.mm
+        src/platform/macos/pdf_view_input.mm
+        src/platform/macos/pdf_view_preview.mm
+        src/platform/macos/pdf_readiness.mm src/platform/macos/scroll_session.cpp
+        src/platform/macos/read_only_pdf_document.mm src/platform/macos/read_only_pdf_document.h
+        src/platform/macos/page_raster_source.mm src/platform/macos/page_raster_source.h
+        src/platform/macos/pdf_pane_host.mm src/platform/macos/pdf_pane_host.h
+        src/platform/macos/resize_preview.mm src/platform/macos/resize_preview.h
+        src/platform/macos/read_only_pdf_view.mm src/platform/macos/read_only_pdf_view.h
+        src/platform/macos/preview_host.mm src/platform/macos/preview_host.h
+        src/platform/macos/pdf_support.h)
     set(APPLICATION_EVENTS src/platform/macos/application_events.mm)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
@@ -65,6 +77,7 @@ add_library(reader_shell STATIC
     src/documents/document_registry.cpp src/documents/document_registry.h
     src/navigation/outline_model.cpp src/navigation/outline_model.h
     src/state/state_store.cpp src/state/state_store.h
+    src/ui/outline_tree.cpp src/ui/outline_tree.h
     src/ui/tab_controller.cpp src/ui/tab_controller.h
     src/main_window.cpp src/main_window.h
     ${APPLICATION_EVENTS}
@@ -128,7 +141,18 @@ if(BUILD_TESTING)
     target_link_libraries(navigation_test PRIVATE reader_shell Qt6::Test)
     add_test(NAME navigation_logic COMMAND navigation_test)
     if(APPLE)
-        qt_add_executable(adapter_test tests/adapter_test.mm)
+        qt_add_executable(adapter_test
+            tests/adapter_test.h tests/adapter_fixture.h
+            tests/adapter_fixture.mm
+            tests/adapter_capture_test.mm
+            tests/adapter_cursor_test.mm
+            tests/adapter_documents_test.mm
+            tests/adapter_handoff_test.mm
+            tests/adapter_lifecycle_test.mm
+            tests/adapter_resize_test.mm
+            tests/adapter_scrolling_test.mm
+            tests/adapter_window_test.mm
+            tests/adapter_zoom_test.mm)
         target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
         target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test "-framework ScreenCaptureKit" "-framework CoreMedia" "-framework CoreVideo")
         add_test(NAME preview_surface COMMAND adapter_test siblingPreviewHost darkPageEdges overlayScrollLifecycle lowZoomNativeHandoff scrollingToMiddleZoom commandWheelZoom)

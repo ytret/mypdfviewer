@@ -1,0 +1,154 @@
+#pragma once
+
+#include "documents/pdf_document.h"
+#include "page_raster_source.h"
+#include "pdf_pane_host.h"
+#include "pdf_readiness.h"
+#include "pdf_view.h"
+#include "preview_host.h"
+#include "read_only_pdf_view.h"
+#include "resize_preview.h"
+#include "scroll_session.h"
+
+#include <QElapsedTimer>
+#include <QTimer>
+#include <QWidget>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+
+#import <AppKit/AppKit.h>
+#import <PDFKit/PDFKit.h>
+
+// macOS adapter: a frozen PDFKit view, an AppKit overlay that owns input, and
+// a sibling surface that shows device-resolution rasters while the native
+// layout catches up. Implemented across pdf_view.mm (lifecycle and state),
+// pdf_view_input.mm (events and gestures) and pdf_view_preview.mm (the sync
+// pipeline).
+class MacPdfView final : public PdfView {
+  public:
+    MacPdfView();
+    ~MacPdfView() override;
+
+  private:
+    void installNativeView();
+    void removeNativeView();
+
+  public:
+    bool attachRevision(PdfRevision revision, QString &error) override;
+    PdfRevision revision() const override;
+    bool isReady() const override;
+    ViewState captureState() const override;
+    void restoreState(const ViewState &state) override;
+    bool navigate(const Destination &destination) override;
+    void setZoom(ZoomState zoom) override;
+    void setAppearanceMode(AppearanceMode mode) override;
+    void setInverted(bool inverted) override;
+    void setPointerTool(PointerTool tool) override;
+    void setPaneResizeActive(bool active) override;
+
+    void copySelection() override;
+    void focusDocument() override;
+
+    void focusControl(QWidget *control) override;
+
+  protected:
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+
+  private:
+    // A settle tick that lands before the deadline retries shortly; input
+    // during the retry restarts the timer at the full settle delay anyway.
+    static constexpr int settleRetryDelay = 8;
+    enum class ZoomInput { Wheel, Drag, Pinch };
+
+    struct GestureZoom {
+        PDFPage *__strong page;
+        NSPoint pagePoint;
+        NSPoint windowPoint;
+        double target;
+        double displayed;
+        ZoomInput input;
+    };
+
+    void queueGestureZoom(double multiplier, NSPoint windowPoint,
+                          ZoomInput input);
+
+    void drawZoomFrame();
+
+    void clearGestureZoom();
+
+    void finishGestureZoom();
+
+    bool cursorOverPdf(NSPoint point) const;
+
+    bool handlePinch(NSEvent *event);
+
+    bool handleZoomEvent(NSEvent *event);
+
+    void updateChrome();
+    void updateDocumentAppearance();
+
+    void observe(NSString *name, id object, bool geometry);
+    double now() const;
+    preview::Size viewport() const;
+    double nativeFactor() const;
+    preview::Point documentPadding() const;
+    NSSize contentSize() const;
+    preview::Point nativeOffset() const;
+    void observeClip();
+    void refreshPreview();
+    void beginInput();
+    void overlayMoved();
+    void setLogicalOffset(preview::Point p);
+    void rebuildSurface();
+    void moveNative(preview::Point p);
+    bool nativeReady();
+
+    void completeSync(bool ok);
+    void demandSync();
+    bool routeInput(NSEvent *event);
+    void updateNativeAppearance();
+    void scheduleUpdate(bool geometry);
+    void apply(ViewState state, bool navigate);
+    QWidget *container_;
+    PdfPaneHost *__strong host_;
+    ReadOnlyPDFView *__strong view_;
+    NSMutableArray *__strong observers_;
+    id __strong zoomEventMonitor_;
+    std::optional<double> middleDragY_;
+    NSPoint middleDragStart_ = NSZeroPoint;
+    std::optional<GestureZoom> gestureZoom_;
+    ResizePreview *__strong zoomPreview_;
+    QTimer zoomFrame_, zoomIdle_;
+    OverlayScrollView *__strong overlay_;
+    PreviewHost *__strong preview_;
+    PdfReadinessProbe *__strong probe_;
+    PDFDocument *__weak expectedDocument_;
+    NSPoint expectedOrigin_ = NSZeroPoint, queuedPointer_ = NSZeroPoint;
+    double expectedScale_ = 1;
+    std::unique_ptr<preview::Geometry> geometry_;
+    preview::ScrollSession session_;
+    std::unique_ptr<preview::SyncController> sync_;
+    std::uint64_t layoutGeneration_ = 0;
+    QElapsedTimer clock_;
+    QTimer syncTimer_, scrollIdle_;
+    int alignmentAttempts_ = 0;
+    NSEvent *__strong queuedClick_, *__strong queuedRelease_;
+    bool rasterFailure_ = false, replayingClick_ = false,
+         updatingOverlay_ = false, towardFirst_ = false,
+         navigateApplied_ = false;
+    NSView *__weak chromeDocument_;
+    NSSize viewportSize_ = NSZeroSize;
+    PdfRevision revision_;
+    std::optional<ViewState> pending_;
+    std::optional<ViewState> resizeState_;
+    std::optional<Anchor> appliedAnchor_;
+    Anchor requestedAnchor_;
+    ZoomState zoom_;
+    AppearanceMode appearance_ = AppearanceMode::FollowSystem;
+    bool ready_ = false, scheduled_ = false, geometryDirty_ = false,
+         applying_ = false;
+    bool inverted_ = false, nativeInverted_ = false, chromeDark_ = false;
+};

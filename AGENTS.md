@@ -8,8 +8,11 @@ live in `src/platform/macos/` (Objective-C++ and PDFKit) and
 `src/platform/linux/` (Qt PDF). Keep platform-specific behavior there.
 Shared application lifecycle, document loading, navigation, persistence, and UI
 live in `src/app/`, `src/documents/`, `src/navigation/`, `src/state/`, and
-`src/ui/`. Tests are in `tests/`, icons and bundle metadata in `resources/`,
-architecture and acceptance notes in `docs/`, and release utilities in `scripts/`.
+`src/ui/`. Tests are in `tests/`: `adapter_test.h` declares the macOS adapter
+suite, the `adapter_*_test.mm` groups hold its slots, and
+`adapter_fixture.{h,mm}` holds their shared fixtures and probes. Icons and
+bundle metadata live in `resources/`, architecture and acceptance notes in
+`docs/`, and release utilities in `scripts/`.
 
 ## Build, Test, and Development Commands
 

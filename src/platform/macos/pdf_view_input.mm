@@ -1,0 +1,451 @@
+#include "mac_pdf_view.h"
+
+#include "documents/file_snapshot.h"
+#include "page_raster.h"
+#include "pdf_support.h"
+
+#include <QApplication>
+#include <QFileInfo>
+#include <QShowEvent>
+#include <QStyleHints>
+#include <QThread>
+#include <QVBoxLayout>
+#include <QWindow>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <utility>
+
+#import <IOSurface/IOSurface.h>
+#import <QuartzCore/QuartzCore.h>
+
+void MacPdfView::queueGestureZoom(double multiplier, NSPoint windowPoint,
+                                  ZoomInput input) {
+    if (pending_ || (multiplier == 1 && input != ZoomInput::Pinch)) return;
+    if (gestureZoom_ && gestureZoom_->input != input) finishGestureZoom();
+    const double current =
+        gestureZoom_ ? gestureZoom_->target : view_.scaleFactor;
+    const double target = std::clamp(current * multiplier, view_.minScaleFactor,
+                                     view_.maxScaleFactor);
+
+    if (target == current && !gestureZoom_ && input != ZoomInput::Pinch) return;
+
+    if (!gestureZoom_) {
+        [view_ finishResizePreview];
+        demandSync();
+        const auto point = [view_ convertPoint:windowPoint fromView:nil];
+        PDFPage *page = [view_ pageForPoint:point nearest:YES];
+
+        if (!page) return;
+        gestureZoom_ =
+            GestureZoom{page,        [view_ convertPoint:point toPage:page],
+                        windowPoint, target,
+                        current,     input};
+    }
+    gestureZoom_->target = target;
+
+    if (input == ZoomInput::Wheel) zoomIdle_.start();
+    if (target != gestureZoom_->displayed && !zoomFrame_.isActive())
+        zoomFrame_.start();
+}
+
+void MacPdfView::drawZoomFrame() {
+    if (!gestureZoom_) return;
+    auto &zoom = *gestureZoom_;
+    const double next = zoom.input == ZoomInput::Wheel
+                            ? easeWheelZoom(zoom.displayed, zoom.target)
+                            : zoom.target;
+
+    if (next == zoom.target) zoomFrame_.stop();
+    if (next == zoom.displayed) return;
+    zoom.displayed = next;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    if (!zoomPreview_) {
+        // Anchor the interactive preview at the reading position; PDFKit's
+        // clip may still be catching up with the pending demand sync.
+        ViewState state = captureState();
+        state.zoom.mode = ZoomMode::Manual;
+        zoomPreview_ = [[ResizePreview alloc] initWithPDFView:view_
+                                                        state:state];
+
+        if (zoomPreview_)
+            [host_ addSubview:zoomPreview_
+                   positioned:NSWindowAbove
+                   relativeTo:nil];
+    }
+    preview_.hidden = YES;
+    [zoomPreview_ zoomTo:next
+                  around:[view_ convertPoint:zoom.windowPoint fromView:nil]];
+    [CATransaction commit];
+}
+
+void MacPdfView::clearGestureZoom() {
+    zoomFrame_.stop();
+    zoomIdle_.stop();
+    gestureZoom_.reset();
+    [zoomPreview_ removeFromSuperview];
+    zoomPreview_ = nil;
+}
+
+void MacPdfView::finishGestureZoom() {
+    if (!gestureZoom_) return;
+    const auto zoom = *gestureZoom_;
+
+    if (zoom.target == view_.scaleFactor) {
+        clearGestureZoom();
+        scheduleUpdate(false);
+
+        return;
+    }
+    // PDFKit lays out and redraws once. Resolve the same PDF coordinate
+    // against that new layout before removing the interactive preview.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    // Finish the composed image before changing PDFKit's frozen layout.
+    [zoomPreview_ zoomTo:zoom.target
+                  around:[view_ convertPoint:zoom.windowPoint fromView:nil]];
+    applying_ = true;
+    view_.scaleFactor = zoom.target;
+    [view_ layoutDocumentView];
+    NSClipView *clip = clipView(view_);
+    const auto inView = [view_ convertPoint:zoom.pagePoint fromPage:zoom.page];
+    const auto inClip = [clip convertPoint:inView fromView:view_];
+    const auto cursor = [clip convertPoint:zoom.windowPoint fromView:nil];
+    NSRect bounds = clip.bounds;
+    bounds.origin.x += inClip.x - cursor.x;
+    bounds.origin.y += inClip.y - cursor.y;
+    const auto origin = [clip constrainBoundsRect:bounds].origin;
+    auto offset = preview::fromNative(
+        {origin.x, origin.y}, NSHeight(view_.documentView.bounds),
+        NSHeight(clip.bounds), view_.documentView.isFlipped);
+    auto layouts = CapturePreviewLayouts(view_);
+    const auto size = contentSize();
+    geometry_ = std::make_unique<preview::Geometry>(
+        layouts, preview::Size{size.width, size.height});
+    updatingOverlay_ = true;
+    overlay_.documentView.frame = NSMakeRect(0, 0, size.width, size.height);
+    updatingOverlay_ = false;
+    offset = geometry_->clamp({offset.x * nativeFactor() + documentPadding().x,
+                               offset.y * nativeFactor() + documentPadding().y},
+                              viewport());
+    session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
+    setLogicalOffset(offset);
+    [preview_ setPageLayouts:std::move(layouts)];
+    updateNativeAppearance();
+    refreshPreview();
+    sync_->demand(now());
+    syncTimer_.start();
+    zoom_ = {ZoomMode::Manual, view_.scaleFactor};
+    viewportSize_ = clip.bounds.size;
+    geometryDirty_ = false;
+    appliedAnchor_.reset();
+    applying_ = false;
+    // The new layout starts with empty sibling paper layers. Transfer the
+    // zoom cover to the same readiness barrier used by live resizing;
+    // releasing it here exposes blank pages while rasters are in flight.
+    [view_ holdPreviewForHandoff:zoomPreview_];
+    zoomPreview_ = nil;
+    clearGestureZoom();
+    [CATransaction commit];
+    scheduleUpdate(false);
+}
+
+bool MacPdfView::cursorOverPdf(NSPoint point) const {
+    NSClipView *clip = clipView(view_);
+
+    return clip && !clip.isHiddenOrHasHiddenAncestor &&
+           NSPointInRect([clip convertPoint:point fromView:nil],
+                         clip.visibleRect);
+}
+
+bool MacPdfView::handlePinch(NSEvent *event) {
+    const auto phase = event.phase;
+    const auto point = event.locationInWindow;
+    const bool active = gestureZoom_ && gestureZoom_->input == ZoomInput::Pinch;
+
+    if (!active && (middleDragY_ || !cursorOverPdf(point))) return false;
+    if (phase == NSEventPhaseCancelled) {
+        if (active) {
+            clearGestureZoom();
+            scheduleUpdate(false);
+        }
+
+        return true;
+    }
+
+    if (phase == NSEventPhaseBegan && active) finishGestureZoom();
+    if (phase == NSEventPhaseEnded && !active) return false;
+
+    queueGestureZoom(1 + event.magnification, point, ZoomInput::Pinch);
+
+    if (phase == NSEventPhaseEnded)
+        finishGestureZoom();
+    else if (phase == NSEventPhaseNone && gestureZoom_)
+        zoomIdle_.start();
+
+    return true;
+}
+
+bool MacPdfView::handleZoomEvent(NSEvent *event) {
+    if (!ready_ || !isVisible() || !event.window ||
+        event.window != view_.window)
+        return false;
+
+    if (event.type == NSEventTypeMagnify) return handlePinch(event);
+    const bool wheel = event.type == NSEventTypeScrollWheel;
+
+    if (!wheel && event.buttonNumber != 2) return false;
+
+    const NSPoint point = event.locationInWindow;
+
+    if (event.type == NSEventTypeOtherMouseUp) {
+        if (!std::exchange(middleDragY_, std::nullopt)) return false;
+        finishGestureZoom();
+
+        return true;
+    }
+
+    if (event.type == NSEventTypeOtherMouseDragged) {
+        if (!middleDragY_) return false;
+        const double steps = (point.y - *middleDragY_) / zoomPixelsPerStep;
+        middleDragY_ = point.y;
+        queueGestureZoom(std::pow(1.2, steps), middleDragStart_,
+                         ZoomInput::Drag);
+
+        return true;
+    }
+
+    if (!cursorOverPdf(point)) return false;
+    if (wheel) {
+        if (event.momentumPhase == NSEventPhaseNone) {
+            const double steps = event.hasPreciseScrollingDeltas
+                                     ? event.scrollingDeltaY / zoomPixelsPerStep
+                                     : event.deltaY;
+
+            if (!middleDragY_) {
+                // A wheel packet can contain accelerated line/pixel
+                // deltas. Keep a packet within 6%, with finer changes
+                // for small precise deltas; middle-drag stays independent.
+                const double multiplier =
+                    std::pow(1.06, std::clamp(steps, -1.0, 1.0));
+                queueGestureZoom(multiplier, point, ZoomInput::Wheel);
+            }
+        }
+    } else {
+        middleDragY_ = point.y;
+        middleDragStart_ = point;
+        [overlay_ stopMomentum];
+        session_.stop();
+        scrollIdle_.start();
+
+        if (view_.focusIntent) view_.focusIntent();
+    }
+
+    return true;
+}
+
+void MacPdfView::updateChrome() {
+    // Native chrome follows the UI, independently of the PDF override.
+    const bool dark =
+        qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+
+    if (chromeDocument_ == view_.documentView && chromeDark_ == dark) return;
+    chromeDocument_ = view_.documentView;
+    chromeDark_ = dark;
+    view_.appearance = [NSAppearance
+        appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    [view_.appearance performAsCurrentDrawingAppearance:^{
+      // Resolve the semantic color once. AppKit can draw a semantic window
+      // background as a material, unlike a preview's plain CALayer fill.
+      NSColor *background =
+          [NSColor colorWithCGColor:NSColor.windowBackgroundColor.CGColor];
+      view_.backgroundColor = background;
+      NSScrollView *scroll = [view_.documentView enclosingScrollView];
+      scroll.backgroundColor = background;
+      scroll.contentView.backgroundColor = background;
+    }];
+}
+
+void MacPdfView::updateDocumentAppearance() {
+    updateNativeAppearance();
+    refreshPreview();
+}
+
+void MacPdfView::observe(NSString *name, id object, bool geometry) {
+    id token = [[NSNotificationCenter defaultCenter]
+        addObserverForName:name
+                    object:object
+                     queue:nil
+                usingBlock:^(NSNotification *) {
+                  // A native zoom also changes the clip size as scrollers
+                  // appear. Record the gesture before that later geometry
+                  // update can reapply the previous fit mode.
+                  if ([name isEqualToString:PDFViewScaleChangedNotification] &&
+                      !applying_ && !pending_ && !resizeState_ && revision_ &&
+                      std::abs(view_.scaleFactor - zoom_.factor) > .00001) {
+                      auto state = captureState();
+                      zoom_ = {ZoomMode::Manual, view_.scaleFactor};
+                      state.zoom = zoom_;
+                      pending_ = state;
+                      scheduleUpdate(true);
+
+                      return;
+                  }
+                  scheduleUpdate(geometry);
+                }];
+    [observers_ addObject:token];
+}
+
+bool MacPdfView::routeInput(NSEvent *event) {
+    const bool mouseDown = event.type == NSEventTypeLeftMouseDown ||
+                           event.type == NSEventTypeRightMouseDown ||
+                           event.type == NSEventTypeOtherMouseDown;
+
+    if (mouseDown && isVisible() && event.window == view_.window) {
+        const auto point = [host_ convertPoint:event.locationInWindow
+                                      fromView:nil];
+
+        if (NSPointInRect(point, host_.bounds)) {
+            // Foreign native views bypass Qt's popup mouse handling.
+            // Consume the outside press just as a Qt widget would.
+            if (auto *popup = QApplication::activePopupWidget()) {
+                popup->close();
+
+                return true;
+            }
+        }
+    }
+
+    if (replayingClick_ || !ready_ || !geometry_ || !isVisible() ||
+        event.window != view_.window)
+        return false;
+    const auto type = event.type;
+
+    if (type == NSEventTypeKeyDown) {
+        NSResponder *responder = view_.window.firstResponder;
+
+        if (![responder isKindOfClass:NSView.class] ||
+            ![(NSView *)responder isDescendantOf:host_] ||
+            (event.modifierFlags &
+             (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
+            return false;
+        auto p = session_.offset();
+        const double page = viewport().height * .9;
+
+        switch (event.keyCode) {
+        case 126:
+            p.y -= 40;
+            break;
+        case 125:
+            p.y += 40;
+            break;
+        case 123:
+            p.x -= 40;
+            break;
+        case 124:
+            p.x += 40;
+            break;
+        case 116:
+            p.y -= page;
+            break;
+        case 121:
+            p.y += page;
+            break;
+        case 115:
+            p.y = 0;
+            break;
+        case 119:
+            p.y = NSHeight(overlay_.documentView.bounds);
+            break;
+        case 49:
+            p.y +=
+                event.modifierFlags & NSEventModifierFlagShift ? -page : page;
+            break;
+        default:
+            return false;
+        }
+        beginInput();
+        setLogicalOffset(geometry_->clamp(p, viewport()));
+        overlayMoved();
+
+        return true;
+    }
+    NSPoint at = [overlay_ convertPoint:event.locationInWindow fromView:nil];
+
+    if (!NSPointInRect(at, overlay_.bounds)) return false;
+    if (type == NSEventTypeScrollWheel &&
+        !(event.modifierFlags & NSEventModifierFlagCommand)) {
+        [overlay_ scrollWheel:event];
+
+        return true;
+    }
+    const bool browseButton =
+        type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp;
+
+    if (browseButton && [view_ usesBrowseTool]) {
+        // Browse drags operate on the overlay directly, so they must reach
+        // PDFView even while previews cover it. Consuming the press for a
+        // demand sync made every gesture after scrolling need two clicks,
+        // and swallowing presses while a sync was still in flight dropped
+        // the start of a drag until PDFKit had caught up.
+        if (queuedClick_) {
+            if (type == NSEventTypeLeftMouseUp) queuedRelease_ = event;
+            return true;
+        }
+
+        if (type == NSEventTypeLeftMouseDown) [overlay_ stopMomentum];
+        return false;
+    }
+
+    if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp) {
+        if (queuedClick_) {
+            queuedRelease_ = event;
+
+            return true;
+        }
+
+        if (session_.previewsVisible()) {
+            [view_ cancelPan];
+
+            return true;
+        }
+
+        return false;
+    }
+
+    if (type != NSEventTypeLeftMouseDown && type != NSEventTypeRightMouseDown)
+        return false;
+    NSView *hit = [overlay_ hitTest:at];
+
+    if (hit) {
+        beginInput();
+
+        return false;
+    }
+
+    if (session_.state() == preview::State::Settled) return false;
+    if (session_.state() == preview::State::Syncing) return true;
+    [overlay_ stopMomentum];
+
+    if (session_.state() == preview::State::Scrolling ||
+        session_.state() == preview::State::Settling) {
+        session_.stop();
+        session_.tick(now() + preview::ScrollSession::settleDelay);
+        scrollIdle_.stop();
+        emit stateChanged();
+
+        return true;
+    }
+    queuedPointer_ = NSEvent.mouseLocation;
+    queuedClick_ = event;
+    queuedRelease_ = nil;
+    demandSync();
+
+    return true;
+}

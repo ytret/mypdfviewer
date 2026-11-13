@@ -1,0 +1,53 @@
+#pragma once
+
+#include "pdf_readiness.h"
+#include "pdf_view.h"
+#include "preview_host.h"
+#include "resize_preview.h"
+
+#import <AppKit/AppKit.h>
+#import <PDFKit/PDFKit.h>
+
+#include <optional>
+
+// Block signatures stay nullable wherever PDFKit may call them without a value.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-completeness"
+
+@interface ReadOnlyPDFView : PDFView <PdfTileDrawReporting>
+@property(nonatomic, copy, nullable) PdfTileDrawBlock pageTileDrawn;
+@property(nonatomic, copy) void (^linkIntent)
+    (PDFDestination *, NSEventModifierFlags);
+@property(nonatomic, copy) void (^geometryChanged)(void);
+@property(nonatomic, copy) void (^geometryWillChange)(void);
+@property(nonatomic, copy) void (^frameSizeChanged)(void);
+@property(nonatomic, copy) std::optional<ViewState> (^resizePreviewState)(void);
+@property(nonatomic, copy) std::optional<Anchor> (^currentAnchor)(void);
+@property(nonatomic, copy) void (^focusIntent)(void);
+@property(nonatomic) BOOL consumedLink;
+@property(nonatomic, weak) NSScrollView *scrollSurface;
+@property(nonatomic, copy) void (^scrollIntent)(void);
+@property(nonatomic, copy) BOOL (^interactionReady)(void);
+@property(nonatomic, copy) BOOL (^interactionSettled)(void);
+@property(nonatomic, copy) void (^deferredClickIntent)(NSEvent *, NSEvent *);
+@property(atomic) BOOL invertPageColors;
+- (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
+- (BOOL)usesBrowseTool;
+- (void)setPointerTool:(PointerTool)tool;
+- (void)cancelPan;
+- (void)refreshHoverArea;
+- (void)setPreviewOffset:(preview::Point)preview;
+// Live position of the frozen native viewport in document coordinates.
+@property(nonatomic, copy) preview::Point (^nativeOffsetProvider)(void);
+- (void)setPaneResizeActive:(BOOL)active;
+- (void)finishResizePreview;
+- (void)completeResizeHandoff;
+- (void)holdPreviewForHandoff:(NSView *)preview;
+@end
+
+// Renders one page through the view's tile-drawing path at the current window
+// color profile. Retained.
+CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
+                         double &scale) CF_RETURNS_RETAINED;
+
+#pragma clang diagnostic pop
