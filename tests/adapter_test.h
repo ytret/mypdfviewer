@@ -89,6 +89,7 @@ class AdapterTest : public QObject {
     void middleClickOutline();
 
     void outlineExpansionMenu();
+    void largeOutlineExpansion();
 
     void outlineFollowsReading();
     void readingNavigation();

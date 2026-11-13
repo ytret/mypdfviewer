@@ -92,6 +92,7 @@ class TabController final : public QWidget {
     // Expansion changes independently of the reading position. Checkpoints
     // must not walk a large outline each time scrolling pauses.
     mutable bool sidebarExpansionDirty_ = true;
+    bool outlineChangeQueued_ = false;
     mutable QJsonArray expandedPaths_, baselinePaths_;
     void restoreSidebar();
 };

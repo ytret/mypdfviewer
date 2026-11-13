@@ -169,6 +169,24 @@ void OutlineTree::mouseDoubleClickEvent(QMouseEvent *event) {
     QTreeView::mouseDoubleClickEvent(event);
 }
 
+void OutlineTree::restoreExpansion(QModelIndexList indexes) {
+    collapseAll();
+    auto depth = [](QModelIndex index) {
+        int result = 0;
+        for (; index.isValid(); index = index.parent())
+            ++result;
+        return result;
+    };
+    // Keep descendants hidden while recording their expansion. Opening their
+    // ancestors last reveals the prepared branches in a single layout instead
+    // of repeatedly measuring an increasingly large visible tree.
+    std::sort(
+        indexes.begin(), indexes.end(),
+        [&](const auto &a, const auto &b) { return depth(a) > depth(b); });
+    for (const auto &index : indexes)
+        if (index.isValid()) setExpanded(index, true);
+}
+
 void OutlineTree::contextMenuEvent(QContextMenuEvent *event) {
     const QPersistentModelIndex index =
         event->reason() == QContextMenuEvent::Keyboard ? currentIndex()
@@ -197,17 +215,29 @@ void OutlineTree::contextMenuEvent(QContextMenuEvent *event) {
             // Expanded subsections hidden under a collapsed section would
             // show no effect, so open the section too. Collapsing leaves
             // the section open to show its now collapsed children.
-            if (expand) setExpanded(index, true);
+            if (expand) {
+                // Batch the layout and scrollbar updates. Expanding rows one
+                // at a time repeatedly measures every revealed title through
+                // the ResizeToContents header, making large sections quadratic.
+                expandRecursively(index);
+                return;
+            }
+            // Hide the descendants before clearing their expansion states so
+            // each collapse does not remeasure the remaining visible titles.
+            // Restore the section's own state once its children are prepared.
+            const bool wasExpanded = isExpanded(index);
+            collapse(index);
             QList<QModelIndex> pending{index};
             while (!pending.isEmpty()) {
                 const auto parent = pending.takeLast();
                 for (int row = 0; row < model()->rowCount(parent); ++row) {
                     const auto child = model()->index(row, 0, parent);
-                    if (!model()->hasChildren(child)) continue;
-                    setExpanded(child, expand);
-                    pending.append(child);
+                    // Bulk expansion also records expansion for leaf rows.
+                    setExpanded(child, false);
+                    if (model()->hasChildren(child)) pending.append(child);
                 }
             }
+            if (wasExpanded) this->expand(index);
         });
     }
 

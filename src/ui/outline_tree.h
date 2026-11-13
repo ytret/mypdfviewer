@@ -15,6 +15,8 @@ class OutlineTree final : public QTreeView {
     int sizeHintForColumn(int column) const override;
     // Call this when rows, their labels or their expansion can have changed.
     void invalidateColumnWidth();
+    // Restore arbitrary expansion states without laying out each visible row.
+    void restoreExpansion(QModelIndexList indexes);
 
   protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;

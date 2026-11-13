@@ -169,16 +169,22 @@ TabController::TabController(DocumentHandle document,
         emit changed();
     });
 
-    connect(tree_, &QTreeView::expanded, this, [this] {
+    const auto outlineChanged = [this] {
         sidebarExpansionDirty_ = true;
         invalidateOutlineWidth();
-        emit changed();
-    });
-    connect(tree_, &QTreeView::collapsed, this, [this] {
-        sidebarExpansionDirty_ = true;
-        invalidateOutlineWidth();
-        emit changed();
-    });
+        // Bulk expansion/collapse emits one signal per row. Refreshing the
+        // native window controls and document title for every row can cost
+        // much more than changing the tree itself. Keep persistence dirty
+        // immediately, but notify the window once after the operation settles.
+        if (outlineChangeQueued_) return;
+        outlineChangeQueued_ = true;
+        QTimer::singleShot(0, this, [this] {
+            outlineChangeQueued_ = false;
+            emit changed();
+        });
+    };
+    connect(tree_, &QTreeView::expanded, this, outlineChanged);
+    connect(tree_, &QTreeView::collapsed, this, outlineChanged);
     connect(tree_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this] { emit changed(); });
 
@@ -369,11 +375,13 @@ void TabController::filterOutline(const QString &text) {
         tree_->expandAll();
         tree_->setCurrentIndex(filter_->index(0, 0));
     } else {
-        tree_->collapseAll();
-        visit(visit, {}, [this](const QModelIndex &index) {
+        QModelIndexList expanded;
+        visit(visit, {}, [this, &expanded](const QModelIndex &index) {
             auto *node = document_->outline->node(filter_->mapToSource(index));
-            if (expansion_.contains(node->id)) tree_->setExpanded(index, true);
+            if (expansion_.contains(node->id)) expanded.append(index);
         });
+        static_cast<OutlineTree *>(tree_)->restoreExpansion(
+            std::move(expanded));
         updateOutline();
     }
 
@@ -684,12 +692,12 @@ void TabController::restoreSidebar() {
     search_->setText(s["filter"].toString());
     if (!filtering_) filterOutline({});
 
-    tree_->collapseAll();
+    QModelIndexList expanded;
     for (auto p : s["expanded"].toArray()) {
         auto index = findOutlinePath(document_->outline.get(), p.toString());
-        if (index.isValid())
-            tree_->setExpanded(filter_->mapFromSource(index), true);
+        if (index.isValid()) expanded.append(filter_->mapFromSource(index));
     }
+    static_cast<OutlineTree *>(tree_)->restoreExpansion(std::move(expanded));
 
     auto selected =
         findOutlinePath(document_->outline.get(), s["selection"].toString());

@@ -633,6 +633,235 @@ void AdapterTest::outlineExpansionMenu() {
     }
 }
 
+void AdapterTest::largeOutlineExpansion() {
+    QTemporaryDir temp;
+    QString error;
+    const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+    auto revision = path.isEmpty()
+                        ? preparePdfDocumentBytes(fixture(), 1, error)
+                        : preparePdfDocument(path, 1, error);
+    QVERIFY2(revision, qPrintable(error));
+    if (path.isEmpty()) {
+        QVector<OutlineNode> instructions;
+        quint64 id = 10;
+        for (int i = 0; i < 1500; ++i) {
+            QVector<OutlineNode> variants;
+            for (int j = 0; j < 5; ++j)
+                variants.append({id++, QString("Variant %1").arg(j), {}, {}});
+            instructions.append({id++,
+                                 QString("Instruction %1").arg(i),
+                                 {},
+                                 std::move(variants)});
+        }
+        QVector<OutlineNode> outline{
+            {1, "Preface", {}, {}},
+            {2,
+             "Instructions",
+             {},
+             {{3,
+               "A64 -- SVE Instructions (alphabetic order)",
+               {},
+               std::move(instructions)},
+              {4, "Other section", {}, {{5, "Other leaf", {}, {}}}}}}};
+        revision = std::make_shared<PdfDocument>(
+            1, revision->bytes(), revision->pageLabels(), std::move(outline));
+    }
+    auto document = std::make_shared<DocumentRecord>();
+    document->path = path;
+    if (path.isEmpty()) {
+        document->path = temp.filePath("Large A64 instruction outline.pdf");
+        QFile file(document->path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(revision->bytes()), revision->bytes().size());
+    }
+    document->revision = revision;
+    document->outline = std::make_shared<OutlineModel>(revision);
+    document->loadAttempted = true;
+    auto *window = application_->createWindow();
+    window->resize(1000, 700);
+    auto &tab = *new TabController(document, application_->registry());
+    window->insertTab(&tab);
+    window->selectTab(&tab);
+    activateNativeWindow(window);
+    QTRY_VERIFY(window->isActiveWindow());
+    if (!tab.sidebarVisible()) tab.toggleSidebar();
+    QTRY_VERIFY(tab.view()->isReady());
+    auto *tree = tab.findChild<QTreeView *>();
+    QVERIFY(tree);
+    tree->collapseAll();
+    auto chapter = tree->model()->index(1, 0);
+    tree->expand(chapter);
+    QModelIndex section;
+    for (int row = 0; row < tree->model()->rowCount(chapter); ++row) {
+        const auto index = tree->model()->index(row, 0, chapter);
+        if (index.data().toString().contains("SVE Instructions"))
+            section = index;
+    }
+    QVERIFY(section.isValid());
+    QVERIFY(!tree->isExpanded(section));
+    tree->scrollTo(section);
+    QCoreApplication::processEvents();
+    QCOMPARE(tab.captureReading().sidebar["expanded"].toArray().size(), 1);
+    const auto at = tree->visualRect(section).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, at,
+                            tree->viewport()->mapToGlobal(at));
+    QApplication::sendEvent(tree->viewport(), &event);
+    auto *menu = tree->findChild<QMenu *>();
+    QVERIFY(menu);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    menu->actions()[1]->trigger();
+    menu->close();
+    QCoreApplication::processEvents();
+    const auto milliseconds = elapsed.elapsed();
+    qInfo() << "Expand SVE subsections milliseconds:" << milliseconds;
+    QVERIFY2(milliseconds < 1000,
+             "Expanding a large TOC section blocked the UI for a second");
+    int expandedSections = 0;
+    std::function<void(QModelIndex)> verify = [&](QModelIndex parent) {
+        QVERIFY(tree->isExpanded(parent));
+        ++expandedSections;
+        for (int row = 0; row < tree->model()->rowCount(parent); ++row) {
+            const auto child = tree->model()->index(row, 0, parent);
+            if (tree->model()->hasChildren(child))
+                verify(child);
+            else if (tree->isExpanded(child))
+                // Qt's bulk operation also records expansion for leaf rows.
+                ++expandedSections;
+        }
+    };
+    verify(section);
+    for (int row = 0; row < tree->model()->rowCount(chapter); ++row) {
+        const auto sibling = tree->model()->index(row, 0, chapter);
+        if (sibling != section) QVERIFY(!tree->isExpanded(sibling));
+    }
+    QCOMPARE(tab.captureReading().sidebar["expanded"].toArray().size(),
+             expandedSections + 1);
+    const auto reading = tab.captureReading();
+    tree->collapseAll();
+    elapsed.restart();
+    tab.restoreReading(reading);
+    QCoreApplication::processEvents();
+    const auto restoredMilliseconds = elapsed.elapsed();
+    qInfo() << "Restore expanded TOC milliseconds:" << restoredMilliseconds;
+    QVERIFY2(restoredMilliseconds < 1000,
+             "Restoring a large expanded TOC blocked document opening");
+    verify(section);
+    QCOMPARE(tab.captureReading().sidebar["expanded"],
+             reading.sidebar["expanded"]);
+
+    auto *search = tab.findChild<QLineEdit *>();
+    QVERIFY(search);
+    const int sectionRow = section.row();
+    search->setText(section.data().toString());
+    elapsed.restart();
+    search->clear();
+    QCoreApplication::processEvents();
+    const auto clearedMilliseconds = elapsed.elapsed();
+    qInfo() << "Restore TOC after filtering milliseconds:"
+            << clearedMilliseconds;
+    QVERIFY2(clearedMilliseconds < 1000,
+             "Clearing a filter blocked while restoring expanded sections");
+    // Filtering rebuilds proxy mappings, invalidating the earlier indexes.
+    chapter = tree->model()->index(1, 0);
+    section = tree->model()->index(sectionRow, 0, chapter);
+    verify(section);
+
+    tree->collapseAll();
+    tree->expand(chapter);
+    tree->scrollTo(section);
+    QCoreApplication::processEvents();
+    const auto again = tree->visualRect(section).center();
+    QContextMenuEvent repeat(QContextMenuEvent::Mouse, again,
+                             tree->viewport()->mapToGlobal(again));
+    QApplication::sendEvent(tree->viewport(), &repeat);
+    menu = tree->findChild<QMenu *>();
+    QVERIFY(menu);
+    elapsed.restart();
+    menu->actions()[1]->trigger();
+    menu->close();
+    QCoreApplication::processEvents();
+    qInfo() << "Repeat SVE expansion milliseconds:" << elapsed.elapsed();
+
+    QModelIndex sibling;
+    for (int row = 0; row < tree->model()->rowCount(chapter); ++row) {
+        const auto candidate = tree->model()->index(row, 0, chapter);
+        if (candidate != section && tree->model()->hasChildren(candidate)) {
+            sibling = candidate;
+            break;
+        }
+    }
+    QVERIFY(sibling.isValid());
+    tree->expand(sibling);
+    std::function<void(QModelIndex)> verifyCollapsed = [&](QModelIndex parent) {
+        for (int row = 0; row < tree->model()->rowCount(parent); ++row) {
+            const auto child = tree->model()->index(row, 0, parent);
+            QVERIFY(!tree->isExpanded(child));
+            verifyCollapsed(child);
+        }
+    };
+    for (const bool open : {true, false}) {
+        tree->expandRecursively(section);
+        tree->setExpanded(section, open);
+        tree->scrollTo(section);
+        QCoreApplication::processEvents();
+        // Populate the persistence cache before changing expansion states.
+        tab.captureReading();
+        const auto point = tree->visualRect(section).center();
+        QContextMenuEvent collapse(QContextMenuEvent::Mouse, point,
+                                   tree->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(tree->viewport(), &collapse);
+        menu = tree->findChild<QMenu *>();
+        QVERIFY(menu);
+        elapsed.restart();
+        menu->actions()[2]->trigger();
+        menu->close();
+        QCoreApplication::processEvents();
+        const auto collapsedMilliseconds = elapsed.elapsed();
+        qInfo() << "Collapse SVE subsections milliseconds:"
+                << collapsedMilliseconds << "section open:" << open;
+        QVERIFY2(collapsedMilliseconds < 1000,
+                 "Collapsing a large TOC section blocked the UI for a second");
+        QCOMPARE(tree->isExpanded(section), open);
+        QVERIFY(tree->isExpanded(sibling));
+        verifyCollapsed(section);
+        QCOMPARE(tab.captureReading().sidebar["expanded"].toArray().size(),
+                 open ? 3 : 2); // Chapter, sibling, and optionally the section.
+    }
+
+    QSignalSpy changes(&tab, &TabController::changed);
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        for (const int action : {1, 2}) {
+            tree->scrollTo(section);
+            QCoreApplication::processEvents();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            changes.clear();
+            elapsed.restart();
+            const auto point = tree->visualRect(section).center();
+            QContextMenuEvent context(QContextMenuEvent::Mouse, point,
+                                      tree->viewport()->mapToGlobal(point));
+            QApplication::sendEvent(tree->viewport(), &context);
+            menu = tree->findChild<QMenu *>();
+            QVERIFY(menu);
+            menu->actions()[action]->trigger();
+            menu->close();
+            QCoreApplication::processEvents();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            tree->viewport()->repaint();
+            const auto actionMilliseconds = elapsed.elapsed();
+            qInfo() << "Repeated TOC cycle/action/ms/notifications:" << cycle
+                    << action << actionMilliseconds << changes.size();
+            QVERIFY2(changes.size() <= 8,
+                     "Bulk TOC changes refreshed window controls per row");
+            QVERIFY2(actionMilliseconds < 250,
+                     "Repeated TOC action blocked the application window");
+            QCOMPARE(tree->isExpanded(section), true);
+            if (action == 2) verifyCollapsed(section);
+            QTest::qWait(25);
+        }
+    }
+}
+
 void AdapterTest::outlineFollowsReading() {
     // The contents panel selects the section at the reading position and
     // reveals it: a matching section nested under a collapsed branch is
