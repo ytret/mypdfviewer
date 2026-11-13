@@ -13,7 +13,7 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     setWindowTitle("Settings");
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 24, 24, 24);
-    layout->setSpacing(6);
+    layout->setSpacing(0);
     auto heading = [&](const QString &text) {
         auto *label = new QLabel(text, this);
         auto font = label->font();
@@ -24,6 +24,7 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     auto helper = [&](const QString &text) {
         auto *label = new QLabel(text, this);
         label->setWordWrap(true);
+        layout->addSpacing(4);
         layout->addWidget(label);
     };
     auto check = [&](const QString &text, const char *name) {
@@ -33,16 +34,20 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
         return box;
     };
     heading("Startup");
+    layout->addSpacing(12);
     auto *reopen = check("Reopen windows and tabs at startup", "reopenSession");
     helper("Restore the previous session when the app launches.");
+    layout->addSpacing(16);
     auto *restore =
         check("Restore previous reading state", "restoreReadingState");
     helper("Restore page, zoom, page colors, and Contents state. When off, "
            "reopened documents start at page 1 using the defaults below.");
-    layout->addSpacing(8);
+    layout->addSpacing(24);
     heading("New Documents");
     helper("Used when no previous reading state is restored.");
+    layout->addSpacing(16);
     auto *form = new QFormLayout;
+    form->setVerticalSpacing(14);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto *zoom = new QComboBox(this);
     zoom->setObjectName("zoom");
@@ -57,13 +62,13 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     colors->setObjectName("pageColors");
     colors->addItems({"Follow System", "Normal", "Inverted"});
     form->addRow("Page &colors", colors);
-    auto *colorHelp =
-        new QLabel("Follow System inverts PDF pages in dark appearance.", this);
-    colorHelp->setWordWrap(true);
-    form->addRow(colorHelp);
     layout->addLayout(form);
+    helper("Follow System inverts PDF pages in dark appearance.");
+    layout->addSpacing(16);
     auto *contents = check("Show Contents", "showContents");
+    layout->addSpacing(16);
     auto *follow = check("Follow reading in Contents", "followReading");
+    layout->addSpacing(24);
     layout->addStretch();
     auto *errorRow = new QHBoxLayout;
     auto *error = new QLabel(this);
@@ -76,6 +81,7 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     errorRow->addWidget(error, 1);
     errorRow->addWidget(retry);
     layout->addLayout(errorRow);
+    layout->addSpacing(12);
     auto *footer = new QHBoxLayout;
     footer->addWidget(new QLabel("Changes save automatically.", this));
     footer->addStretch();
