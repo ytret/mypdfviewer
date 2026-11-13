@@ -1156,27 +1156,35 @@ class AdapterTest : public QObject {
         QTest::addColumn<bool>("precise");
         QTest::addColumn<bool>("inverted");
         QTest::addColumn<int>("direction");
-        for (bool precise : {false, true})
-            for (bool inverted : {false, true})
-                for (int direction : {-1, 1})
-                    QTest::newRow(
-                        qPrintable(QString("%1-%2-%3")
-                                       .arg(precise ? "pixels" : "lines")
-                                       .arg(inverted ? "inverted" : "normal")
-                                       .arg(direction > 0 ? "in" : "out")))
-                        << precise << inverted << direction;
+        QTest::addColumn<double>("scale");
+        for (double scale : {.72, 1.77})
+            for (bool precise : {false, true})
+                for (bool inverted : {false, true})
+                    for (int direction : {-1, 1})
+                        QTest::newRow(qPrintable(
+                            QString("%1-%2-%3-%4")
+                                .arg(precise ? "pixels" : "lines")
+                                .arg(inverted ? "inverted" : "normal")
+                                .arg(direction > 0 ? "in" : "out")
+                                .arg(scale)))
+                            << precise << inverted << direction << scale;
     }
     void commandWheelZoom() {
         QFETCH(bool, precise);
         QFETCH(bool, inverted);
         QFETCH(int, direction);
+        QFETCH(double, scale);
         QTemporaryDir temp;
         QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
         if (path.isEmpty()) {
             path = temp.filePath("command-wheel.pdf");
             QFile file(path);
             QVERIFY(file.open(QIODevice::WriteOnly));
-            file.write(fixture(false, 40));
+            QByteArray text;
+            for (int y = 40; y < 780; y += 40)
+                text += "BT /F1 18 Tf 50 " + QByteArray::number(y) +
+                        " Td (Wheel zoom preview text) Tj ET\n";
+            file.write(fixture(false, 40, text));
         }
         auto *tab = application_->openFile(path);
         QVERIFY(tab);
@@ -1188,7 +1196,7 @@ class AdapterTest : public QObject {
                                     : AppearanceMode::Normal);
         const int page = tab->view()->pageCount() > 8350 ? 8344 : 10;
         QVERIFY(tab->navigate(
-            {{page, {0, .25}}, ZoomState{ZoomMode::Manual, .72}}));
+            {{page, {0, .25}}, ZoomState{ZoomMode::Manual, scale}}));
         PDFView *pdf = native(tab->view());
         QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
         NSScrollView *overlay = scrollSurface(pdf);
@@ -1260,13 +1268,58 @@ class AdapterTest : public QObject {
             scrollToPoint:NSMakePoint(stopped.x, stopped.y + 8)];
         QVERIFY(NSEqualPoints(stopped, overlay.contentView.bounds.origin));
         QTRY_VERIFY(direction * (pdf.scaleFactor - initialScale) > 0);
+        // Layout completion must keep the composed zoom visible until either
+        // sibling page rasters or native tiles are ready.
+        if (!previewSurface(pdf).hidden) {
+            bool covered = false;
+            for (NSView *child in pdf.superview.subviews)
+                covered |=
+                    [NSStringFromClass(child.class) isEqual:@"ResizePreview"];
+            if (!covered)
+                for (CALayer *paper in previewSurface(pdf).layer.sublayers)
+                    QVERIFY2(paper.contents,
+                             "Zoom cover removed before page rasters arrived");
+        }
         QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        for (NSView *child in pdf.superview.subviews)
+            QVERIFY(![NSStringFromClass(child.class) isEqual:@"ResizePreview"]);
+        QTest::qWait(100);
+        const QImage rendered = snapshot(pdf.superview);
+        QVERIFY(!rendered.isNull());
+        int renderedInk = 0;
+        for (int y = 30; y < rendered.height() - 30; ++y)
+            for (int x = rendered.width() / 4; x < rendered.width() * 3 / 4;
+                 ++x) {
+                const int gray = qGray(rendered.pixel(x, y));
+                renderedInk += inverted ? gray > 128 : gray < 128;
+            }
+        QVERIFY2(renderedInk > 100, "Native wheel zoom handoff lost its text");
         const double ratio = pdf.scaleFactor / initialScale;
         QVERIFY(direction * (ratio - 1) > 0);
         // Even two heavily accelerated packets stay within roughly 12%.
         QVERIFY(ratio > .88 && ratio < 1.125);
         for (CALayer *paper in previewSurface(pdf).layer.sublayers)
             QCOMPARE(paper.sublayers.count, NSUInteger(0));
+        if (scale > 1 && !precise) {
+            QString error;
+            auto *sendWheel = &commandWheel;
+            const auto frames = captureScroll(
+                pdf, 8, pdf.window.backingScaleFactor,
+                ^(int) { (*sendWheel)(); }, error, .25);
+            QVERIFY2(frames, qPrintable(error));
+            std::lock_guard lock(frames->mutex);
+            QVERIFY(frames->frames.size() > 2);
+            for (const QImage &frame : frames->frames) {
+                int ink = 0;
+                for (int y = 30; y < frame.height() - 30; ++y)
+                    for (int x = frame.width() / 4; x < frame.width() * 3 / 4;
+                         ++x) {
+                        const int gray = qGray(frame.pixel(x, y));
+                        ink += inverted ? gray > 128 : gray < 128;
+                    }
+                QVERIFY2(ink > 100, "Blank frame during repeated wheel zoom");
+            }
+        }
         const auto before = overlay.contentView.bounds.origin;
         scroll();
         QTRY_VERIFY(!NSEqualPoints(before, overlay.contentView.bounds.origin));
@@ -1540,6 +1593,58 @@ class AdapterTest : public QObject {
             QTest::qWait(400);
         }
     }
+    void darkPageEdges_data() {
+        QTest::addColumn<double>("zoom");
+        for (double zoom : {.72, .913, 1.13, 1.137, 1.25})
+            QTest::newRow(qPrintable(QString::number(zoom))) << zoom;
+    }
+    void darkPageEdges() {
+        QFETCH(double, zoom);
+        auto *hints = qApp->styleHints();
+        const auto originalScheme = hints->colorScheme();
+        const auto restore =
+            qScopeGuard([&] { hints->setColorScheme(originalScheme); });
+        hints->setColorScheme(Qt::ColorScheme::Dark);
+        QTRY_COMPARE(hints->colorScheme(), Qt::ColorScheme::Dark);
+        QTemporaryDir temp;
+        QFile file(temp.filePath("blank.pdf"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture(false, 4, "", "Helvetica", {}, QSizeF(595.28, 792)));
+        file.close();
+        auto *tab = application_->openFile(file.fileName());
+        QVERIFY(tab);
+        QTRY_VERIFY(tab->view()->isReady());
+        auto *window = application_->windowFor(tab);
+        window->resize(1250, 800);
+        activateNativeWindow(window);
+        tab->setAppearance(AppearanceMode::Inverted);
+        QVERIFY(
+            tab->navigate({{1, {0, .25}}, ZoomState{ZoomMode::Manual, zoom}}));
+        auto *pdf = native(tab->view());
+        QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
+        QTest::qWait(150);
+        const auto still = snapshot(pdf.superview);
+        QVERIFY(!still.isNull());
+        NSScrollView *overlay = scrollSurface(pdf);
+        CGEventRef cg = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -30);
+        [overlay scrollWheel:[NSEvent eventWithCGEvent:cg]];
+        CFRelease(cg);
+        QTRY_VERIFY(!previewSurface(pdf).hidden);
+        QTest::qWait(300);
+        const auto moving = snapshot(pdf.superview);
+        QVERIFY(!moving.isNull());
+        QCOMPARE(moving.pixelColor(moving.width() - 60, moving.height() / 2),
+                 still.pixelColor(still.width() - 60, still.height() / 2));
+        for (const auto &image : {still, moving})
+            for (int x = 40; x < image.width() - 40; ++x)
+                QVERIFY2(qGray(image.pixel(x, image.height() / 2)) <=
+                             qGray(image.pixel(image.width() - 60,
+                                               image.height() / 2)) +
+                                 2,
+                         "Inverted page has a bright edge");
+    }
+
     void siblingPreviewHost() {
         QString error;
         auto revision = preparePdfDocumentBytes(fixture(), 1, error);

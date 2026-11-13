@@ -53,6 +53,7 @@
 - (void)setPaneResizeActive:(BOOL)active;
 - (void)finishResizePreview;
 - (void)completeResizeHandoff;
+- (void)holdPreviewForHandoff:(NSView *)preview;
 @end
 
 namespace {
@@ -142,6 +143,24 @@ void alignPageRasterTransform(CGContextRef context) {
     aligned.ty = std::round(original.ty);
     CGContextConcatCTM(context, CGAffineTransformInvert(original));
     CGContextConcatCTM(context, aligned);
+}
+
+// PDFKit's paper and tile layers independently cover a fractional last pixel,
+// leaving white paper visible beside inverted content. Clip the composed page
+// to the same whole-pixel extent used by the preview, without moving its text.
+void alignNativePageEdges(CALayer *root, double density) {
+    if ([NSStringFromClass(root.class) isEqualToString:@"PDFPageLayer"]) {
+        CGRect bounds = root.bounds;
+        bounds.size.width = std::round(bounds.size.width * density) / density;
+        bounds.size.height = std::round(bounds.size.height * density) / density;
+        CALayer *mask = root.mask ? root.mask : [CALayer layer];
+        mask.frame = bounds;
+        mask.backgroundColor = NSColor.blackColor.CGColor;
+        root.mask = mask;
+        return;
+    }
+    for (CALayer *child in root.sublayers)
+        alignNativePageEdges(child, density);
 }
 
 void paintPageBitmap(CGContextRef context, size_t width, size_t height,
@@ -842,7 +861,9 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     _offset = offset;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+      self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    }];
 
     for (auto it = first; it != end; ++it) {
         NSNumber *index = @(it->index);
@@ -1173,7 +1194,9 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
         _pages.totalCostLimit = 96 * 1024 * 1024;
         self.wantsLayer = YES;
         self.layer.masksToBounds = YES;
-        self.layer.backgroundColor = view.backgroundColor.CGColor;
+        [view.effectiveAppearance performAsCurrentDrawingAppearance:^{
+          self.layer.backgroundColor = view.backgroundColor.CGColor;
+        }];
     }
 
     return self;
@@ -1357,7 +1380,7 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
 
 @implementation ReadOnlyPDFView {
     ResizePreview *_resizePreview;
-    ResizePreview *_resizeHandoffPreview;
+    NSView *_resizeHandoffPreview;
     BOOL _liveResize;
     BOOL _paneResize;
     PointerTool _pointerTool;
@@ -1515,6 +1538,10 @@ QStringList droppedFilePaths(id<NSDraggingInfo> sender) {
     [super setFrameSize:size];
     if (self.frameSizeChanged) self.frameSizeChanged();
     [CATransaction commit];
+}
+- (void)holdPreviewForHandoff:(NSView *)preview {
+    [self completeResizeHandoff];
+    _resizeHandoffPreview = preview;
 }
 - (void)completeResizeHandoff {
     [_resizeHandoffPreview removeFromSuperview];
@@ -2506,6 +2533,10 @@ class MacPdfView final : public PdfView {
         // against that new layout before removing the interactive preview.
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        // Finish the composed image before changing PDFKit's frozen layout.
+        [zoomPreview_ zoomTo:zoom.target
+                      around:[view_ convertPoint:zoom.windowPoint
+                                        fromView:nil]];
         applying_ = true;
         view_.scaleFactor = zoom.target;
         [view_ layoutDocumentView];
@@ -2544,6 +2575,11 @@ class MacPdfView final : public PdfView {
         geometryDirty_ = false;
         appliedAnchor_.reset();
         applying_ = false;
+        // The new layout starts with empty sibling paper layers. Transfer the
+        // zoom cover to the same readiness barrier used by live resizing;
+        // releasing it here exposes blank pages while rasters are in flight.
+        [view_ holdPreviewForHandoff:zoomPreview_];
+        zoomPreview_ = nil;
         clearGestureZoom();
         [CATransaction commit];
         scheduleUpdate(false);
@@ -2658,10 +2694,14 @@ class MacPdfView final : public PdfView {
             [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua
                                                : NSAppearanceNameAqua];
         [view_.appearance performAsCurrentDrawingAppearance:^{
-          view_.backgroundColor = NSColor.windowBackgroundColor;
+          // Resolve the semantic color once. AppKit can draw a semantic window
+          // background as a material, unlike a preview's plain CALayer fill.
+          NSColor *background =
+              [NSColor colorWithCGColor:NSColor.windowBackgroundColor.CGColor];
+          view_.backgroundColor = background;
           NSScrollView *scroll = [view_.documentView enclosingScrollView];
-          scroll.backgroundColor = NSColor.windowBackgroundColor;
-          scroll.contentView.backgroundColor = NSColor.windowBackgroundColor;
+          scroll.backgroundColor = background;
+          scroll.contentView.backgroundColor = background;
         }];
     }
     void updateDocumentAppearance() {
@@ -2754,6 +2794,7 @@ class MacPdfView final : public PdfView {
         // Native pixel alignment must not move the scrolling surface.
         frame.origin.x -= view_.frame.origin.x - host_.bounds.origin.x;
         frame.origin.y -= view_.frame.origin.y - host_.bounds.origin.y;
+        preview_.appearance = view_.appearance;
         preview_.frame = frame;
         preview_.hidden = !session_.previewsVisible();
         [view_ setPreviewOffset:session_.offset()];
@@ -2920,6 +2961,9 @@ class MacPdfView final : public PdfView {
         }
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        alignNativePageEdges(view_.documentView.layer,
+                             view_.scaleFactor *
+                                 view_.window.backingScaleFactor);
         preview_.hidden = YES;
         [view_ completeResizeHandoff];
         // With the previews gone the native viewport is what the reader sees,
