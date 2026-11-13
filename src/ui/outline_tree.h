@@ -28,6 +28,8 @@ class OutlineTree final : public QTreeView {
 #endif
 
   private:
+    void collapseDescendants(const QModelIndex &index);
+
     mutable int columnWidth_ = 0;
     mutable bool columnWidthValid_ = false;
     bool columnWidthRefreshQueued_ = false;

@@ -231,19 +231,20 @@ void OutlineTree::contextMenuEvent(QContextMenuEvent *event) {
             // Restore the section's own state once its children are prepared.
             const bool wasExpanded = isExpanded(index);
             collapse(index);
-            QList<QModelIndex> pending{index};
-            while (!pending.isEmpty()) {
-                const auto parent = pending.takeLast();
-                for (int row = 0; row < model()->rowCount(parent); ++row) {
-                    const auto child = model()->index(row, 0, parent);
-                    // Bulk expansion also records expansion for leaf rows.
-                    setExpanded(child, false);
-                    if (model()->hasChildren(child)) pending.append(child);
-                }
-            }
+            collapseDescendants(index);
             if (wasExpanded) this->expand(index);
         });
     }
+
+    const QPersistentModelIndex parent = index.parent();
+    auto *collapseParent = menu->addAction(tr("Collapse parent"));
+    collapseParent->setEnabled(parent.isValid());
+    connect(collapseParent, &QAction::triggered, this, [this, parent] {
+        if (!parent.isValid()) return;
+        // Leave the parent closed so reopening it reveals collapsed rows.
+        collapse(parent);
+        collapseDescendants(parent);
+    });
 
     menu->addSeparator();
     connect(menu->addAction(tr("Expand all")), &QAction::triggered, this,
@@ -252,6 +253,22 @@ void OutlineTree::contextMenuEvent(QContextMenuEvent *event) {
             &QTreeView::collapseAll);
     menu->popup(event->globalPos());
     event->accept();
+}
+
+// Clears the expansion of every row below index without touching index. Let
+// callers close the subtree first so the traversal never remeasures titles
+// that the collapse already hid.
+void OutlineTree::collapseDescendants(const QModelIndex &index) {
+    QList<QModelIndex> pending{index};
+    while (!pending.isEmpty()) {
+        const auto parent = pending.takeLast();
+        for (int row = 0; row < model()->rowCount(parent); ++row) {
+            const auto child = model()->index(row, 0, parent);
+            // Bulk expansion also records expansion for leaf rows.
+            setExpanded(child, false);
+            if (model()->hasChildren(child)) pending.append(child);
+        }
+    }
 }
 
 int OutlineTree::sizeHintForColumn(int column) const {
