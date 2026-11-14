@@ -74,8 +74,9 @@ ctest --test-dir build-interactive -L interactive --output-on-failure
 ```
 
 The option registers the native groups with their current timeouts and serial
-execution and labels them `interactive`. The macOS release script enables it
-explicitly so release validation keeps full native coverage.
+execution and labels them `interactive`. The macOS build script uses
+`BUILD_TESTING=OFF` and runs no tests, so native coverage always comes from this
+explicit build.
 
 ## Focus and interruption
 

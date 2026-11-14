@@ -29,7 +29,7 @@ notes, and the guides use all of them.
 | [architecture/macos/opening.md](architecture/macos/opening.md) | Large-document metadata extraction and opening performance. |
 | [architecture/linux/adapter.md](architecture/linux/adapter.md) | Qt PDF adapter, Linux rendering, limits, and the resize benchmark. |
 | [guides/testing.md](guides/testing.md) | Test suites, the interactive macOS build, display selection, and interruption caveats. |
-| [guides/packaging.md](guides/packaging.md) | Commands that build and package the macOS app bundle, the release script, dependency notices, and verification. |
+| [guides/packaging.md](guides/packaging.md) | Commands and the build script that produce the macOS app bundle, dependency notices, and verification. |
 
 ## Conventions
 
