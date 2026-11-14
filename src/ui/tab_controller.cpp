@@ -27,8 +27,10 @@
 #include <tuple>
 
 TabController::TabController(DocumentHandle document,
-                             DocumentRegistry &registry, TabId id)
-    : id_(id), document_(std::move(document)), registry_(registry) {
+                             DocumentRegistry &registry, TabId id,
+                             bool highlightCurrentSection)
+    : id_(id), document_(std::move(document)), registry_(registry),
+      highlightCurrentSection_(highlightCurrentSection) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
 
@@ -60,7 +62,7 @@ TabController::TabController(DocumentHandle document,
     followReading_ = new QCheckBox("Follow reading", sidebar_);
     followReading_->setChecked(true);
     followReading_->setToolTip(
-        "Automatically reveal the current section while reading");
+        "Automatically reveal and scroll to the current section while reading");
     headingLayout->addWidget(followReading_);
     sidebarLayout->addLayout(headingLayout);
 
@@ -193,6 +195,9 @@ TabController::TabController(DocumentHandle document,
         outlineChangeQueued_ = true;
         QTimer::singleShot(0, this, [this] {
             outlineChangeQueued_ = false;
+            // Expansion changes which ancestor is visible. Keep the highlight
+            // on the deepest visible row once bulk changes settle.
+            updateOutline();
             emit changed();
         });
     };
@@ -354,6 +359,12 @@ bool TabController::outlineFollowsReading() const {
 void TabController::setOutlineFollowsReading(bool follow) {
     followReading_->setChecked(follow);
 }
+void TabController::setHighlightCurrentSection(bool highlight) {
+    if (highlightCurrentSection_ == highlight) return;
+
+    highlightCurrentSection_ = highlight;
+    if (highlight) updateOutline(true);
+}
 void TabController::activateOutline() {
     auto *model = document_->outline.get();
     auto *node = model
@@ -369,6 +380,7 @@ void TabController::invalidateOutlineWidth() {
 
 void TabController::filterOutline(const QString &text) {
     sidebarExpansionDirty_ = true;
+    outlineTarget_ = QPersistentModelIndex();
     const bool entering = !filtering_ && !text.isEmpty();
     auto visit = [&](auto &&self, const QModelIndex &parent,
                      auto action) -> void {
@@ -418,31 +430,61 @@ void TabController::filterOutline(const QString &text) {
     emit changed();
 }
 void TabController::updateOutline(bool force) {
-    if (!outlineFollowsReading() || !isLoaded() || filtering_ ||
-        !document_->outline)
-        return;
+    if (!isLoaded() || filtering_ || !document_->outline) return;
+
+    const bool following = outlineFollowsReading();
+    // Highlighting is independent of auto-jumping: the current section stays
+    // selected whenever the Settings preference allows it, even with Follow
+    // reading off.
+    if (!highlightCurrentSection_ && !following) return;
 
     const auto index = filter_->mapFromSource(
         document_->outline->section(captureState().anchor));
     if (!index.isValid()) {
-        tree_->selectionModel()->clearCurrentIndex();
+        if (highlightCurrentSection_)
+            tree_->selectionModel()->clearCurrentIndex();
+        outlineTarget_ = QPersistentModelIndex();
         return;
     }
 
-    if (!force && index == tree_->currentIndex()) return;
-
-    // The section matching the reading position is usually nested, and
-    // QTreeView cannot scroll to a row inside a collapsed branch. Reveal the
-    // branch so the contents panel follows the page instead of silently
-    // highlighting an invisible row.
+    // A row inside a collapsed branch cannot be highlighted. Fall back to its
+    // deepest visible ancestor: the shallowest collapsed branch containing the
+    // section, or the section itself when it is already visible.
+    auto visibleIndex = index;
     for (auto parent = index.parent(); parent.isValid();
          parent = parent.parent()) {
-        if (!tree_->isExpanded(parent)) tree_->setExpanded(parent, true);
+        if (!tree_->isExpanded(parent)) visibleIndex = parent;
     }
-    tree_->selectionModel()->setCurrentIndex(
-        index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-    // Setting the current index does not move the tree on its own.
-    tree_->scrollTo(index, QAbstractItemView::PositionAtCenter);
+
+    const bool selectionChanged =
+        highlightCurrentSection_ &&
+        (force || visibleIndex != tree_->currentIndex());
+    const bool revealChanged = following && (force || index != outlineTarget_);
+    if (!selectionChanged && !revealChanged) return;
+
+    if (revealChanged) {
+        // The section matching the reading position is usually nested, and
+        // QTreeView cannot scroll to a row inside a collapsed branch. Reveal
+        // the branch so the contents panel follows the page instead of
+        // silently scrolling to an invisible row.
+        for (auto parent = index.parent(); parent.isValid();
+             parent = parent.parent()) {
+            if (!tree_->isExpanded(parent)) tree_->setExpanded(parent, true);
+        }
+        // Setting the current index does not move the tree on its own.
+        tree_->scrollTo(index, QAbstractItemView::PositionAtCenter);
+    }
+
+    if (highlightCurrentSection_) {
+        // Revealing expands the branches above the section, so select it
+        // rather than the ancestor that was visible beforehand.
+        const auto selected = following && revealChanged ? index : visibleIndex;
+        if (force || selected != tree_->currentIndex())
+            tree_->selectionModel()->setCurrentIndex(
+                selected, QItemSelectionModel::ClearAndSelect |
+                              QItemSelectionModel::Rows);
+    }
+    outlineTarget_ = index;
 }
 bool TabController::eventFilter(QObject *watched, QEvent *event) {
     if (watched == tree_->viewport() &&

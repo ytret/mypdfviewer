@@ -55,6 +55,7 @@ class ApplicationController final : public QObject {
     bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
+    TabController *createTab(DocumentHandle document, const QUuid &id = {});
     MainWindow *preferredWindow() const;
     SessionState snapshot();
     std::unique_ptr<StateStore> store_;

@@ -107,6 +107,7 @@ class AdapterTest : public QObject {
 
     void outlineFollowsReading();
     void toggleOutlineFollowing();
+    void outlineHighlightSetting();
     void readingNavigation();
     void fileDropOverPdfPane();
     void applicationShell();

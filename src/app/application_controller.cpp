@@ -114,6 +114,13 @@ MainWindow *ApplicationController::createWindow() {
     return window;
 }
 
+TabController *ApplicationController::createTab(DocumentHandle document,
+                                                const QUuid &id) {
+    return new TabController(document, registry_,
+                             id.isNull() ? QUuid::createUuid() : id,
+                             settings_.highlightReading);
+}
+
 MainWindow *ApplicationController::preferredWindow() const {
     MainWindow *result = nullptr;
     quint64 latest = 0;
@@ -182,7 +189,7 @@ TabController *ApplicationController::openFile(const QString &path,
         preferred && !preferred->isClosing() ? preferred : preferredWindow();
     if (!window) window = createWindow();
 
-    auto *tab = new TabController(document, registry_);
+    auto *tab = createTab(document);
     auto saved = resumes_.constFind(document->id);
     if (settings_.restoreReadingState && saved != resumes_.cend())
         tab->restoreReading(saved->resume);
@@ -208,7 +215,7 @@ ApplicationController::duplicateTab(TabController *source,
         if (destination->zoom) state.zoom = *destination->zoom;
     }
 
-    auto *tab = new TabController(source->document(), registry_);
+    auto *tab = createTab(source->document());
     if (!tab->isLoaded()) {
         delete tab;
         return nullptr;
@@ -229,8 +236,7 @@ bool ApplicationController::transferTab(TabController *source,
         return false;
 
     // Prepare before removing the source. Never move a live native NSView.
-    auto *replacement =
-        new TabController(source->document(), registry_, source->id());
+    auto *replacement = createTab(source->document(), source->id());
     if (source->isLoaded() && !replacement->isLoaded()) {
         delete replacement;
         return false;
@@ -432,8 +438,7 @@ void ApplicationController::startPersistence(const QString &directory) {
 
         TabController *active = nullptr;
         for (const auto &t : w.tabs) {
-            auto *tab =
-                new TabController(documents[t.document], registry_, t.id);
+            auto *tab = createTab(documents[t.document], t.id);
             tab->lastActive = t.activity;
             activity_ = std::max(activity_, t.activity);
             if (t.activity >= resumeActivity_.value(t.document))
@@ -507,7 +512,13 @@ bool ApplicationController::canSaveSettings() const {
 }
 
 void ApplicationController::updateSettings(const AppSettings &settings) {
+    const bool highlightChanged =
+        settings.highlightReading != settings_.highlightReading;
     settings_ = settings;
+    if (highlightChanged)
+        for (auto *window : windows())
+            for (auto *tab : window->tabs())
+                tab->setHighlightCurrentSection(settings_.highlightReading);
     saveSettings();
 }
 

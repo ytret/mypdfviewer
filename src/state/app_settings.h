@@ -10,6 +10,9 @@ struct AppSettings {
     AppearanceMode pageColors = AppearanceMode::FollowSystem;
     bool showContents = true;
     bool followReading = true;
+    // Always select the section at the reading position. Settings-only; it
+    // is not restored per tab.
+    bool highlightReading = true;
 
     bool operator==(const AppSettings &) const = default;
 };

@@ -22,7 +22,8 @@ QByteArray SettingsStore::encode(const AppSettings &s) {
                            {"customZoomPercent", s.customZoomPercent},
                            {"pageColors", int(s.pageColors)},
                            {"showContents", s.showContents},
-                           {"followReading", s.followReading}})
+                           {"followReading", s.followReading},
+                           {"highlightReading", s.highlightReading}})
         .toJson();
 }
 
@@ -45,6 +46,11 @@ std::optional<AppSettings> SettingsStore::decode(const QByteArray &bytes,
     for (auto key : {"reopenSession", "restoreReadingState", "showContents",
                      "followReading"})
         if (!o[key].isBool()) return {};
+    // Added after schema 1 shipped. Absent means the original behavior: the
+    // current section was always selected while following the reading
+    // position, so highlight it by default.
+    if (o.contains("highlightReading") && !o["highlightReading"].isBool())
+        return {};
     AppSettings s;
     s.reopenSession = o["reopenSession"].toBool();
     s.restoreReadingState = o["restoreReadingState"].toBool();
@@ -53,6 +59,8 @@ std::optional<AppSettings> SettingsStore::decode(const QByteArray &bytes,
     s.pageColors = AppearanceMode(o["pageColors"].toInt());
     s.showContents = o["showContents"].toBool();
     s.followReading = o["followReading"].toBool();
+    s.highlightReading =
+        o.contains("highlightReading") ? o["highlightReading"].toBool() : true;
     error.clear();
     return s;
 }

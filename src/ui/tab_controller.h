@@ -23,7 +23,8 @@ class TabController final : public QWidget {
     Q_OBJECT
   public:
     TabController(DocumentHandle document, DocumentRegistry &registry,
-                  TabId id = QUuid::createUuid());
+                  TabId id = QUuid::createUuid(),
+                  bool highlightCurrentSection = true);
     const TabId &id() const { return id_; }
     DocumentHandle document() const { return document_; }
     PdfView *view() const { return view_; }
@@ -52,6 +53,8 @@ class TabController final : public QWidget {
     bool sidebarVisible() const;
     bool outlineFollowsReading() const;
     void setOutlineFollowsReading(bool follow);
+    bool highlightsCurrentSection() const { return highlightCurrentSection_; }
+    void setHighlightCurrentSection(bool highlight);
     void copyReadingStateFrom(const TabController &source, bool includeHistory);
     quint64 lastActive = 0;
 
@@ -76,6 +79,9 @@ class TabController final : public QWidget {
     QCheckBox *followReading_;
     void invalidateOutlineWidth();
     QPersistentModelIndex middlePressedOutline_;
+    // The section last handled while tracking the reading position. The
+    // selection cannot track it when highlighting is off but following is on.
+    QPersistentModelIndex outlineTarget_;
     QLabel *outlineEmpty_;
     OutlineFilter *filter_;
     NavigationHistory history_;
@@ -85,6 +91,7 @@ class TabController final : public QWidget {
     TabId id_;
     DocumentHandle document_;
     DocumentRegistry &registry_;
+    bool highlightCurrentSection_ = true;
     PdfView *view_ = nullptr;
     QStackedLayout *layout_;
     QWidget *failure_;

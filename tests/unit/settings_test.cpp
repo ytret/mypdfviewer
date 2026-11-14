@@ -53,11 +53,17 @@ class SettingsTest : public QObject {
         QCOMPARE(defaults.zoom, ZoomMode::FitWidth);
         QCOMPARE(defaults.customZoomPercent, 100);
         QCOMPARE(defaults.pageColors, AppearanceMode::FollowSystem);
-        QVERIFY(defaults.showContents && defaults.followReading);
+        QVERIFY(defaults.showContents && defaults.followReading &&
+                defaults.highlightReading);
 
-        AppSettings s{
-            false, false, ZoomMode::Manual, 237, AppearanceMode::Inverted,
-            false, false};
+        AppSettings s{false,
+                      false,
+                      ZoomMode::Manual,
+                      237,
+                      AppearanceMode::Inverted,
+                      false,
+                      false,
+                      false};
         QVERIFY(store.write(s, error));
         QCOMPARE(store.read(error), s);
         QCOMPARE(isolated.read(error), defaults);
@@ -70,6 +76,14 @@ class SettingsTest : public QObject {
 
         const auto valid =
             QJsonDocument::fromJson(SettingsStore::encode(s)).object();
+        // Settings written before the highlight preference existed keep their
+        // values and default to highlighting the current section.
+        auto legacy = valid;
+        legacy.remove("highlightReading");
+        const auto decoded =
+            SettingsStore::decode(QJsonDocument(legacy).toJson(), error);
+        QVERIFY(decoded && decoded->highlightReading);
+        QCOMPARE(decoded->followReading, s.followReading);
         for (const auto &key : valid.keys()) {
             auto invalid = valid;
             invalid[key] = QJsonValue::Null;
@@ -278,9 +292,12 @@ class SettingsTest : public QObject {
 
         auto *contents = window->findChild<QCheckBox *>("showContents");
         auto *follow = window->findChild<QCheckBox *>("followReading");
+        auto *highlight = window->findChild<QCheckBox *>("highlightReading");
+        QVERIFY(highlight->isChecked());
         contents->setChecked(false);
         QVERIFY(follow->isEnabled());
         follow->setChecked(false);
+        highlight->setChecked(false);
         window->findChild<QCheckBox *>("reopenSession")->setChecked(false);
         window->findChild<QCheckBox *>("restoreReadingState")
             ->setChecked(false);
@@ -288,7 +305,7 @@ class SettingsTest : public QObject {
 
         QCOMPARE(app.settings(),
                  (AppSettings{false, false, ZoomMode::Manual, 235,
-                              AppearanceMode::Inverted, false, false}));
+                              AppearanceMode::Inverted, false, false, false}));
 
         SettingsStore store(temp.path());
         QString error;
@@ -309,6 +326,29 @@ class SettingsTest : public QObject {
         QVERIFY(window->isVisible());
         app.showSettings();
         QCOMPARE(settingsWindow(), window);
+    }
+
+    void highlightSettingAppliesToOpenTabs() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        auto *tab = app.openFile(temp.filePath("missing.pdf"));
+        QVERIFY(tab);
+        QVERIFY(tab->highlightsCurrentSection());
+
+        auto settings = app.settings();
+        settings.highlightReading = false;
+        app.updateSettings(settings);
+        QVERIFY(!tab->highlightsCurrentSection());
+
+        SettingsStore store(temp.path());
+        QString error;
+        QVERIFY(!store.read(error).highlightReading);
+        QVERIFY(error.isEmpty());
+
+        settings.highlightReading = true;
+        app.updateSettings(settings);
+        QVERIFY(tab->highlightsCurrentSection());
     }
 
     void closeShortcut() {

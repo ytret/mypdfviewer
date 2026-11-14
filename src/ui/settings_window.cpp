@@ -72,10 +72,22 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     form->addRow("Page &colors", colors);
     layout->addLayout(form);
     helper("Follow System inverts PDF pages in dark appearance.");
+    layout->addSpacing(24);
+    heading("Contents");
+    helper("Show Contents and Follow reading configure new documents. The "
+           "highlight preference applies to every tab.");
     layout->addSpacing(16);
     auto *contents = check("Show Contents", "showContents");
     layout->addSpacing(16);
     auto *follow = check("Follow reading in Contents", "followReading");
+    helper("Reveal and scroll to the current section automatically. Each tab "
+           "remembers this setting.");
+    layout->addSpacing(16);
+    auto *highlight =
+        check("Highlight the current section", "highlightReading");
+    helper("Always select the section at the reading position, even when "
+           "Follow reading is off. Turning this off leaves the Contents "
+           "selection under your control.");
     layout->addSpacing(24);
     layout->addStretch();
     auto *errorRow = new QHBoxLayout;
@@ -101,7 +113,7 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     auto refresh = [=, this, &application] {
         const auto &s = application.settings();
         const QSignalBlocker b1(reopen), b2(restore), b3(zoom), b4(percent),
-            b5(colors), b6(contents), b7(follow);
+            b5(colors), b6(contents), b7(follow), b8(highlight);
         reopen->setChecked(s.reopenSession);
         restore->setChecked(s.restoreReadingState);
         zoom->setCurrentIndex(int(s.zoom));
@@ -110,6 +122,7 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
         colors->setCurrentIndex(int(s.pageColors));
         contents->setChecked(s.showContents);
         follow->setChecked(s.followReading);
+        highlight->setChecked(s.highlightReading);
         error->setText(application.settingsWarning());
         error->setVisible(!error->text().isEmpty());
         retry->setVisible(!error->text().isEmpty() &&
@@ -128,9 +141,10 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
         s.pageColors = AppearanceMode(colors->currentIndex());
         s.showContents = contents->isChecked();
         s.followReading = follow->isChecked();
+        s.highlightReading = highlight->isChecked();
         application.updateSettings(s);
     };
-    for (auto *box : {reopen, restore, contents, follow})
+    for (auto *box : {reopen, restore, contents, follow, highlight})
         connect(box, &QCheckBox::toggled, this, update);
     connect(zoom, &QComboBox::currentIndexChanged, this, update);
     connect(colors, &QComboBox::currentIndexChanged, this, update);

@@ -1010,7 +1010,6 @@ void AdapterTest::toggleOutlineFollowing() {
         {{1, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
     QTRY_COMPARE(tree->currentIndex().data().toString(),
                  QString("Second section"));
-    const auto selection = tree->currentIndex();
     // The shortcut must work while the native PDF pane has focus.
     tab->focusDocument();
     QTRY_COMPARE(QGuiApplication::focusWindow(), window->windowHandle());
@@ -1020,12 +1019,16 @@ void AdapterTest::toggleOutlineFollowing() {
     QTRY_VERIFY(!tab->outlineFollowsReading());
     QVERIFY(!action->isChecked());
     QVERIFY(!follow->isChecked());
+    QVERIFY(tab->highlightsCurrentSection());
     tree->collapseAll();
     const int scroll = tree->verticalScrollBar()->value();
     tab->restoreState(
         {{4, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
     QTRY_COMPARE(tab->captureState().anchor.page, 4);
-    QCOMPARE(tree->currentIndex(), selection);
+    // Highlighting is independent of following: the selection moves with the
+    // reading position without expanding the branch or scrolling the panel.
+    QTRY_COMPARE(tree->currentIndex().data().toString(),
+                 QString("Last section"));
     QVERIFY(!tree->isExpanded(tree->model()->index(0, 0)));
     QCOMPARE(tree->verticalScrollBar()->value(), scroll);
 
@@ -1060,6 +1063,80 @@ void AdapterTest::toggleOutlineFollowing() {
     tree->collapseAll();
     action->trigger();
     QVERIFY(tree->isExpanded(tree->currentIndex().parent()));
+}
+
+void AdapterTest::outlineHighlightSetting() {
+    // The Settings preference controls only the highlight. Follow reading
+    // controls revealing and scrolling to the selected section.
+    QTemporaryDir temp;
+    const auto path = temp.filePath("highlight.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture(true, 6));
+    file.close();
+    auto &app = *application_;
+    auto *window = app.createWindow();
+    auto *tab = app.openFile(path, window);
+    auto *view = tab->view();
+    QTRY_VERIFY(view->isReady());
+    activateNativeWindow(window);
+    QTRY_VERIFY(window->isActiveWindow());
+    if (!tab->sidebarVisible()) tab->toggleSidebar();
+    auto *tree = tab->findChild<QTreeView *>();
+    QVERIFY(tree);
+    QVERIFY(tab->highlightsCurrentSection());
+    tab->setOutlineFollowsReading(false);
+
+    const auto branch = tree->model()->index(0, 0);
+    QVERIFY(branch.isValid());
+    QVERIFY(!tree->isExpanded(branch));
+    const int scroll = tree->verticalScrollBar()->value();
+    tab->restoreState(
+        {{1, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_COMPARE_WITH_TIMEOUT(tab->captureState().anchor.page, 1, 5000);
+    // The section is hidden inside a collapsed branch, so its deepest visible
+    // ancestor is highlighted without revealing the branch.
+    QTRY_COMPARE_WITH_TIMEOUT(tree->currentIndex().data().toString(),
+                              QString("Last section"), 5000);
+    QVERIFY2(!tree->isExpanded(branch),
+             "highlighting must not reveal a collapsed branch");
+    QCOMPARE(tree->verticalScrollBar()->value(), scroll);
+
+    // Expanding the branch makes the section visible, so it takes over the
+    // highlight.
+    tree->expand(branch);
+    QTRY_COMPARE_WITH_TIMEOUT(tree->currentIndex().data().toString(),
+                              QString("Second section"), 5000);
+    const int expandedScroll = tree->verticalScrollBar()->value();
+
+    // Turning the Settings preference off leaves the selection alone while
+    // the reading position moves. Re-enabling restores it immediately.
+    tab->setHighlightCurrentSection(false);
+    QVERIFY(!tab->highlightsCurrentSection());
+    tab->restoreState(
+        {{4, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_COMPARE_WITH_TIMEOUT(tab->captureState().anchor.page, 4, 5000);
+    QTest::qWait(50);
+    QCOMPARE(tree->currentIndex().data().toString(), QString("Second section"));
+    QVERIFY(tree->isExpanded(branch));
+    QCOMPARE(tree->verticalScrollBar()->value(), expandedScroll);
+
+    // Following reveals the current section without selecting it when the
+    // highlight preference is off. Take manual control of the selection
+    // first, then move to a section nested under a collapsed branch.
+    tree->setCurrentIndex(branch);
+    tree->collapseAll();
+    tab->setOutlineFollowsReading(true);
+    QVERIFY(tab->outlineFollowsReading());
+    tab->restoreState(
+        {{1, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_COMPARE_WITH_TIMEOUT(tab->captureState().anchor.page, 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(tree->isExpanded(branch), 5000);
+    QCOMPARE(tree->currentIndex(), branch);
+
+    tab->setHighlightCurrentSection(true);
+    QTRY_COMPARE_WITH_TIMEOUT(tree->currentIndex().data().toString(),
+                              QString("Second section"), 5000);
 }
 
 void AdapterTest::readingNavigation() {
