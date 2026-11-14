@@ -150,6 +150,97 @@ void AdapterTest::browseCursorAfterFill() {
     QVERIFY(NSCursor.currentCursor == NSCursor.IBeamCursor);
 }
 
+void AdapterTest::selectTextCursorAfterScroll_data() {
+    QTest::addColumn<double>("scale");
+    QTest::newRow("actual-size") << 1.0;
+    QTest::newRow("zoomed") << 1.5;
+}
+
+void AdapterTest::selectTextCursorAfterScroll() {
+    QFETCH(double, scale);
+    QString error;
+    auto revision = preparePdfDocumentBytes(fixture(false, 6), 1, error);
+    QVERIFY2(revision, qPrintable(error));
+    QWidget window;
+    resizeTestWindow(&window, 880, 700);
+    auto view = createPdfView();
+    auto *layout = new QVBoxLayout(&window);
+    layout->addWidget(view.get());
+    QVERIFY(view->attachRevision(revision, error));
+    showTestWindow(&window);
+    QTRY_VERIFY(view->isReady());
+    activateNativeWindow(&window);
+    view->restoreState(
+        {{0, {0, 0}}, {ZoomMode::Manual, scale}, AppearanceMode::Normal});
+    auto *pdf = native(view.get());
+    QTRY_VERIFY(previewSurface(pdf).hidden);
+    view->setPointerTool(PointerTool::SelectText);
+
+    const QPoint savedCursor = QCursor::pos();
+    auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
+    auto event = [&](NSEventType type, NSPoint point) {
+        return
+            [NSEvent mouseEventWithType:type
+                               location:point
+                          modifierFlags:0
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                            eventNumber:1
+                             clickCount:1
+                               pressure:1];
+    };
+    auto hover = [&](NSPoint point) {
+        const NSPoint screen = [pdf.window convertPointToScreen:point];
+        QCursor::setPos(qtPointFromScreenPoint(screen.x, screen.y));
+        QTest::qWait(20);
+        [pdf.window sendEvent:event(NSEventTypeMouseMoved, point)];
+        QTest::qWait(30);
+    };
+    PDFPage *page = [pdf.document pageAtIndex:0];
+    const NSRect letter = [page characterBoundsAtIndex:0];
+    const NSPoint original =
+        [pdf convertPoint:[pdf convertPoint:NSMakePoint(NSMidX(letter),
+                                                        NSMidY(letter))
+                                   fromPage:page]
+                   toView:nil];
+    hover(original);
+    QVERIFY(NSCursor.currentCursor == NSCursor.IBeamCursor);
+    // PDFKit can track a selection in a nested mouseDown event loop.
+    [NSApp postEvent:event(NSEventTypeLeftMouseUp, original) atStart:YES];
+    [NSApp sendEvent:event(NSEventTypeLeftMouseDown, original)];
+
+    NSScrollView *surface = scrollSurface(pdf);
+    NSView *document = surface.documentView;
+    const NSPoint documentPoint = [document convertPoint:original fromView:nil];
+    const double initialOffset = surface.contentView.bounds.origin.y;
+    for (int delta : {-60, 60}) {
+        const NSPoint screen = [pdf.window convertPointToScreen:original];
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, delta);
+        CGEventSetLocation(wheel, NSPointToCGPoint(screen));
+        [surface scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        QTest::qWait(300);
+        QVERIFY(!previewSurface(pdf).hidden);
+        const NSPoint displayed = [document convertPoint:documentPoint
+                                                  toView:nil];
+        if (delta < 0) {
+            QVERIFY(std::abs(displayed.y - original.y) > 30);
+            QVERIFY2(NSCursor.currentCursor != NSCursor.IBeamCursor,
+                     "scrolling must refresh the stationary pointer's cursor");
+            hover(original);
+            QVERIFY2(NSCursor.currentCursor != NSCursor.IBeamCursor,
+                     "the old text position must lose the I-beam");
+        }
+        hover(displayed);
+        QVERIFY2(
+            NSCursor.currentCursor == NSCursor.IBeamCursor,
+            "the I-beam must follow the displayed text in both directions");
+    }
+    QVERIFY(std::abs(surface.contentView.bounds.origin.y - initialOffset) < 1);
+}
+
 void AdapterTest::browseLinkCursor() {
     // Browse hovers with an open hand, a pointing hand over a link, and
     // grabs the page only while panning. Form fields are not links.

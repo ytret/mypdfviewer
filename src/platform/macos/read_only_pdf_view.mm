@@ -302,19 +302,20 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
         [self addCursorRect:self.visibleRect cursor:self.browseCursor];
 }
 - (void)setCursorForAreaOfInterest:(PDFAreaOfInterest)area {
-    if (_pointerTool == PointerTool::Browse)
-        [self refreshHoverArea];
-    else
-        [super setCursorForAreaOfInterest:area];
+    (void)area;
+    // PDFKit supplies an area from its frozen viewport. Both tools need the
+    // area at the displayed offset, including updates after a selection click.
+    [self refreshHoverArea];
 }
 - (void)setPreviewOffset:(preview::Point)preview {
     _previewOffset = preview;
     _havePreviewOffset = YES;
+    [self refreshHoverArea];
 }
 
 // PDFKit re-tests its area of interest only when that area changes, which is
-// no help when the page moves under a stationary pointer. Browse keeps its own
-// record of the pointer and re-tests whenever the viewport changes.
+// no help when the page moves under a stationary pointer. Keep our own
+// record of the pointer and re-test whenever the viewport changes.
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
 
@@ -371,7 +372,7 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     [self rememberHoverPoint:event];
     [super mouseMoved:event];
 
-    if (_pointerTool == PointerTool::Browse) [self refreshHoverArea];
+    [self refreshHoverArea];
 }
 - (NSPoint)displayedViewPoint:(NSPoint)point {
     auto provider = self.nativeOffsetProvider;
@@ -394,20 +395,20 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 // re-tests the area of interest when the mouse moves. Ask again once the native
 // viewport has caught up so the cursor never describes where the page was.
 - (void)refreshHoverArea {
-    if (_pointerTool != PointerTool::Browse) return;
-    NSPoint point = _hoverPoint;
-
-    if (!_haveHoverPoint) {
-        NSWindow *window = self.window;
-
-        if (!window.isKeyWindow) return;
-        point = [self convertPoint:window.mouseLocationOutsideOfEventStream
-                          fromView:nil];
-    }
-
+    NSWindow *window = self.window;
+    if (!window.isKeyWindow) return;
+    const NSPoint livePoint =
+        [self convertPoint:window.mouseLocationOutsideOfEventStream
+                  fromView:nil];
+    // A deferred viewport update must not reclaim another pane's cursor.
+    if (!NSPointInRect(livePoint, self.visibleRect)) return;
+    const NSPoint point = _haveHoverPoint ? _hoverPoint : livePoint;
     if (!NSPointInRect(point, self.visibleRect)) return;
     _hoverArea = [self displayedAreaOfInterestAtPoint:point];
-    [self updateBrowseCursor];
+    if (_pointerTool == PointerTool::Browse)
+        [self updateBrowseCursor];
+    else
+        [super setCursorForAreaOfInterest:_hoverArea];
 }
 - (BOOL)followLink:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
@@ -434,6 +435,7 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     return NO;
 }
 - (void)mouseDown:(NSEvent *)event {
+    [self rememberHoverPoint:event];
     if (self.focusIntent) self.focusIntent();
     self.consumedLink = NO;
 
@@ -473,15 +475,15 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     [self.scrollSurface reflectScrolledClipView:clip];
 }
 - (void)mouseDragged:(NSEvent *)event {
+    [self rememberHoverPoint:event];
     if (_pointerTool == PointerTool::Browse) {
-        [self rememberHoverPoint:event];
         [self panToEvent:event];
     } else if (!self.consumedLink)
         [super mouseDragged:event];
 }
 - (void)mouseUp:(NSEvent *)event {
+    [self rememberHoverPoint:event];
     if (_pointerTool == PointerTool::Browse) {
-        [self rememberHoverPoint:event];
         [self panToEvent:event];
         NSEvent *press = _panPress;
         [self cancelPan];
