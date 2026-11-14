@@ -12,6 +12,7 @@ class StateTest : public QObject {
         QTemporaryDir temp;
         StateStore store(temp.path());
         SessionState state;
+
         ReadingState reading{{{38, {.12, .7}},
                               {ZoomMode::Manual, 1.75},
                               AppearanceMode::FollowSystem},
@@ -27,6 +28,7 @@ class StateTest : public QObject {
         SavedTab a{QUuid::createUuid(), doc.id, reading, 40};
         SavedTab b{QUuid::createUuid(), doc.id, reading, 42};
         b.reading.view.appearance = AppearanceMode::Inverted;
+
         state.documents = {doc};
         state.windows = {
             {QUuid::createUuid(), {-200, 100, 1100, 900}, false, b.id, {a, b}},
@@ -37,6 +39,7 @@ class StateTest : public QObject {
         QVERIFY(error.isEmpty());
 
         auto restored = store.read(error);
+
         QVERIFY(error.isEmpty());
         QCOMPARE(StateStore::encode(restored), StateStore::encode(state));
         QCOMPARE(restored.documents.first().inode, doc.inode);
@@ -54,6 +57,7 @@ class StateTest : public QObject {
         QCOMPARE(QDir(temp.path()).entryList(QDir::Files),
                  QStringList{"state-v1.json"});
     }
+
     void recovery() {
         for (const auto &bytes :
              {QByteArray("broken JSON"), QByteArray("{\"schema\":2}"),
@@ -61,9 +65,11 @@ class StateTest : public QObject {
             QTemporaryDir temp;
             StateStore store(temp.path());
             QFile file(store.path());
+
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write(bytes);
             file.close();
+
             QString warning;
             QVERIFY(store.read(warning).windows.isEmpty());
             QVERIFY(!warning.isEmpty());
@@ -85,6 +91,7 @@ class StateTest : public QObject {
         SavedDocument d{
             QUuid::createUuid(), temp.filePath("x.pdf"), 0, 0, {}, 0};
         s.documents.append(d);
+
         auto root = QJsonDocument::fromJson(StateStore::encode(s)).object();
         auto documents = root["documents"].toArray();
         auto doc = documents[0].toObject();
@@ -94,6 +101,7 @@ class StateTest : public QObject {
         documents[0] = doc;
         root["documents"] = documents;
         QVERIFY(!StateStore::decode(QJsonDocument(root).toJson(), error));
+
         s.windows.append({QUuid::createUuid(),
                           {0, 0, 900, 700},
                           false,

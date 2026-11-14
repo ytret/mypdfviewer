@@ -10,6 +10,7 @@ namespace {
 class CountingDelegate final : public QStyledItemDelegate {
   public:
     mutable int measurements = 0;
+
     QSize sizeHint(const QStyleOptionViewItem &option,
                    const QModelIndex &index) const override {
         ++measurements;
@@ -26,6 +27,7 @@ class OutlineTreeTest : public QObject {
         QModelIndexList expanded;
         constexpr int branches = 120;
         constexpr int children = 20;
+
         for (int i = 0; i < branches; ++i) {
             auto *branch = new QStandardItem(QString("Section %1").arg(i));
             for (int j = 0; j < children; ++j)
@@ -33,6 +35,7 @@ class OutlineTreeTest : public QObject {
             model.appendRow(branch);
             expanded.append(branch->index());
         }
+
         CountingDelegate delegate;
         OutlineTree tree;
         tree.setModel(&model);
@@ -58,6 +61,7 @@ class OutlineTreeTest : public QObject {
         QVERIFY2(delegate.measurements < branches * (children + 1) * 4,
                  qPrintable(
                      QString("Measured %1 titles").arg(delegate.measurements)));
+
         for (const auto &index : expanded)
             QVERIFY(tree.isExpanded(index));
         QCOMPARE(tree.header()->sectionResizeMode(0),
@@ -68,6 +72,7 @@ class OutlineTreeTest : public QObject {
         // Replacement also clears old states and recomputes a narrower width.
         tree.restoreExpansion({});
         QCoreApplication::processEvents();
+
         for (const auto &index : expanded)
             QVERIFY(!tree.isExpanded(index));
         QVERIFY(tree.columnWidth(0) < expandedWidth);

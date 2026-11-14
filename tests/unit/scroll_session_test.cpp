@@ -1,6 +1,9 @@
 #include "scroll_session.h"
+
 #include <QtTest>
+
 using namespace preview;
+
 class ScrollTest : public QObject {
     Q_OBJECT
   private slots:
@@ -29,11 +32,13 @@ class ScrollTest : public QObject {
         QVERIFY(geometry.clamp({-5, 2000}, {1000, 700}) == (Point{0, 750}));
         QVERIFY(aligned({1.24, 2.76}, 2) == (Point{1, 3}));
     }
+
     void pauseRestart() {
         ScrollSession s;
 
         s.input({0, 100}, 0);
         const auto gen = s.generation();
+
         s.stop();
         QCOMPARE(s.state(), State::Settling);
         s.input({0, 105}, 50);
@@ -51,6 +56,7 @@ class ScrollTest : public QObject {
         QVERIFY(s.demand()); // A non-scroll demand ends active scrolling under
                              // cover.
     }
+
     void retryAndFailure() {
         ScrollSession s;
         s.invalidate(1, 1, {0, 200});
@@ -90,6 +96,7 @@ class ScrollTest : public QObject {
         QCOMPARE(s.state(), State::PreviewIdle);
         QVERIFY(s.handoffFailed());
         QCOMPARE(failures, 1);
+
         ready = true;
         sync.poll(802);
         QCOMPARE(s.state(), State::PreviewIdle);
@@ -100,6 +107,7 @@ class ScrollTest : public QObject {
         QCOMPARE(s.state(), State::Settled);
         QCOMPARE(attempts, QList<bool>({false, true, false, true, false}));
     }
+
     void staleAttempt() {
         ScrollSession s;
 
@@ -118,6 +126,7 @@ class ScrollTest : public QObject {
         QVERIFY(!s.settle(*retry));
         QVERIFY(s.settle(*fresh));
     }
+
     void interruptedMove() {
         ScrollSession s;
         int completions = 0;
@@ -128,14 +137,17 @@ class ScrollTest : public QObject {
         QVERIFY(sync.demand(0));
         sync.poll(2);
         sync.poll(3);
+
         QCOMPARE(completions, 0);
         QCOMPARE(s.state(), State::Scrolling);
         QVERIFY(s.offset() == (Point{0, 700}));
     }
+
     void cancellation() {
         for (int action = 0; action < 5; ++action) {
             ScrollSession s;
             s.invalidate(1, 1, {2, 300});
+
             int completions = 0;
             SyncController sync(
                 s, [](Point, bool) {}, [] { return true; },

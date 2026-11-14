@@ -10,6 +10,7 @@ class NavigationTest : public QObject {
         PdfDocument document(1, {}, {"i", "ii", "20", "same", "same", "D1-123"},
                              {});
         QString error;
+
         QCOMPARE(document.resolvePage("20", error), std::optional<int>(2));
         QCOMPARE(document.resolvePage("#2", error), std::optional<int>(1));
         QCOMPARE(document.resolvePage("3", error), std::optional<int>(2));
@@ -26,6 +27,7 @@ class NavigationTest : public QObject {
         QVERIFY(document.resolvePage("#5", error));
         QVERIFY(error.isEmpty());
     }
+
     void hierarchy() {
         Destination start{{0, {}}, {}}, end{{3, {0, .2}}, {}};
         auto revision = std::make_shared<PdfDocument>(
@@ -52,12 +54,14 @@ class NavigationTest : public QObject {
         QCOMPARE(filter.index(0, 0, parent).data().toString(),
                  QString("Needle [literal]"));
         QCOMPARE(filter.parent(filter.index(0, 0, parent)), parent);
+
         filter.setFilterFixedString("Parent");
         QCOMPARE(filter.rowCount(filter.index(0, 0)), 0);
         filter.setFilterFixedString("missing");
         QCOMPARE(filter.rowCount(), 0);
         filter.setFilterFixedString("");
         QCOMPARE(filter.rowCount(), 2);
+
         QCOMPARE(model.section({3, {0, .4}}).data().toString(),
                  QString("Needle [literal]"));
         QCOMPARE(model.section({1, {0, .5}}).data().toString(),
@@ -66,14 +70,17 @@ class NavigationTest : public QObject {
         auto empty = std::make_shared<PdfDocument>(
             2, QByteArray{}, QVector<QString>{"1"}, QVector<OutlineNode>{});
         OutlineModel emptyModel(empty);
+
         QCOMPARE(emptyModel.rowCount(), 0);
         QVERIFY(!emptyModel.section({0, {}}).isValid());
     }
+
     void shortenedHistory() {
         NavigationHistory history;
         ViewState valid{
             {1, {0, .37}}, {ZoomMode::Manual, 1.4}, AppearanceMode::Normal};
         ViewState removed{{3, {0, .5}}, {}, AppearanceMode::Normal};
+
         history.record(valid);
         history.record(removed);
         history.back(valid); // Invalid entry now occupies Forward's departure.
@@ -82,17 +89,20 @@ class NavigationTest : public QObject {
 
         QVERIFY(!history.canForward());
         auto back = history.back(valid);
+
         QVERIFY(back);
         QCOMPARE(back->anchor.page, 1);
         QCOMPARE(back->anchor.position.y(), .37);
         QVERIFY(!history.canBack());
     }
+
     void history() {
         NavigationHistory history;
         ViewState first{
             {0, {0, .37}}, {ZoomMode::Manual, 1.4}, AppearanceMode::Inverted};
         ViewState scrolled{
             {2, {0, .63}}, {ZoomMode::FitPage, .8}, AppearanceMode::Normal};
+
         QVERIFY(!history.back(first));
         history.record(first);
         auto restored = history.back(scrolled);
@@ -109,6 +119,7 @@ class NavigationTest : public QObject {
         QCOMPARE(forward->zoom.mode, ZoomMode::FitPage);
 
         history.back(scrolled);
+
         auto independent = history;
         history.record(first);
         QVERIFY(!history.canForward());

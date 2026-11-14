@@ -20,15 +20,18 @@
 
 namespace {
 int preparedSettings = 0;
+
 void prepared(QWidget *window) {
     if (qobject_cast<SettingsWindow *>(window)) ++preparedSettings;
 }
+
 SettingsWindow *settingsWindow() {
     for (auto *widget : QApplication::topLevelWidgets())
         if (auto *window = qobject_cast<SettingsWindow *>(widget))
             return window;
     return nullptr;
 }
+
 void writeBytes(const QString &path, const QByteArray &bytes) {
     QFile file(path);
     QVERIFY(file.open(QIODevice::WriteOnly));
@@ -43,6 +46,7 @@ class SettingsTest : public QObject {
         QTemporaryDir a, b;
         SettingsStore store(a.path()), isolated(b.path());
         QString error;
+
         const auto defaults = store.read(error);
         QVERIFY(error.isEmpty());
         QVERIFY(defaults.reopenSession && defaults.restoreReadingState);
@@ -50,12 +54,14 @@ class SettingsTest : public QObject {
         QCOMPARE(defaults.customZoomPercent, 100);
         QCOMPARE(defaults.pageColors, AppearanceMode::FollowSystem);
         QVERIFY(defaults.showContents && defaults.followReading);
+
         AppSettings s{
             false, false, ZoomMode::Manual, 237, AppearanceMode::Inverted,
             false, false};
         QVERIFY(store.write(s, error));
         QCOMPARE(store.read(error), s);
         QCOMPARE(isolated.read(error), defaults);
+
         s.customZoomPercent = 1000;
         QVERIFY(store.write(s, error));
         QCOMPARE(store.read(error), s);
@@ -85,14 +91,17 @@ class SettingsTest : public QObject {
             QVERIFY(
                 !SettingsStore::decode(QJsonDocument(invalid).toJson(), error));
         }
+
         for (const auto &bytes :
              {QByteArray("broken"), QByteArray("{\"schema\":2}")}) {
             writeBytes(store.path(), bytes);
             SettingsStore bad(a.path());
+
             QCOMPARE(bad.read(error), defaults);
             QVERIFY(!error.isEmpty());
             QVERIFY(!bad.writable());
             QVERIFY(!bad.write(s, error));
+
             QFile file(bad.path());
             QVERIFY(file.open(QIODevice::ReadOnly));
             QCOMPARE(file.readAll(), bytes);
@@ -103,10 +112,12 @@ class SettingsTest : public QObject {
         QTemporaryDir temp;
         SettingsStore store(temp.path());
         QString error;
+
         // A nonempty directory at the destination forces atomic commit to fail.
         QVERIFY(QDir().mkpath(store.path()));
         const auto sentinel = store.path() + "/original";
         writeBytes(sentinel, "preserve me");
+
         QVERIFY(!store.write({}, error));
         QVERIFY(!error.isEmpty());
         QFile file(sentinel);
@@ -120,6 +131,7 @@ class SettingsTest : public QObject {
     void startup_data() {
         QTest::addColumn<bool>("session");
         QTest::addColumn<bool>("reading");
+
         for (bool session : {false, true})
             for (bool reading : {false, true})
                 QTest::newRow(
@@ -129,6 +141,7 @@ class SettingsTest : public QObject {
     void startup() {
         QFETCH(bool, session);
         QFETCH(bool, reading);
+
         QTemporaryDir temp;
         SettingsStore settings(temp.path());
         AppSettings s{
@@ -136,6 +149,7 @@ class SettingsTest : public QObject {
             false,   false};
         QString error;
         QVERIFY(settings.write(s, error));
+
         ReadingState remembered{
             {{7, {.2, .3}}, {ZoomMode::FitPage, 1}, AppearanceMode::Inverted},
             {{"visible", true},
@@ -163,6 +177,7 @@ class SettingsTest : public QObject {
             QUuid::createUuid(), {20, 20, 760, 650}, false, t2.id, {t, t2}};
         StateStore state(temp.path());
         QVERIFY(state.write({{d, closed}, {w}}, error));
+
         ApplicationController app;
         app.startPersistence(temp.path());
         QCOMPARE(app.settings(), s);
@@ -179,6 +194,7 @@ class SettingsTest : public QObject {
             QVERIFY(
                 tab->captureReading().sidebar["filter"].toString().isEmpty());
         };
+
         if (session) {
             QCOMPARE(window->id(), w.id);
             QCOMPARE(window->geometry(), w.geometry);
@@ -191,6 +207,7 @@ class SettingsTest : public QObject {
                 for (auto *tab : window->tabs())
                     verifyFresh(tab);
         }
+
         // Explicit requests select an existing tab or restore a closed
         // document.
         auto *explicitTab = app.openFile(d.path);
@@ -199,6 +216,7 @@ class SettingsTest : public QObject {
             QCOMPARE(explicitTab->captureState().anchor.page, session ? 4 : 7);
         else
             verifyFresh(explicitTab);
+
         auto *closedTab = app.openFile(closed.path);
         if (reading) {
             QCOMPARE(closedTab->captureState().anchor.page, 7);
@@ -209,7 +227,9 @@ class SettingsTest : public QObject {
                      QString("remembered"));
         } else
             verifyFresh(closedTab);
+
         verifyFresh(app.openFile(temp.filePath("fresh.pdf")));
+
         auto changed = closedTab->captureReading();
         changed.view.anchor.page = 12;
         closedTab->restoreReading(changed);
@@ -219,6 +239,7 @@ class SettingsTest : public QObject {
         QCOMPARE(closedTab->captureState().anchor.page, 12);
         QCOMPARE(app.openFile(closed.path), closedTab);
         QCOMPARE(closedTab->captureState().anchor.page, 12);
+
         // Changing restoration policy itself never deletes stored reading
         // history.
         QCOMPARE(state.read(error).documents.size(), 2);
@@ -230,25 +251,31 @@ class SettingsTest : public QObject {
         ApplicationController app;
         app.startPersistence(temp.path());
         preparedSettings = 0;
+
         window_preparation::setHook(prepared);
         app.showSettings();
         window_preparation::setHook(nullptr);
         auto *window = settingsWindow();
         QVERIFY(window);
         QCoreApplication::processEvents();
+
         for (auto *label : window->findChildren<QLabel *>())
             if (label->wordWrap() && label->isVisible())
                 QVERIFY(label->height() >=
                         label->heightForWidth(label->width()));
+
         QVERIFY(!window->parentWidget());
         QVERIFY(!window->isModal());
         QCOMPARE(preparedSettings, 1);
+
         auto *zoom = window->findChild<QComboBox *>("zoom");
         auto *percent = window->findChild<QSpinBox *>("customZoomPercent");
         QVERIFY(!percent->isVisible());
+
         zoom->setCurrentIndex(2);
         QVERIFY(percent->isVisible());
         percent->setValue(235);
+
         auto *contents = window->findChild<QCheckBox *>("showContents");
         auto *follow = window->findChild<QCheckBox *>("followReading");
         contents->setChecked(false);
@@ -258,20 +285,25 @@ class SettingsTest : public QObject {
         window->findChild<QCheckBox *>("restoreReadingState")
             ->setChecked(false);
         window->findChild<QComboBox *>("pageColors")->setCurrentIndex(2);
+
         QCOMPARE(app.settings(),
                  (AppSettings{false, false, ZoomMode::Manual, 235,
                               AppearanceMode::Inverted, false, false}));
+
         SettingsStore store(temp.path());
         QString error;
         QCOMPARE(store.read(error), app.settings());
+
         zoom->setCurrentIndex(0);
         QVERIFY(!percent->isVisible());
         QCOMPARE(app.settings().customZoomPercent, 235);
+
         app.showSettings();
         QCOMPARE(settingsWindow(), window);
         window->close();
         app.showSettings();
         QCOMPARE(settingsWindow(), window);
+
         app.windows().first()->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY(window->isVisible());
@@ -287,14 +319,17 @@ class SettingsTest : public QObject {
         app.showSettings();
         auto *window = settingsWindow();
         QVERIFY(window);
+
         QTRY_VERIFY(window->isActiveWindow());
         auto *zoom = window->findChild<QComboBox *>("zoom");
         zoom->setFocus();
         QTRY_VERIFY(zoom->hasFocus());
+
         QTest::keySequence(zoom, QKeySequence(QKeySequence::Close));
         QTRY_VERIFY(!window->isVisible());
         QVERIFY(documentWindow->isVisible());
         QCOMPARE(app.windows().size(), 1);
+
         app.showSettings();
         QCOMPARE(settingsWindow(), window);
         QVERIFY(window->isVisible());
@@ -308,18 +343,22 @@ class SettingsTest : public QObject {
         auto *window = settingsWindow();
         const auto path = temp.filePath("settings-v1.json");
         QVERIFY(QDir().mkpath(path));
+
         auto *box = window->findChild<QCheckBox *>("showContents");
         box->setChecked(false);
         QVERIFY(!app.settings().showContents);
+
         auto *error = window->findChild<QLabel *>("settingsError");
         auto *retry = window->findChild<QPushButton *>("retrySettings");
         QVERIFY(error->isVisible());
         QVERIFY(error->text().contains("Could not save settings"));
         QVERIFY(retry->isVisible());
+
         QVERIFY(QDir(path).removeRecursively());
         retry->click();
         QVERIFY(!error->isVisible());
         QVERIFY(!retry->isVisible());
+
         QString warning;
         QVERIFY(!SettingsStore(temp.path()).read(warning).showContents);
     }
@@ -328,6 +367,7 @@ class SettingsTest : public QObject {
         QTemporaryDir temp;
         const auto path = temp.filePath("settings-v1.json");
         writeBytes(path, "broken settings");
+
         ApplicationController app;
         app.startPersistence(temp.path());
         app.showSettings();
@@ -335,11 +375,13 @@ class SettingsTest : public QObject {
         QVERIFY(window->findChild<QLabel *>("settingsError")->isVisible());
         QVERIFY(
             !window->findChild<QPushButton *>("retrySettings")->isVisible());
+
         window->findChild<QCheckBox *>("showContents")->setChecked(false);
         QVERIFY(!app.settings().showContents);
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QByteArray("broken settings"));
+
         QVERIFY(app.checkpoint()); // A bad preference file cannot block
                                    // checkpoints.
         QVERIFY(QFile::exists(temp.filePath("state-v1.json")));
@@ -351,6 +393,7 @@ class SettingsTest : public QObject {
         app.startPersistence(temp.path());
         auto *window = app.windows().first();
         int count = 0;
+
         // Check both document and fallback menus, including native
         // role/shortcut.
         for (auto *widget : QApplication::topLevelWidgets()) {
@@ -371,7 +414,9 @@ class SettingsTest : public QObject {
                 }
             }
         }
+
         QCOMPARE(count, 2);
+
 #ifdef Q_OS_LINUX
         settingsWindow()->close();
         window->activateWindow();
