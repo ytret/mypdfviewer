@@ -683,10 +683,37 @@ void AdapterTest::middleZoomPixelHandoff() {
     resizeTestWindow(window, 1095, 923);
     activateNativeWindow(window);
     auto *pdf = native(tab->view());
+    // A WindowServer capture can still show the frame from before the
+    // handoff even after the app has hidden the preview. Require consecutive
+    // identical frames so a transition captured under load is not compared
+    // against the opposite surface.
+    auto settledSnapshot = [](NSView *view) {
+        QImage image;
+        int stable = 0;
+        for (int attempt = 0; attempt < 12; ++attempt) {
+            const QImage next = snapshot(view);
+            if (next.isNull()) continue;
+            stable = !image.isNull() && next == image ? stable + 1 : 0;
+            image = next;
+            if (stable >= 2) break;
+            QTest::qWait(50);
+        }
+        return image;
+    };
+    const QString zoomFilter = qEnvironmentVariable("MYPDFVIEWER_TEST_ZOOM");
+    const QString invertedFilter =
+        qEnvironmentVariable("MYPDFVIEWER_TEST_INVERTED");
     for (bool inverted : {false, true}) {
+        if (!invertedFilter.isEmpty() &&
+            invertedFilter !=
+                (inverted ? QStringLiteral("1") : QStringLiteral("0")))
+            continue;
         tab->setAppearance(inverted ? AppearanceMode::Inverted
                                     : AppearanceMode::Normal);
         for (double initial : {1.137, 1.82, 2.97}) {
+            if (!zoomFilter.isEmpty() &&
+                std::abs(initial - zoomFilter.toDouble()) > 1e-9)
+                continue;
             QVERIFY(tab->navigate(
                 {{25, {.1, .2}}, ZoomState{ZoomMode::Manual, initial}}));
             QVERIFY(waitForPreviewHidden(pdf));
@@ -730,11 +757,20 @@ void AdapterTest::middleZoomPixelHandoff() {
             QTRY_VERIFY(ready());
             QCOMPARE(pdf.scaleFactor, initial);
             QTest::qWait(100);
-            const QImage preview = snapshot(pdf.superview);
+            const QImage preview = settledSnapshot(pdf.superview);
+            auto *probe = [PdfReadinessProbe probeWithView:pdf];
+            const NSRect composed =
+                [pdf.superview convertRect:[(ResizePreview *)zoomPreview
+                                               frameForPageAtIndex:25]
+                                  fromView:zoomPreview];
             mouse(NSEventTypeOtherMouseUp, 37);
             QVERIFY(waitForPreviewHidden(pdf));
             QTest::qWait(150);
-            const QImage nativeImage = snapshot(pdf.superview);
+            const QImage nativeImage = settledSnapshot(pdf.superview);
+            const NSRect after = [pdf.superview.layer
+                convertRect:[probe displayRectForPage:[pdf.document
+                                                          pageAtIndex:25]]
+                  fromLayer:pdf.layer];
             QCOMPARE(preview.size(), nativeImage.size());
             const QRect region = nativeImage.rect().adjusted(80, 80, -80, -80);
             QPoint displacement;
@@ -752,9 +788,29 @@ void AdapterTest::middleZoomPixelHandoff() {
                         displacement = QPoint(dx, dy);
                     }
                 }
+            const double area = region.width() * region.height();
+            const double pageDelta =
+                std::hypot(after.origin.x - composed.origin.x,
+                           after.origin.y - composed.origin.y) *
+                pdf.window.backingScaleFactor;
             qInfo() << "Middle zoom handoff" << initial << inverted
-                    << displacement
-                    << best / (region.width() * region.height());
+                    << displacement << best / area << pageDelta;
+            // PDFKit quantizes page layers to backing pixels, so the native
+            // page can land one pixel away from the composed preview even
+            // though the frames differ by less than a device pixel. Accept
+            // only an exact one-pixel shift whose pixels then match and whose
+            // page origin stayed within that single pixel.
+            const bool exact = displacement == QPoint();
+            const bool quantized = std::abs(displacement.x()) <= 1 &&
+                                   std::abs(displacement.y()) <= 1 &&
+                                   best <= area * 1e-6 && pageDelta <= 1.0;
+            QVERIFY2(exact || quantized,
+                     qPrintable(QString("Zoom release moved the page by %1,%2 "
+                                        "pixels (error %3, page delta %4)")
+                                    .arg(displacement.x())
+                                    .arg(displacement.y())
+                                    .arg(best / area)
+                                    .arg(pageDelta)));
             const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
             if (!output.isEmpty()) {
                 QDir().mkpath(output);
@@ -765,7 +821,6 @@ void AdapterTest::middleZoomPixelHandoff() {
                 preview.save(prefix + "-preview.png");
                 nativeImage.save(prefix + "-native.png");
             }
-            QCOMPARE(displacement, QPoint());
             int comparedLines = 0;
             for (int line = 0; line < 60; ++line) {
                 const double baseline = 750.0 - line * 10.125;
@@ -800,12 +855,15 @@ void AdapterTest::middleZoomPixelHandoff() {
                         }
                     }
                 QVERIFY2(
-                    lineOffset == QPoint(),
+                    lineOffset == displacement,
                     qPrintable(
-                        QString("Zoom release shifted line %1 by %2,%3 pixels")
+                        QString("Zoom release shifted line %1 by %2,%3 pixels "
+                                "relative to the page shift %4,%5")
                             .arg(line)
                             .arg(lineOffset.x())
-                            .arg(lineOffset.y())));
+                            .arg(lineOffset.y())
+                            .arg(displacement.x())
+                            .arg(displacement.y())));
             }
             QVERIFY(comparedLines > 0);
         }
