@@ -129,5 +129,4 @@ never store PDF data or reading positions.
   saved Contents expansion.
 
 Tests use temporary application-data directories and never the user's saved
-state. Manual quit/relaunch and theme checks are in the
-[release checklist](../guides/release-checklist.md).
+state. Manual quit/relaunch and theme checks remain manual.

@@ -213,5 +213,5 @@ Platform limits and open gaps are kept with the design they belong to:
   [opening](../architecture/macos/opening.md).
 - Linux rendering, selection, and platform limits:
   [Linux adapter](../architecture/linux/adapter.md).
-- Physical input, momentum, and visual comparisons with Preview are manual
-  checks; see [release checklist](../guides/release-checklist.md).
+- Physical input, momentum, and visual comparisons with Preview remain manual
+  checks.

@@ -157,5 +157,3 @@ variables configure the test harness only; they never select a production scroll
 or rendering path. The pixel and performance methodology is documented in
 [macOS rendering](../architecture/macos/rendering.md) and
 [macOS scrolling](../architecture/macos/scrolling.md).
-
-Manual acceptance checks are in [release-checklist.md](release-checklist.md).

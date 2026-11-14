@@ -349,5 +349,4 @@ Automated on macOS (interactive suite):
 The pixel checks compare backing-resolution captures against the same page drawn
 with `PDFPage drawWithBox:`, allow at most one integer pixel of registration per
 axis, and require mean RGB error below 1/255. Manual scrolling, momentum,
-Selection/copy, links, and Preview comparisons are in the
-[release checklist](../../guides/release-checklist.md).
+selection/copy, links, and Preview comparisons remain manual checks.

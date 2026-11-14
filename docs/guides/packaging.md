@@ -1,8 +1,33 @@
 # macOS packaging and release build
 
-Layer: guide. Describes the release build, dependency notices, bundle
-verification, and outputs. Acceptance checks run against the packaged app are in
-[release-checklist.md](release-checklist.md).
+Layer: guide. Describes the commands that build the app bundle, the release
+script, dependency notices, bundle verification, and outputs.
+
+## Build the app bundle
+
+```sh
+# 1. Build the Release binary (Qt 6.8+ on PATH or via CMAKE_PREFIX_PATH).
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qtbase \
+  -DMYPDFVIEWER_VERSION=v3 -DMYPDFVIEWER_BUILD_NUMBER=15
+cmake --build build --parallel
+
+# 2. Fetch the pinned license/notice sources once (needs network access).
+python3 scripts/prepare-notice-sources.py build-notice-sources
+
+# 3. Deploy Qt, collect notices, ad-hoc sign, and verify.
+scripts/package-macos.sh build "My PDF Viewer.app" build-notice-sources
+```
+
+The result is a standalone `My PDF Viewer.app` that runs on macOS 15+ without Qt
+or the development shell installed. The output path must not already exist;
+override `MACDEPLOYQT` when `macdeployqt` is not on PATH. The script deploys
+Cocoa and its dependencies, removes development-only library IDs and rpaths,
+includes the Cocoa platform and macOS style plugins so Qt controls keep their
+native appearance, ad-hoc signs, and verifies that every Mach-O dependency
+resolves inside the bundle or in macOS. It does not perform release signing or
+notarization.
 
 ## Toolchain
 
@@ -41,8 +66,7 @@ never overwritten. After a failed run, keep its logs and rerun with another
    dependency.
 5. Launch a relocated copy with an environment containing no Qt/DYLD/Nix settings
    and confirm the loaded Qt comes from that copy.
-6. Write the testing guide (from [release-checklist.md](release-checklist.md)),
-   manifest, archive, checksums, and logs.
+6. Write the manifest, archive, checksums, and logs.
 
 The script never commits or tags. Builds are reproducible from the documented
 inputs and commands, not claimed byte-for-byte deterministic across toolchains or
@@ -72,18 +96,12 @@ collection can identify every deployed dependency.
 
 ## Packaging an existing build
 
-For a smoke bundle or an already tested build:
+`scripts/package-macos.sh` accepts any build directory, so an already tested or
+debug build can be wrapped without a full release run:
 
 ```sh
 scripts/package-macos.sh build-native /tmp/My\ PDF\ Viewer.app build-notice-sources
 ```
-
-The output path must not already exist; override `MACDEPLOYQT` if needed. The
-script deploys Cocoa and dependent libraries, removes development-only library
-IDs and rpaths, ad-hoc signs, and verifies that every Mach-O dependency resolves
-inside the bundle or in macOS. It does not perform release signing or
-notarization. Packaging includes the Cocoa platform and macOS style plugins so
-standalone Qt controls keep their native appearance.
 
 The relocated bundle must launch outside the development shell and display a
 document. The Nix development shell remains available for development, but the
@@ -102,7 +120,6 @@ For `--output-dir build-release/<version>/`:
 - `logs/`: build, test, large-document, sustained-scroll, package, and relocated
   launch evidence.
 - `relocated-launch.json`: clean-environment launch and loaded bundle libraries.
-- `TESTING.md`: the manual acceptance guide for this build.
 
 ## Signing policy
 

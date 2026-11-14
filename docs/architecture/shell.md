@@ -130,5 +130,4 @@ The shared shell is covered by:
 - `settings` (offscreen): preference storage, startup policy, and control
   binding.
 
-Manual checks for menus, focus, and display sizing are listed in the
-[release checklist](../guides/release-checklist.md).
+Manual checks for menus, focus, and display sizing remain manual.

@@ -89,5 +89,4 @@ associated tabs. The application never serializes or writes PDFs.
 - `linux_adapter`: invalid revisions and shell reload recovery.
 
 All fixtures are temporary copies; tests never use user documents or saved state.
-Manual replacement-workflow checks are in the
-[release checklist](../guides/release-checklist.md).
+Manual replacement-workflow checks remain manual.

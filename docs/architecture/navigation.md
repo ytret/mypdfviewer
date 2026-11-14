@@ -114,5 +114,4 @@ Cmd+Shift+[/] tab selection.
 - `linux_adapter`: bookmarks, page entry, internal links, and selection behavior
   through the Qt PDF adapter.
 
-Manual reading, cross-reference, and large-manual checks are in the
-[release checklist](../guides/release-checklist.md).
+Manual reading, cross-reference, and large-manual checks remain manual.

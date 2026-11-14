@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import platform
 import plistlib
-import shutil
 import subprocess
 import sys
 
@@ -122,7 +121,6 @@ def main():
             output / "relocated-launch.json",
         ],
     )
-    shutil.copyfile(ROOT / "docs/guides/release-checklist.md", output / "TESTING.md")
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     paths = capture("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(
         "\0"

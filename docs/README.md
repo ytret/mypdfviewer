@@ -10,7 +10,7 @@ notes, and the guides use all of them.
 | Product | What the app is, what it will not do, which decisions are settled | [product/](product/scope.md) |
 | Shared architecture | How the portable shell and its services fit together | [architecture/](architecture/overview.md) |
 | Platform | How macOS/PDFKit and Linux/Qt PDF implement the adapter, rendering, and scroll behavior | [architecture/macos/](architecture/macos/adapter.md), [architecture/linux/](architecture/linux/adapter.md) |
-| Guides | How to build, test, package, and accept a release | [guides/](guides/testing.md) |
+| Guides | How to build, test, and package the app | [guides/packaging.md](guides/packaging.md) |
 
 ## Map
 
@@ -29,8 +29,7 @@ notes, and the guides use all of them.
 | [architecture/macos/opening.md](architecture/macos/opening.md) | Large-document metadata extraction and opening performance. |
 | [architecture/linux/adapter.md](architecture/linux/adapter.md) | Qt PDF adapter, Linux rendering, limits, and the resize benchmark. |
 | [guides/testing.md](guides/testing.md) | Test suites, the interactive macOS build, display selection, and interruption caveats. |
-| [guides/packaging.md](guides/packaging.md) | macOS release script, dependency notices, bundle verification, and outputs. |
-| [guides/release-checklist.md](guides/release-checklist.md) | Manual acceptance checks to run against a packaged build. |
+| [guides/packaging.md](guides/packaging.md) | Commands that build and package the macOS app bundle, the release script, dependency notices, and verification. |
 
 ## Conventions
 
