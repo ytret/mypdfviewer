@@ -18,6 +18,8 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view);
             inverted:(BOOL)inverted
           generation:(std::uint64_t)generation
          towardFirst:(BOOL)towardFirst;
+// Capture line highlights in page-relative coordinates, independent of scroll.
+- (void)updateSelectionFromView:(PDFView *)view;
 - (void)setHandoffFailed:(BOOL)failed;
 - (void)purgeRasterCache;
 // Displayed page bounds in this surface's top-left coordinates.

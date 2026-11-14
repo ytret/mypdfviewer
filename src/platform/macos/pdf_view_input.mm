@@ -175,6 +175,7 @@ void MacPdfView::finishGestureZoom() {
     session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
     setLogicalOffset(offset);
     [preview_ setPageLayouts:std::move(layouts)];
+    [preview_ updateSelectionFromView:view_];
     updateNativeAppearance();
     refreshPreview();
     sync_->demand(now());

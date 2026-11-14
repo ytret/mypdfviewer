@@ -76,6 +76,9 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     preview::Point _offset;
     NSUInteger _renderedCrops;
     BOOL _failed;
+    NSMutableDictionary<NSNumber *, NSMutableArray<NSValue *> *>
+        *_selectionRects;
+    NSMutableDictionary<NSNumber *, NSArray<CALayer *> *> *_selectionLayers;
     dispatch_source_t _memoryPressure;
 }
 - (instancetype)initWithFrame:(NSRect)frame revision:(PdfRevision)revision {
@@ -91,6 +94,8 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         _pages = [NSMutableDictionary new];
         _tiles = [NSMutableDictionary new];
         _tileWanted = [NSMutableDictionary new];
+        _selectionRects = [NSMutableDictionary new];
+        _selectionLayers = [NSMutableDictionary new];
         _memoryPressure = dispatch_source_create(
             DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
             DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
@@ -147,6 +152,82 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         [self dropTilesForPage:index];
     [_tiles removeAllObjects];
     [_tileWanted removeAllObjects];
+}
+// Store each line separately so multiline selections do not fill the space
+// between lines or columns. PDFView's conversion handles crop boxes and page
+// rotation before normalizing into the preview's top-left page coordinates.
+- (void)updateSelectionFromView:(PDFView *)view {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSArray<CALayer *> *layers in _selectionLayers.allValues)
+        for (CALayer *layer in layers)
+            [layer removeFromSuperlayer];
+    [_selectionLayers removeAllObjects];
+    [_selectionRects removeAllObjects];
+    for (PDFSelection *line in view.currentSelection.selectionsByLine) {
+        for (PDFPage *page in line.pages) {
+            const NSRect paper =
+                [view convertRect:[page boundsForBox:view.displayBox]
+                         fromPage:page];
+            const NSRect selected = NSIntersectionRect(
+                paper, [view convertRect:[line boundsForPage:page]
+                                fromPage:page]);
+            if (NSIsEmptyRect(paper) || NSIsEmptyRect(selected)) continue;
+            const NSRect normalized =
+                NSMakeRect((NSMinX(selected) - NSMinX(paper)) / NSWidth(paper),
+                           (view.isFlipped ? NSMinY(selected) - NSMinY(paper)
+                                           : NSMaxY(paper) - NSMaxY(selected)) /
+                               NSHeight(paper),
+                           NSWidth(selected) / NSWidth(paper),
+                           NSHeight(selected) / NSHeight(paper));
+            NSNumber *index = @([view.document indexForPage:page]);
+            if (!_selectionRects[index])
+                _selectionRects[index] = [NSMutableArray new];
+            [_selectionRects[index]
+                addObject:[NSValue valueWithRect:normalized]];
+        }
+    }
+    [self updateSelectionLayers];
+    [CATransaction commit];
+}
+- (void)updateSelectionLayers {
+    for (NSNumber *index in _selectionLayers.allKeys) {
+        if (_pages[index]) continue;
+        for (CALayer *layer in _selectionLayers[index])
+            [layer removeFromSuperlayer];
+        [_selectionLayers removeObjectForKey:index];
+    }
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+      // Translucency keeps the glyphs readable over both normal and inverted
+      // page rasters. Highlights stay above sharp tiles as those arrive.
+      NSColor *color =
+          [NSColor.selectedTextBackgroundColor colorWithAlphaComponent:.35];
+      for (NSNumber *index in self->_pages) {
+          NSArray<NSValue *> *rects = self->_selectionRects[index];
+          if (!rects.count) continue;
+          NSArray<CALayer *> *layers = self->_selectionLayers[index];
+          if (!layers) {
+              NSMutableArray<CALayer *> *created = [NSMutableArray new];
+              for (NSUInteger i = 0; i < rects.count; ++i) {
+                  CALayer *layer = [CALayer layer];
+                  layer.zPosition = 2;
+                  [self.layer addSublayer:layer];
+                  [created addObject:layer];
+              }
+              self->_selectionLayers[index] = layers = created;
+          }
+          const CGRect page = self->_pages[index].frame;
+          for (NSUInteger i = 0; i < rects.count; ++i) {
+              const NSRect rect = rects[i].rectValue;
+              layers[i].frame =
+                  CGRectMake(page.origin.x + rect.origin.x * page.size.width,
+                             page.origin.y + rect.origin.y * page.size.height,
+                             rect.size.width * page.size.width,
+                             rect.size.height * page.size.height);
+              layers[i].backgroundColor = color.CGColor;
+          }
+      }
+    }];
 }
 - (void)purgeRasterCache {
     [_cache removeAllObjects];
@@ -508,6 +589,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         if (raster) installPreviewRaster(page, raster);
         if (!raster && !page.contents) [missing addObject:index];
     }
+    [self updateSelectionLayers];
     [self setHandoffFailed:_failed];
     [CATransaction commit];
     NSString *signature =

@@ -3,6 +3,113 @@
 
 using namespace adapter_test;
 
+void AdapterTest::selectionHighlightAfterScroll_data() {
+    QTest::addColumn<double>("scale");
+    QTest::addColumn<int>("rotation");
+    QTest::addColumn<bool>("inverted");
+    QTest::newRow("actual-size") << 1.0 << 0 << false;
+    QTest::newRow("zoomed") << 1.5 << 0 << false;
+    QTest::newRow("rotated") << 1.0 << 90 << false;
+    QTest::newRow("inverted") << 1.0 << 0 << true;
+}
+
+void AdapterTest::selectionHighlightAfterScroll() {
+    QFETCH(double, scale);
+    QFETCH(int, rotation);
+    QFETCH(bool, inverted);
+    QString error;
+    auto revision = preparePdfDocumentBytes(
+        fixture(false, 6, "BT /F1 24 Tf 200 400 Td (Scroll highlight) Tj ET\n",
+                "Helvetica", {rotation}),
+        1, error);
+    QVERIFY2(revision, qPrintable(error));
+    QWidget window;
+    resizeTestWindow(&window, 880, 800);
+    auto view = createPdfView();
+    auto *layout = new QVBoxLayout(&window);
+    layout->addWidget(view.get());
+    QVERIFY(view->attachRevision(revision, error));
+    showTestWindow(&window);
+    QTRY_VERIFY(view->isReady());
+    activateNativeWindow(&window);
+    view->restoreState(
+        {{0, {0, 0}},
+         {ZoomMode::Manual, scale},
+         inverted ? AppearanceMode::Inverted : AppearanceMode::Normal});
+    auto *pdf = native(view.get());
+    QTRY_VERIFY(previewSurface(pdf).hidden);
+    view->setPointerTool(PointerTool::SelectText);
+    PDFSelection *selection =
+        [pdf.document findString:@"Scroll highlight" withOptions:0].firstObject;
+    QVERIFY(selection);
+    pdf.currentSelection = selection;
+    view->focusDocument();
+    PDFPage *page = [pdf.document pageAtIndex:0];
+    NSScrollView *surface = scrollSurface(pdf);
+    PreviewHost *preview = previewSurface(pdf);
+    const NSRect original =
+        [pdf convertRect:[pdf convertRect:[selection boundsForPage:page]
+                                 fromPage:page]
+                  toView:nil];
+    const NSRect documentRect = [surface.documentView convertRect:original
+                                                         fromView:nil];
+    auto selectedRegion = [&] {
+        const NSRect windowRect = [surface.documentView convertRect:documentRect
+                                                             toView:nil];
+        const NSRect rect = [preview convertRect:windowRect fromView:nil];
+        const double backing = pdf.window.backingScaleFactor;
+        return QRect(qRound(rect.origin.x * backing),
+                     qRound(rect.origin.y * backing),
+                     qRound(rect.size.width * backing),
+                     qRound(rect.size.height * backing));
+    };
+    for (int delta : {-60, 60}) {
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, delta);
+        const NSPoint center = NSMakePoint(NSMidX(original), NSMidY(original));
+        CGEventSetLocation(
+            wheel, NSPointToCGPoint([pdf.window convertPointToScreen:center]));
+        [surface scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        QTest::qWait(300);
+        QVERIFY(!preview.hidden);
+        QTRY_VERIFY(previewRasterReady(pdf));
+        QCOMPARE(QString::fromNSString(pdf.currentSelection.string),
+                 QString("Scroll highlight"));
+        const QImage selected = snapshot(preview);
+        QVERIFY(!selected.isNull());
+        const QRect region = selectedRegion();
+        QVERIFY(selected.rect().contains(region));
+        [pdf clearSelection];
+        QTest::qWait(50);
+        QVERIFY(!preview.hidden);
+        const QImage cleared = snapshot(preview);
+        QCOMPARE(cleared.size(), selected.size());
+        int changed = 0;
+        for (int y = region.top(); y <= region.bottom(); ++y)
+            for (int x = region.left(); x <= region.right(); ++x) {
+                const QColor a = selected.pixelColor(x, y);
+                const QColor b = cleared.pixelColor(x, y);
+                if (std::abs(a.red() - b.red()) +
+                        std::abs(a.green() - b.green()) +
+                        std::abs(a.blue() - b.blue()) >
+                    30)
+                    ++changed;
+            }
+        QVERIFY2(
+            changed > region.width() * region.height() / 4,
+            "the scrolling preview must visibly highlight the selected text");
+        // Clearing and replacing a selection must update a visible preview.
+        pdf.currentSelection = selection;
+        QTest::qWait(50);
+    }
+    // Returning to native PDFKit keeps the same selected range.
+    [pdf accessibilityHitTest:NSZeroPoint];
+    QTRY_VERIFY(preview.hidden);
+    QCOMPARE(QString::fromNSString(pdf.currentSelection.string),
+             QString("Scroll highlight"));
+}
+
 void AdapterTest::overlayScrollLifecycle() {
     QTemporaryDir temp;
     QFile file(temp.filePath("overlay.pdf"));

@@ -388,6 +388,14 @@ void MacPdfView::installNativeView() {
       finishGestureZoom();
       focusDocument();
     };
+    id selectionObserver = [NSNotificationCenter.defaultCenter
+        addObserverForName:PDFViewSelectionChangedNotification
+                    object:view_
+                     queue:nil
+                usingBlock:^(NSNotification *) {
+                  [preview_ updateSelectionFromView:view_];
+                }];
+    [observers_ addObject:selectionObserver];
     observe(PDFViewPageChangedNotification, view_, false);
     observe(PDFViewScaleChangedNotification, view_, false);
     observe(PDFViewDocumentChangedNotification, view_, true);

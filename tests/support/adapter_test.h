@@ -28,6 +28,8 @@ class AdapterTest : public QObject {
     void lowZoomNativeHandoff_data();
     void lowZoomNativeHandoff();
 
+    void selectionHighlightAfterScroll_data();
+    void selectionHighlightAfterScroll();
     void overlayScrollLifecycle();
     void pageNumberFollowsWheelScroll();
     void darkPageEdges_data();
