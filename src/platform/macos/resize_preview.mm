@@ -19,6 +19,12 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
 @implementation ZoomPageFrame
 @end
 
+@interface ResizePageLayer : CALayer
+@property(nonatomic) double rasterScale;
+@end
+@implementation ResizePageLayer
+@end
+
 @implementation ResizePreview {
     __weak ReadOnlyPDFView *_pdf;
     NSRect _viewport;
@@ -41,6 +47,9 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
     // anchor instead of the native document frame.
     double _scrollTop;
     double _scrollLeft;
+    // Preserve the native raster's displayed position while the logical
+    // anchor continues to follow the reader during a resize.
+    NSPoint _resizePhase;
     NSEdgeInsets _insets;
     ZoomMode _mode;
     NSSize _fitPageSize;
@@ -74,6 +83,32 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
                              fromView:view.documentView];
         _initialScale = view.scaleFactor;
         [self seekToAnchor:state.anchor];
+        if (view.interactionSettled && view.interactionSettled()) {
+            NSRect displayed = view.displayedPageFrame
+                                   ? view.displayedPageFrame(state.anchor.page)
+                                   : NSZeroRect;
+            if (NSIsEmptyRect(displayed)) displayed = pageFrame;
+            const double direction = view.isFlipped ? 1 : -1;
+            const double top =
+                view.isFlipped ? NSMinY(viewport) : NSMaxY(viewport);
+            const double documentTop =
+                view.isFlipped ? NSMinY(_document) : NSMaxY(_document);
+            _resizePhase.y = std::clamp(direction * (top - documentTop), 0.0,
+                                        std::max(0.0, NSHeight(_document) -
+                                                          NSHeight(viewport))) -
+                             _scrollTop;
+            const double margin =
+                std::max(0.0, (NSWidth(viewport) - NSWidth(_document)) / 2);
+            _resizePhase.x =
+                NSMinX(_document) - NSMinX(viewport) - margin + _scrollLeft;
+            if (_mode != ZoomMode::Manual) _resizePhase.x = 0;
+            _resizePhase.x += NSMinX(displayed) - NSMinX(pageFrame);
+            const double pageTop =
+                view.isFlipped ? NSMinY(pageFrame) : NSMaxY(pageFrame);
+            const double displayedTop =
+                view.isFlipped ? NSMinY(displayed) : NSMaxY(displayed);
+            _resizePhase.y += direction * (pageTop - displayedTop);
+        }
         _insets.left = NSMinX(viewport) - NSMinX(view.bounds);
         _insets.right = NSMaxX(view.bounds) - NSMaxX(viewport);
         _insets.top = view.isFlipped ? NSMinY(viewport) - NSMinY(view.bounds)
@@ -88,14 +123,6 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
             if (_fitPageSize.width <= 0 || _fitPageSize.height <= 0) return nil;
         }
 
-        if (_mode != ZoomMode::Manual) {
-            // Leave headroom for widening without rendering a full-screen
-            // bitmap on the first drag event of a small window.
-            const double maxWidth = view.window.screen.visibleFrame.size.width -
-                                    _insets.left - _insets.right;
-            _rasterScale *=
-                std::clamp(maxWidth / viewport.size.width, 1.0, 1.5);
-        }
         _pageFrames = [NSMutableDictionary new];
         _pages = [NSCache new];
         _pages.totalCostLimit = 96 * 1024 * 1024;
@@ -143,7 +170,7 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
 }
 - (CALayer *)layerForPage:(PDFPage *)page index:(NSUInteger)index {
     NSNumber *key = @(index);
-    CALayer *layer = [_pages objectForKey:key];
+    ResizePageLayer *layer = (ResizePageLayer *)[_pages objectForKey:key];
 
     if (layer) return layer;
     NSSize size = [page boundsForBox:kPDFDisplayBoxCropBox].size;
@@ -153,11 +180,14 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
     CGImageRef image = drawPageImage(_pdf, page, size, scale);
 
     if (!image) return nil;
-    layer = [CALayer layer];
+    layer = [ResizePageLayer layer];
     const auto width = CGImageGetWidth(image), height = CGImageGetHeight(image);
-    const double usedHeight = size.height * scale / height;
-    layer.contentsRect =
-        CGRectMake(0, 1 - usedHeight, size.width * scale / width, usedHeight);
+    // Keep the bitmap's pixel pitch instead of stretching its fractional
+    // edge padding into the paper. Only resize scales the frozen contents.
+    layer.rasterScale = scale;
+    layer.contentsScale = scale / _initialScale;
+    layer.contentsGravity = kCAGravityBottomLeft;
+    layer.masksToBounds = YES;
     layer.contents = CFBridgingRelease(image);
     [_pages setObject:layer forKey:key cost:width * height * 4];
 
@@ -190,7 +220,7 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
     // Keep the original top PDF coordinate under the viewport edge. The
     // document ends constrain that anchor in the same way as the clip view.
     const double offset =
-        std::clamp(_scrollTop * ratio, 0.0,
+        std::clamp((_scrollTop + _resizePhase.y) * ratio, 0.0,
                    std::max(0.0, _document.size.height * ratio - height));
     double xOrigin = _insets.left + width / 2 - NSMidX(_viewport) * ratio;
 
@@ -203,6 +233,7 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
         xOrigin = _insets.left + std::max(0.0, extraWidth / 2) - scrollX -
                   NSMinX(_document);
     }
+    xOrigin += _resizePhase.x * ratio;
     [self showPagesAtRatio:ratio offset:offset xOrigin:xOrigin height:height];
 }
 - (void)prepareInteractiveZoom:(PdfRevision)revision {
@@ -325,6 +356,8 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
     NSMutableArray<CALayer *> *tiles = [NSMutableArray new];
     if (_zoomSource) {
         CALayer *base = [self layerForPage:page index:index];
+        base.contentsScale =
+            ((ResizePageLayer *)base).rasterScale / _displayScale;
         base.frame = CGRectMake(0, 0, NSWidth(frame), NSHeight(frame));
         if (base) {
             [fallbacks addObject:base];
@@ -541,6 +574,9 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
                              : [self layerForPage:page index:i];
 
         if (!layer) continue;
+        if (!_interactiveZoom)
+            layer.contentsScale = ((ResizePageLayer *)layer).rasterScale /
+                                  (_initialScale * ratio);
         layer.frame = frame;
         _pageFrames[@(i)] = [NSValue valueWithRect:frame];
         [visible addObject:layer];

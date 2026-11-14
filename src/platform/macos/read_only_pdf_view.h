@@ -23,6 +23,9 @@
 @property(nonatomic, copy) void (^frameSizeChanged)(void);
 @property(nonatomic, copy) std::optional<ViewState> (^resizePreviewState)(void);
 @property(nonatomic, copy) std::optional<Anchor> (^currentAnchor)(void);
+// Actual displayed page bounds in this view's coordinates, not PDFKit's
+// logical page rect (which can carry a different fractional pixel phase).
+@property(nonatomic, copy) NSRect (^displayedPageFrame)(NSUInteger);
 @property(nonatomic, copy) void (^focusIntent)(void);
 @property(nonatomic) BOOL consumedLink;
 @property(nonatomic, weak) NSScrollView *scrollSurface;
@@ -44,6 +47,7 @@
 - (NSPoint)displayedViewPoint:(NSPoint)point;
 - (void)setPaneResizeActive:(BOOL)active;
 - (void)finishResizePreview;
+- (NSRect)resizeHandoffFrameForPageAtIndex:(NSUInteger)index;
 - (void)completeResizeHandoff;
 - (void)holdPreviewForHandoff:(NSView *)preview;
 @end

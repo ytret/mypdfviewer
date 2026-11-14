@@ -123,7 +123,7 @@ class MacPdfView final : public PdfView {
     bool routeInput(NSEvent *event);
     void updateNativeAppearance();
     void scheduleUpdate(bool geometry);
-    void apply(ViewState state, bool navigate);
+    void apply(ViewState state, bool navigate, NSRect composed = NSZeroRect);
     QWidget *container_;
     PdfPaneHost *__strong host_;
     ReadOnlyPDFView *__strong view_;

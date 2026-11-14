@@ -290,7 +290,10 @@ void MacPdfView::installNativeView() {
           if (clip.bounds.size.width >= 2 && clip.bounds.size.height >= 2) {
               // Fit and restore the anchor before AppKit presents the
               // resized window, including during its mouse tracking loop.
-              apply(state, false);
+              const NSRect composed =
+                  [view_ resizeHandoffFrameForPageAtIndex:state.anchor.page];
+              apply(state, false,
+                    [preview_ convertRect:composed fromView:host_]);
               viewportSize_ = clip.bounds.size;
               geometryDirty_ = false;
               scheduleUpdate(false);
@@ -313,6 +316,14 @@ void MacPdfView::installNativeView() {
         return captureState().anchor;
     };
     view_.geometryChanged = ^{ scheduleUpdate(true); };
+    view_.displayedPageFrame = ^NSRect(NSUInteger index) {
+      const NSRect rect =
+          [probe_ displayRectForPage:[view_.document pageAtIndex:index]];
+      if (NSIsEmptyRect(rect)) return NSZeroRect;
+      return [view_ convertRect:[host_.layer convertRect:rect
+                                               fromLayer:view_.layer]
+                       fromView:host_];
+    };
     view_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [host_ addSubview:view_];
     overlay_ = [[OverlayScrollView alloc] initWithFrame:host_.bounds];
@@ -426,6 +437,7 @@ void MacPdfView::removeNativeView() {
     view_.geometryWillChange = nil;
     view_.frameSizeChanged = nil;
     view_.resizePreviewState = nil;
+    view_.displayedPageFrame = nil;
     view_.currentAnchor = nil;
     view_.focusIntent = nil;
 

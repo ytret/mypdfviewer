@@ -51,6 +51,7 @@ class AdapterTest : public QObject {
     void scrollClipsToPane();
     void liveResizeFitWidth();
     void liveResizeManualZoom();
+    void resizePixelHandoff();
     void liveResizeContentsDivider();
     void tocResizeDoesNotScanTheWholeOutline();
     void liveResizeFitPage();

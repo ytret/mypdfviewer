@@ -1,7 +1,97 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
+#include "platform/macos/read_only_pdf_view.h"
+#include "platform/macos/resize_preview.h"
+
+#include <limits>
 
 using namespace adapter_test;
+
+void AdapterTest::resizePixelHandoff() {
+    QTemporaryDir temp;
+    QFile file(temp.filePath("resize-pixels.pdf"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QByteArray text;
+    for (int line = 0; line < 60; ++line)
+        text += "BT /F1 9 Tf 50 " +
+                QByteArray::number(750.0 - line * 10.125, 'f', 3) +
+                " Td (Resize: fractional baselines and thin strokes) Tj ET\n";
+    file.write(
+        fixture(false, 28, text, "Times-Roman", {}, QSizeF(595.28, 800.125)));
+    file.close();
+    auto *tab = application_->openFile(file.fileName());
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 1095, 923);
+    activateNativeWindow(window);
+    auto *pdf = static_cast<ReadOnlyPDFView *>(native(tab->view()));
+    NSView *host = pdf.superview;
+    auto displacement = [](const QImage &before, const QImage &after) {
+        const QRect region = after.rect().adjusted(80, 80, -80, -80);
+        QPoint best;
+        double minimum = std::numeric_limits<double>::infinity();
+        for (int dy = -3; dy <= 3; ++dy)
+            for (int dx = -3; dx <= 3; ++dx) {
+                double error = 0;
+                for (int y = region.top(); y <= region.bottom(); y += 2)
+                    for (int x = region.left(); x <= region.right(); x += 2)
+                        error += std::abs(qGray(after.pixel(x, y)) -
+                                          qGray(before.pixel(x + dx, y + dy)));
+                if (error < minimum) {
+                    minimum = error;
+                    best = QPoint(dx, dy);
+                }
+            }
+        return best;
+    };
+    for (bool inverted : {false, true}) {
+        tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                    : AppearanceMode::Normal);
+        for (const ZoomState zoom : {ZoomState{ZoomMode::Manual, 1.137},
+                                     ZoomState{ZoomMode::Manual, 1.82},
+                                     ZoomState{ZoomMode::FitWidth, 1},
+                                     ZoomState{ZoomMode::FitPage, 1}}) {
+            resizeTestWindow(window, 1095, 923);
+            QVERIFY(tab->navigate({{25, {.1, .2}}, zoom}));
+            QVERIFY(waitForPreviewHidden(pdf));
+            QTest::qWait(100);
+            const QImage original = snapshot(host);
+            // Switch to the resize raster at unchanged geometry, so any
+            // displacement is introduced by the rendering path itself.
+            ResizePreview *preview = [[ResizePreview alloc]
+                initWithPDFView:pdf
+                          state:tab->view()->captureState()];
+            [host addSubview:preview positioned:NSWindowAbove relativeTo:nil];
+            [preview resizeTo:pdf.frame.size];
+            QTest::qWait(50);
+            const QPoint start = displacement(original, snapshot(host));
+            [preview removeFromSuperview];
+            qInfo() << "Resize start" << int(zoom.mode) << pdf.scaleFactor
+                    << inverted << start;
+            QCOMPARE(start, QPoint());
+            for (bool roundTrip : {false, true}) {
+                [pdf viewWillStartLiveResize];
+                resizeTestWindow(window, window->width() + 21,
+                                 window->height() - 17);
+                if (roundTrip)
+                    resizeTestWindow(window, window->width() - 21,
+                                     window->height() + 17);
+                QTest::qWait(50);
+                const QImage frozen = snapshot(host);
+                [pdf viewDidEndLiveResize];
+                QVERIFY(waitForPreviewHidden(pdf));
+                QTest::qWait(100);
+                const QImage settled = snapshot(host);
+                QCOMPARE(frozen.size(), settled.size());
+                const QPoint end = displacement(frozen, settled);
+                qInfo() << "Resize end" << int(zoom.mode) << pdf.scaleFactor
+                        << inverted << roundTrip << end;
+                QCOMPARE(end, QPoint());
+            }
+        }
+    }
+}
 
 void AdapterTest::reloadBannerLayout() {
     QTemporaryDir temp;

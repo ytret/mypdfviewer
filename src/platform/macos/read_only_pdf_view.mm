@@ -182,6 +182,15 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     [self completeResizeHandoff];
     _resizeHandoffPreview = preview;
 }
+- (NSRect)resizeHandoffFrameForPageAtIndex:(NSUInteger)index {
+    if (![_resizeHandoffPreview isKindOfClass:ResizePreview.class])
+        return NSZeroRect;
+    ResizePreview *preview = (ResizePreview *)_resizeHandoffPreview;
+    const NSRect frame = [preview frameForPageAtIndex:index];
+    return NSIsEmptyRect(frame)
+               ? NSZeroRect
+               : [self.superview convertRect:frame fromView:preview];
+}
 - (void)completeResizeHandoff {
     [_resizeHandoffPreview removeFromSuperview];
     _resizeHandoffPreview = nil;

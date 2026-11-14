@@ -246,7 +246,11 @@ bool MacPdfView::nativeReady() {
     NSRect expected = NSZeroRect, displayed = NSZeroRect;
     double largestArea = 0;
     for (unsigned index : geometry_->visible(session_.offset(), viewport())) {
-        const NSRect frame = [preview_ frameForPageAtIndex:index];
+        const NSRect composed = [view_ resizeHandoffFrameForPageAtIndex:index];
+        const NSRect frame = NSIsEmptyRect(composed)
+                                 ? [preview_ frameForPageAtIndex:index]
+                                 : [preview_ convertRect:composed
+                                                fromView:host_];
         const NSRect visible = NSIntersectionRect(frame, preview_.bounds);
         const double area = NSWidth(visible) * NSHeight(visible);
         if (area <= largestArea) continue;
@@ -262,7 +266,8 @@ bool MacPdfView::nativeReady() {
 
     if (NSIsEmptyRect(displayed)) return true;
 
-    const NSRect actual = [preview_ convertRect:displayed fromView:view_];
+    const NSRect actual = [preview_.layer convertRect:displayed
+                                            fromLayer:view_.layer];
     const double backing = view_.window.backingScaleFactor;
     const auto delta = preview::aligned({expected.origin.x - actual.origin.x,
                                          expected.origin.y - actual.origin.y},
@@ -430,7 +435,7 @@ void MacPdfView::scheduleUpdate(bool geometry) {
     });
 }
 
-void MacPdfView::apply(ViewState state, bool navigate) {
+void MacPdfView::apply(ViewState state, bool navigate, NSRect composed) {
     updatingOverlay_ = true;
     overlay_.frame = host_.bounds;
     updatingOverlay_ = false;
@@ -506,6 +511,14 @@ void MacPdfView::apply(ViewState state, bool navigate) {
     offset = geometry_->clamp({offset.x * nativeFactor() + documentPadding().x,
                                offset.y * nativeFactor() + documentPadding().y},
                               viewport());
+    if (!NSIsEmptyRect(composed)) {
+        // Carry the composed position through the native layout, including
+        // the displayed pixel phase captured before resizing began.
+        const auto &crop = geometry_->pages()[state.anchor.page].crop;
+        offset = geometry_->clamp({crop.origin.x - NSMinX(composed),
+                                   crop.origin.y - NSMinY(composed)},
+                                  viewport());
+    }
     session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
     updatingOverlay_ = true;
     overlay_.documentView.frame =

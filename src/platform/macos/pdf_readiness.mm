@@ -215,13 +215,10 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
 
 - (NSRect)displayRectForPage:(PDFPage *)page {
     PDFView *view = _view;
-    NSView *document = view.documentView;
     const NSRect rect = pageRectInDocument(view, page);
     CALayer *layer = pageLayerAt(view, rect);
     if (!layer) return NSZeroRect;
-    return [view convertRect:[document.layer convertRect:layer.bounds
-                                               fromLayer:layer]
-                    fromView:document];
+    return [view.layer convertRect:layer.bounds fromLayer:layer];
 }
 
 - (BOOL)isReadyForSignal:(PdfReadinessSignal)signal {
