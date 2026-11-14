@@ -3,6 +3,40 @@
 
 using namespace adapter_test;
 
+namespace {
+const QByteArray selectPreviewLine =
+    "BT /F1 24 Tf 60 430 Td (Preview selection starts here) Tj ET\n";
+
+// Window point of an unrotated page location as the reader sees it while
+// previews cover the frozen PDFView.
+NSPoint displayedWindowPoint(PDFView *pdf, PDFPage *page, NSPoint pagePoint) {
+    PreviewHost *preview = previewSurface(pdf);
+    const NSRect frame =
+        [preview frameForPageAtIndex:[pdf.document indexForPage:page]];
+    const NSRect paper = [page boundsForBox:pdf.displayBox];
+    const double x = (pagePoint.x - NSMinX(paper)) / NSWidth(paper);
+    const double y = (NSMaxY(paper) - pagePoint.y) / NSHeight(paper);
+
+    return [preview
+        convertPoint:NSMakePoint(frame.origin.x + x * frame.size.width,
+                                 frame.origin.y + y * frame.size.height)
+              toView:nil];
+}
+
+// Scrolls far enough to keep the previews up, without leaving the first page.
+void scrollIntoPreviewIdle(NSScrollView *surface, NSPoint location) {
+    for (int run = 0; run < 2; ++run) {
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -60);
+        CGEventSetLocation(wheel, NSPointToCGPoint([surface.window
+                                      convertPointToScreen:location]));
+        [surface scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+    }
+    QTest::qWait(300);
+}
+} // namespace
+
 void AdapterTest::selectionHighlightAfterScroll_data() {
     QTest::addColumn<double>("scale");
     QTest::addColumn<int>("rotation");
@@ -110,6 +144,140 @@ void AdapterTest::selectionHighlightAfterScroll() {
              QString("Scroll highlight"));
 }
 
+void AdapterTest::selectTextStartsFromPreview() {
+    // A Select Text press must start the selection it begins, instead of being
+    // spent on the preview handoff that follows every scroll.
+    QString error;
+    auto revision =
+        preparePdfDocumentBytes(fixture(false, 6, selectPreviewLine), 1, error);
+    QVERIFY2(revision, qPrintable(error));
+    QWidget window;
+    resizeTestWindow(&window, 880, 800);
+    auto view = createPdfView();
+    auto *layout = new QVBoxLayout(&window);
+    layout->addWidget(view.get());
+    QVERIFY(view->attachRevision(revision, error));
+    showTestWindow(&window);
+    QTRY_VERIFY(view->isReady());
+    activateNativeWindow(&window);
+    view->restoreState(
+        {{0, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    auto *pdf = native(view.get());
+    QTRY_VERIFY(previewSurface(pdf).hidden);
+    view->setPointerTool(PointerTool::SelectText);
+
+    NSScrollView *surface = scrollSurface(pdf);
+    scrollIntoPreviewIdle(surface,
+                          [pdf convertPoint:NSMakePoint(NSMidX(pdf.visibleRect),
+                                                        NSMidY(pdf.visibleRect))
+                                     toView:nil]);
+    QVERIFY(!previewSurface(pdf).hidden);
+    QTRY_VERIFY(!NSIsEmptyRect([previewSurface(pdf) frameForPageAtIndex:0]));
+
+    PDFPage *page = [pdf.document pageAtIndex:0];
+    PDFSelection *line =
+        [pdf.document findString:@"Preview selection starts here" withOptions:0]
+            .firstObject;
+    QVERIFY(line);
+    const NSRect bounds = [line boundsForPage:page];
+    QVERIFY(!NSIsEmptyRect(bounds));
+    const NSPoint start = displayedWindowPoint(
+        pdf, page, NSMakePoint(NSMinX(bounds) + 2, NSMidY(bounds)));
+    const NSPoint end = displayedWindowPoint(
+        pdf, page, NSMakePoint(NSMaxX(bounds) - 2, NSMidY(bounds)));
+    const auto offset = surface.contentView.bounds.origin;
+    const auto anchor = view->captureState().anchor;
+    auto mouseEvent = [&](NSEventType type, NSPoint point) {
+        return
+            [NSEvent mouseEventWithType:type
+                               location:point
+                          modifierFlags:0
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                            eventNumber:1
+                             clickCount:1
+                               pressure:1];
+    };
+    // PDFKit tracks the selection inside mouseDown, so the rest of the gesture
+    // has to be waiting for it.
+    [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseDragged, end) atStart:NO];
+    [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseUp, end) atStart:NO];
+    [NSApp sendEvent:mouseEvent(NSEventTypeLeftMouseDown, start)];
+    QVERIFY2(QString::fromNSString(pdf.currentSelection.string)
+                 .contains("Preview selection starts here"),
+             "the drag that starts the selection must not be swallowed");
+    QVERIFY(NSEqualPoints(offset, surface.contentView.bounds.origin));
+    QCOMPARE(view->captureState().anchor.page, anchor.page);
+    QCOMPARE(view->captureState().anchor.position, anchor.position);
+    // The usual preview handoff still completes after the gesture.
+    QVERIFY(waitForPreviewHidden(pdf));
+    QCOMPARE(QString::fromNSString(pdf.currentSelection.string),
+             QString("Preview selection starts here"));
+    QCOMPARE(view->captureState().anchor.page, anchor.page);
+}
+
+void AdapterTest::selectTextDoubleClickFromPreview() {
+    // The second click of a double-click arrives while the first one's handoff
+    // is still in flight. It must reach PDFKit instead of being swallowed.
+    QString error;
+    auto revision =
+        preparePdfDocumentBytes(fixture(false, 6, selectPreviewLine), 1, error);
+    QVERIFY2(revision, qPrintable(error));
+    QWidget window;
+    resizeTestWindow(&window, 880, 800);
+    auto view = createPdfView();
+    auto *layout = new QVBoxLayout(&window);
+    layout->addWidget(view.get());
+    QVERIFY(view->attachRevision(revision, error));
+    showTestWindow(&window);
+    QTRY_VERIFY(view->isReady());
+    activateNativeWindow(&window);
+    view->restoreState(
+        {{0, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    auto *pdf = native(view.get());
+    QTRY_VERIFY(previewSurface(pdf).hidden);
+    view->setPointerTool(PointerTool::SelectText);
+
+    NSScrollView *surface = scrollSurface(pdf);
+    scrollIntoPreviewIdle(surface,
+                          [pdf convertPoint:NSMakePoint(NSMidX(pdf.visibleRect),
+                                                        NSMidY(pdf.visibleRect))
+                                     toView:nil]);
+    QVERIFY(!previewSurface(pdf).hidden);
+    QTRY_VERIFY(!NSIsEmptyRect([previewSurface(pdf) frameForPageAtIndex:0]));
+
+    PDFPage *page = [pdf.document pageAtIndex:0];
+    PDFSelection *word =
+        [pdf.document findString:@"selection" withOptions:0].firstObject;
+    QVERIFY(word);
+    const NSRect bounds = [word boundsForPage:page];
+    QVERIFY(!NSIsEmptyRect(bounds));
+    const NSPoint point = displayedWindowPoint(
+        pdf, page, NSMakePoint(NSMidX(bounds), NSMidY(bounds)));
+    auto mouseEvent = [&](NSEventType type, NSInteger clickCount) {
+        return
+            [NSEvent mouseEventWithType:type
+                               location:point
+                          modifierFlags:0
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                            eventNumber:1
+                             clickCount:clickCount
+                               pressure:1];
+    };
+    [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseUp, 1) atStart:NO];
+    [NSApp sendEvent:mouseEvent(NSEventTypeLeftMouseDown, 1)];
+    // No wait here: the first click's demand sync is deliberately in flight.
+    [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseUp, 2) atStart:NO];
+    [NSApp sendEvent:mouseEvent(NSEventTypeLeftMouseDown, 2)];
+    QVERIFY2(QString::fromNSString(pdf.currentSelection.string) ==
+                 QString("selection"),
+             "the second click of a double-click must reach PDFKit");
+    QVERIFY(waitForPreviewHidden(pdf));
+}
+
 void AdapterTest::overlayScrollLifecycle() {
     QTemporaryDir temp;
     QFile file(temp.filePath("overlay.pdf"));
@@ -205,19 +373,22 @@ void AdapterTest::overlayScrollLifecycle() {
     for (CALayer *page in previewSurface(pdf).layer.sublayers)
         QCOMPARE(page.shadowOpacity, 0.0f);
     const NSPoint point = [pdf convertPoint:NSMakePoint(100, 100) toView:nil];
-    for (NSEventType type :
-         {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
-        [NSApp sendEvent:[NSEvent mouseEventWithType:type
-                                            location:point
-                                       modifierFlags:0
-                                           timestamp:NSProcessInfo.processInfo
-                                                         .systemUptime
-                                        windowNumber:pdf.window.windowNumber
-                                             context:nil
-                                         eventNumber:1
-                                          clickCount:1
-                                            pressure:0]];
-    }
+    auto mouseEvent = [&](NSEventType type) {
+        return
+            [NSEvent mouseEventWithType:type
+                               location:point
+                          modifierFlags:0
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                            eventNumber:1
+                             clickCount:1
+                               pressure:0];
+    };
+    // The press reaches PDFView now, so PDFKit tracks the selection inside
+    // mouseDown until the release is delivered to it.
+    [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseUp) atStart:NO];
+    [NSApp sendEvent:mouseEvent(NSEventTypeLeftMouseDown)];
     QTRY_VERIFY_WITH_TIMEOUT(previewSurface(pdf).hidden, 2000);
     QVERIFY(!pdf.pageShadowsEnabled);
 }
@@ -906,4 +1077,76 @@ void AdapterTest::preparedScrollPagePixels() {
         qInfo() << "Prepared page mode/error" << inverted << pixelError;
         QVERIFY(pixelError < 1);
     }
+}
+
+void AdapterTest::selectTextReplacesSelectionInBounds() {
+    // PDFKit ignores a press inside the current selection's bounds, and those
+    // bounds cover the unselected remainder of a multiline selection's last
+    // line. Pressing there must start a new selection, not do nothing.
+    QString error;
+    QByteArray lines;
+    const char *text[] = {"Alpha bravo charlie delta",
+                          "Echo foxtrot golf hotel", "India juliet kilo lima"};
+    for (int i = 0; i < 3; ++i)
+        lines += "BT /F1 18 Tf 60 " + QByteArray::number(430 - 30 * i) +
+                 " Td (" + text[i] + ") Tj ET\n";
+    auto revision = preparePdfDocumentBytes(fixture(false, 6, lines), 1, error);
+    QVERIFY2(revision, qPrintable(error));
+    QWidget window;
+    resizeTestWindow(&window, 880, 800);
+    auto view = createPdfView();
+    auto *layout = new QVBoxLayout(&window);
+    layout->addWidget(view.get());
+    QVERIFY(view->attachRevision(revision, error));
+    showTestWindow(&window);
+    QTRY_VERIFY(view->isReady());
+    activateNativeWindow(&window);
+    view->restoreState(
+        {{0, {0, 0}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    auto *pdf = native(view.get());
+    QTRY_VERIFY(previewSurface(pdf).hidden);
+    view->setPointerTool(PointerTool::SelectText);
+
+    PDFPage *page = [pdf.document pageAtIndex:0];
+    auto windowPoint = [&](NSPoint pagePoint) {
+        return [pdf convertPoint:[pdf convertPoint:pagePoint fromPage:page]
+                          toView:nil];
+    };
+    // A multiline selection from the middle of the first line to the middle of
+    // the second one, so its bounds reach past the selected glyphs.
+    pdf.currentSelection =
+        [pdf.document selectionFromPage:page
+                                atPoint:NSMakePoint(200, 434)
+                                 toPage:page
+                                atPoint:NSMakePoint(200, 404)];
+    QVERIFY(pdf.currentSelection);
+    const NSString *previous = pdf.currentSelection.string;
+    QVERIFY(previous.length);
+    const NSRect bounds =
+        [pdf convertRect:[pdf.currentSelection boundsForPage:page]
+                fromPage:page];
+    QVERIFY2(NSHeight(bounds) > 20,
+             "the selection has to span more than one line");
+    // The unselected part of the ending line, still inside those bounds.
+    const NSPoint press = windowPoint(NSMakePoint(230, 404));
+    QVERIFY2(NSPointInRect([pdf convertPoint:press fromView:nil], bounds),
+             "the press must fall inside the selection's bounds");
+
+    auto mouseEvent = [&](NSEventType type) {
+        return
+            [NSEvent mouseEventWithType:type
+                               location:press
+                          modifierFlags:0
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                            eventNumber:1
+                             clickCount:1
+                               pressure:1];
+    };
+    [NSApp postEvent:mouseEvent(NSEventTypeLeftMouseUp) atStart:NO];
+    [NSApp sendEvent:mouseEvent(NSEventTypeLeftMouseDown)];
+    QVERIFY2(![previous isEqualToString:pdf.currentSelection.string],
+             "a press inside the old selection's bounds must select anew");
+    QVERIFY(waitForPreviewHidden(pdf));
 }

@@ -113,6 +113,14 @@ class MacPdfView final : public PdfView {
     void moveNative(preview::Point p, bool retry);
     bool nativeReady();
 
+    // A Select Text press reaches PDFView while previews cover it, so the
+    // selection starts with the press that follows a scroll. PDFKit hit-tests
+    // its own layout, so the native viewport is moved onto the visible content
+    // first; the preview stays above it and mirrors the selection until the
+    // handoff that follows the gesture.
+    bool beginSelectionFromPreview();
+    void finishSelectionFromPreview();
+
     void completeSync(bool ok);
     // Reader requests (clicks, navigation, zoom, resize) own the handoff.
     // Layout notifications from PDFKit must never start one: the preview
@@ -152,7 +160,8 @@ class MacPdfView final : public PdfView {
         *__strong watchedClick_;
     bool rasterFailure_ = false, pendingDemand_ = false,
          replayingClick_ = false, updatingOverlay_ = false,
-         towardFirst_ = false, navigateApplied_ = false;
+         towardFirst_ = false, navigateApplied_ = false,
+         selectionFromPreview_ = false;
     NSView *__weak chromeDocument_;
     NSSize viewportSize_ = NSZeroSize;
     PdfRevision revision_;

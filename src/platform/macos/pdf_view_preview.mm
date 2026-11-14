@@ -234,6 +234,30 @@ void MacPdfView::moveNative(preview::Point p, bool retry) {
     alignmentAttempts_ = 0;
 }
 
+bool MacPdfView::beginSelectionFromPreview() {
+    if (!geometry_ || applying_ || pending_ || gestureZoom_ || resizeState_)
+        return false;
+    [overlay_ stopMomentum];
+    // A sync in flight has already moved the native viewport to the session
+    // offset and is only waiting for drawable pages, which the preview covers.
+    // Moving it again would reset that evidence and delay the handoff.
+    if (session_.state() == preview::State::PreviewIdle)
+        moveNative(session_.offset(), false);
+    // Hit tests read the displayed offset, which is the native one again.
+    [view_ setPreviewOffset:session_.offset()];
+    [view_ refreshHoverArea];
+    selectionFromPreview_ = true;
+
+    return true;
+}
+
+void MacPdfView::finishSelectionFromPreview() {
+    if (!std::exchange(selectionFromPreview_, false)) return;
+    // The gesture may already have handed the surface back (a click that
+    // finished before its sync), and a demand in flight keeps its own target.
+    demandSync();
+}
+
 bool MacPdfView::nativeReady() {
     const bool ready =
         view_.document == expectedDocument_ &&

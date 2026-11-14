@@ -472,6 +472,22 @@ bool MacPdfView::routeInput(NSEvent *event) {
         return false;
     }
 
+    NSView *hit = [overlay_ hitTest:at];
+
+    // Select Text presses reach PDFView while previews cover it, so a
+    // selection starts with the first press after a scroll instead of the
+    // second. PDFKit hit-tests its own layout, so the native viewport is put
+    // on the visible content first; the preview stays above it and mirrors
+    // the selection until the handoff that follows the gesture. A sync in
+    // flight has already moved the native viewport, so its presses are safe
+    // too: a double-click must never lose its second press.
+    if (type == NSEventTypeLeftMouseDown && ![view_ usesBrowseTool] && !hit &&
+        !queuedClick_ &&
+        (session_.state() == preview::State::PreviewIdle ||
+         session_.state() == preview::State::Syncing) &&
+        beginSelectionFromPreview())
+        return false;
+
     if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp) {
         if (queuedClick_) {
             queuedRelease_ = event;
@@ -490,7 +506,6 @@ bool MacPdfView::routeInput(NSEvent *event) {
 
     if (type != NSEventTypeLeftMouseDown && type != NSEventTypeRightMouseDown)
         return false;
-    NSView *hit = [overlay_ hitTest:at];
 
     if (hit) {
         beginInput();

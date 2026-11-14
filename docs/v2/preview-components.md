@@ -40,8 +40,24 @@ Only the sync move callback writes the native clip, with backing alignment and
 clamping; logical offsets retain their precision. The readiness callback checks
 document, scale, target origin and `pageContents`. Two polls provide the extra
 run-loop turn. A failed handoff retains previews, reports a nonfatal error, and
-discards queued clicks. Preview-idle clicks are replayed only after readiness
-and only if the pointer has not moved. Resumed input cancels the pending attempt.
+discards queued clicks. A press that cannot be forwarded (no usable layout
+geometry yet) is replayed only after readiness and only if the pointer has not
+moved. Resumed input cancels the pending attempt.
+
+Select Text presses are never swallowed while previews are up. PDFKit hit-tests
+its own layout, so the native viewport is scrolled onto the visible content
+first, and the press reaches PDFView in the same event; PDFKit then tracks the
+selection inside `mouseDown`, and `PreviewHost` mirrors `currentSelection` into
+the preview until the handoff that follows the gesture. A press that arrives
+while a sync is in flight is forwarded as well, because that sync has already
+moved the native viewport: a double-click must not lose its second click. Only
+the scrolling and settling states still spend the press on stopping the
+scroll. PDFKit ignores a press that falls inside the current selection's
+bounds, and a multiline selection's bounds include the unselected remainder of
+its first and last lines, so the view clears the selection first (shift-click
+excepted) to keep that press starting a new selection. Browse presses are never
+swallowed either; only a queued click replay owns the next press, so a drag
+always starts with the first movement.
 
 Resize, navigation, zoom, activation and revision changes rebuild geometry or
 request a controlled handoff. The resize and interactive-zoom previews derive
@@ -59,9 +75,7 @@ by a second layer holding a device-resolution crop, positioned above the page
 raster. The crop covers the viewport plus a margin and is snapped to a grid in
 page space, so moving within the margin reuses it instead of rendering per
 scroll step, and the page raster still covers everything outside it while a
-crop is pending. Browse presses are never swallowed while a demand sync is in
-flight; only a queued click replay owns the next press, so a drag always starts
-with the first movement. Native selection remains
+crop is pending. Native selection remains
 on the PDFDocument. Cache ownership is purged by AppKit memory-pressure events;
 visible layers retain their pixels. A worker retries failed rasters once and
 requests fallback synchronization after scrolling has stopped.

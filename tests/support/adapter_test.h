@@ -33,6 +33,9 @@ class AdapterTest : public QObject {
 
     void selectionHighlightAfterScroll_data();
     void selectionHighlightAfterScroll();
+    void selectTextStartsFromPreview();
+    void selectTextDoubleClickFromPreview();
+    void selectTextReplacesSelectionInBounds();
     void overlayScrollLifecycle();
     void pageNumberFollowsWheelScroll();
     void darkPageEdges_data();

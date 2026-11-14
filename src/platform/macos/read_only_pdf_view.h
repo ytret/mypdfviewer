@@ -33,6 +33,9 @@
 @property(nonatomic, copy) BOOL (^interactionReady)(void);
 @property(nonatomic, copy) BOOL (^interactionSettled)(void);
 @property(nonatomic, copy) void (^deferredClickIntent)(NSEvent *, NSEvent *);
+// A Select Text press has finished: PDFKit's tracking loop has consumed the
+// release, or the view dispatched a release that never started one.
+@property(nonatomic, copy) void (^selectionEnded)(void);
 @property(atomic) BOOL invertPageColors;
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
 - (BOOL)usesBrowseTool;

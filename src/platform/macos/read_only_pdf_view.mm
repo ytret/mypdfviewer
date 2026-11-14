@@ -460,7 +460,29 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     // Consume links before PDFKit can navigate the source view on Cmd-click.
     self.consumedLink = [self followLink:event];
 
-    if (!self.consumedLink) [super mouseDown:event];
+    if (self.consumedLink) return;
+    // PDFKit ignores a press inside the current selection's bounds. Those
+    // bounds cover the unselected remainder of a multiline selection's first
+    // and last lines, so the reader cannot start a new selection there unless
+    // the old one is gone. Shift-click still extends the existing selection.
+    if (!(event.modifierFlags & NSEventModifierFlagShift)) {
+        const NSPoint point = [self convertPoint:event.locationInWindow
+                                        fromView:nil];
+        PDFPage *page = [self pageForPoint:point nearest:NO];
+
+        if (page && self.currentSelection &&
+            NSPointInRect(point, [self convertRect:[self.currentSelection
+                                                       boundsForPage:page]
+                                          fromPage:page]))
+            [self clearSelection];
+    }
+    [super mouseDown:event];
+    // PDFKit tracks a text selection inside mouseDown until the button is
+    // released, so a press on text returns here once the gesture is over. A
+    // press on paper or a link returns at once; the release then arrives
+    // through mouseUp instead.
+    if (self.selectionEnded && !(NSEvent.pressedMouseButtons & 1))
+        self.selectionEnded();
 }
 - (void)panToEvent:(NSEvent *)event {
     NSClipView *clip = self.scrollSurface.contentView;
@@ -512,10 +534,14 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 
     if (self.consumedLink) {
         self.consumedLink = NO;
+        // The press followed a link instead of starting a selection.
+        if (self.selectionEnded) self.selectionEnded();
 
         return;
     }
     [super mouseUp:event];
+    // A press that PDFKit did not track (paper, margins) releases here.
+    if (self.selectionEnded) self.selectionEnded();
 }
 - (void)performAction:(PDFAction *)action {
     if ([action isKindOfClass:[PDFActionGoTo class]] && self.linkIntent)

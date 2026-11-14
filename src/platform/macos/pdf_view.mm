@@ -379,6 +379,7 @@ void MacPdfView::installNativeView() {
       queuedRelease_ = release;
       demandSync();
     };
+    view_.selectionEnded = ^{ finishSelectionFromPreview(); };
     [host_ addSubview:overlay_];
     id offsetObserver = [NSNotificationCenter.defaultCenter
         addObserverForName:NSViewBoundsDidChangeNotification
@@ -422,6 +423,7 @@ void MacPdfView::removeNativeView() {
     view_.interactionReady = nil;
     view_.interactionSettled = nil;
     view_.deferredClickIntent = nil;
+    view_.selectionEnded = nil;
     view_.nativeOffsetProvider = nil;
     overlay_.inputBegan = nil;
     overlay_.acceptWheel = nil;
@@ -478,6 +480,7 @@ bool MacPdfView::attachRevision(PdfRevision revision, QString &error) {
     appliedAnchor_.reset();
     revision_ = std::move(revision);
     queuedClick_ = queuedRelease_ = nil;
+    selectionFromPreview_ = false;
     syncTimer_.stop();
     session_.invalidate(revision_->revision(), ++layoutGeneration_, {});
     [preview_ removeFromSuperview];
