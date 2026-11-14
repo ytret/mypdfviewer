@@ -124,6 +124,7 @@ class MacPdfView final : public PdfView {
     void completeSync(bool ok);
     void finishHandoff();
     void finishNativeHandoff();
+    void cancelHandoff();
     // Reader requests (clicks, navigation, zoom, resize) own the handoff.
     // Layout notifications from PDFKit must never start one: the preview
     // already shows the current offset, and ending it would replace the sharp

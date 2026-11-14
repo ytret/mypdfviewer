@@ -121,6 +121,9 @@ void MacPdfView::beginInput() {
     watchedClick_ = nil;
     queuedClick_ = queuedRelease_ = nil;
     syncTimer_.stop();
+    // A new gesture owns the position. A handoff captured at the old offset
+    // would reveal the native page where the previous gesture stopped.
+    cancelHandoff();
     session_.input(session_.offset(), now());
 
     // Every caller applies the new offset right after this; refreshing the
@@ -364,6 +367,14 @@ void MacPdfView::finishHandoff() {
     QTimer::singleShot(250, this, [this] {
         if (handoffPending_) finishNativeHandoff();
     });
+}
+
+void MacPdfView::cancelHandoff() {
+    if (!std::exchange(handoffPending_, false)) return;
+    handoffHasTarget_ = false;
+    // Keep the demand preview in place. The settle tick starts a new sync and
+    // captures a fresh handoff for the current offset.
+    [view_ completeResizeHandoff];
 }
 
 void MacPdfView::finishNativeHandoff() {
