@@ -7,10 +7,11 @@ Runs no tests, launches nothing, and never commits or tags Git.
 """
 
 import argparse
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,9 +24,7 @@ def main():
         type=Path,
         help="Bundle path; defaults to <build-dir>/My PDF Viewer.app",
     )
-    parser.add_argument(
-        "--notice-sources", type=Path, default=ROOT / "build-notice-sources"
-    )
+    parser.add_argument("--notice-sources", type=Path, default=ROOT / "build-notice-sources")
     parser.add_argument(
         "--qt-prefix", type=Path, help="CMAKE_PREFIX_PATH for the selected Qt toolchain"
     )
