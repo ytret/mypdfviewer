@@ -321,7 +321,9 @@ void MacPdfView::completeSync(bool ok) {
 
         return;
     }
-    if (handoffPending_) return;
+    // An interactive zoom owns the surface until it commits. Its own sync
+    // starts the handoff, so a stale completion must not finalize over it.
+    if (gestureZoom_ || handoffPending_) return;
     handoffPending_ = true;
     finishHandoff();
 }
@@ -373,15 +375,18 @@ void MacPdfView::finishNativeHandoff() {
         const NSRect displayed = [probe_ displayRectForPage:page];
         const NSRect actual = [preview_.layer convertRect:displayed
                                                 fromLayer:view_.layer];
-        const CGPoint base = [view_.layer convertPoint:CGPointZero
-                                             fromLayer:preview_.layer];
-        const CGPoint moved = [view_.layer
-            convertPoint:CGPointMake(
-                             handoffExpected_.origin.x - actual.origin.x,
-                             handoffExpected_.origin.y - actual.origin.y)
-               fromLayer:preview_.layer];
-        const CGPoint delta = CGPointMake(moved.x - base.x, moved.y - base.y);
-        [probe_ translateDisplayedPage:page by:delta];
+        const double backing = view_.window.backingScaleFactor;
+        const auto delta =
+            preview::aligned({handoffExpected_.origin.x - actual.origin.x,
+                              handoffExpected_.origin.y - actual.origin.y},
+                             backing);
+        // Move PDFKit's own view, not the page layer. PDFKit owns the layer
+        // frames; shifting one directly leaves it misplaced in the next
+        // wheel-driven layout.
+        NSPoint origin = view_.frame.origin;
+        origin.x += delta.x;
+        origin.y += host_.isFlipped ? delta.y : -delta.y;
+        [view_ setFrameOrigin:origin];
     }
     alignNativePageEdges(view_.documentView.layer,
                          view_.scaleFactor * view_.window.backingScaleFactor,
