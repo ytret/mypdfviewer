@@ -37,6 +37,8 @@
 // release, or the view dispatched a release that never started one.
 @property(nonatomic, copy) void (^selectionEnded)(void);
 @property(atomic) BOOL invertPageColors;
+// Re-resolves the selection highlight after the page polarity changed.
+- (void)invertPageColorsDidChange;
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
 - (BOOL)usesBrowseTool;
 - (void)setPointerTool:(PointerTool)tool;

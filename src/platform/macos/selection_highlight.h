@@ -1,0 +1,29 @@
+#pragma once
+
+#import <AppKit/AppKit.h>
+#import <PDFKit/PDFKit.h>
+
+// PDFKit paints a selection highlight with a multiply blend: the paper takes
+// the selection color and the glyphs stay dark. Inverted paper is black with
+// light glyphs, where multiply paints nothing at all. Screening the color the
+// system uses on a dark surface keeps the highlight visible there and keeps the
+// glyphs light. Both surfaces resolve the highlight here so previews and native
+// pages cannot drift apart.
+NSColor *selectionHighlightColor(NSAppearance *appearance, BOOL inverted);
+NSString *selectionHighlightBlend(BOOL inverted);
+
+// Line rectangles of the view's current selection in view coordinates, grouped
+// by page index. PDFView resolves crop boxes and page rotation.
+NSDictionary<NSNumber *, NSMutableArray<NSValue *> *> *
+selectionHighlightRects(PDFView *view);
+
+// Paints the view's selection over pages that are drawn inverted. PDFKit's own
+// highlight is held blend-neutral in that mode, so these layers are the only
+// highlight on screen. Rectangles sit beside PDFKit's page layers, which keeps
+// them with the page as the view scrolls and zooms.
+@interface SelectionHighlightOverlay : NSObject
+- (void)updateInView:(PDFView *)view
+            inverted:(BOOL)inverted
+          appearance:(NSAppearance *)appearance;
+- (void)removeAll;
+@end

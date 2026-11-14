@@ -1,6 +1,7 @@
 #include "page_raster.h"
 #include "pdf_support.h"
 #include "read_only_pdf_view.h"
+#include "selection_highlight.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,9 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     NSPoint _hoverPoint;
     BOOL _haveHoverPoint;
     NSTrackingArea *_hoverTracking;
+    // PDFKit's own highlight cannot tint inverted paper, so the overlay draws
+    // the visible one while the selection color is held blend-neutral.
+    SelectionHighlightOverlay *_selectionHighlight;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     CGContextSaveGState(context);
@@ -78,6 +82,46 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     auto report = self.pageTileDrawn;
 
     if (report) report(page);
+}
+// PDFKit paints its own selection highlight with a multiply blend, which leaves
+// inverted paper black and only tints the light glyphs. In that mode the
+// selection color is held at white, the identity of that blend, so PDFKit
+// paints nothing and the overlay paints the highlight instead. Normal paper
+// keeps PDFKit's highlight untouched.
+- (void)syncSelectionHighlight {
+    const BOOL inverted = self.invertPageColors;
+    PDFSelection *selection = self.currentSelection;
+    NSColor *color = selection.color;
+    const BOOL neutral = color && [color isEqualTo:NSColor.whiteColor];
+
+    if (selection && neutral != inverted)
+        selection.color = inverted ? NSColor.whiteColor : nil;
+
+    if (!_selectionHighlight)
+        _selectionHighlight = [SelectionHighlightOverlay new];
+    [_selectionHighlight updateInView:self
+                             inverted:inverted
+                           appearance:self.effectiveAppearance];
+}
+- (void)invertPageColorsDidChange {
+    [self syncSelectionHighlight];
+}
+- (void)setCurrentSelection:(PDFSelection *)selection {
+    [super setCurrentSelection:selection];
+    [self syncSelectionHighlight];
+}
+- (void)setCurrentSelection:(PDFSelection *)selection animate:(BOOL)animate {
+    [super setCurrentSelection:selection animate:animate];
+    [self syncSelectionHighlight];
+}
+- (void)clearSelection {
+    [super clearSelection];
+    [self syncSelectionHighlight];
+}
+- (void)selectionDidChange:(NSNotification *)notification {
+    (void)notification;
+    // Drags and PDFKit-internal selection changes bypass the setters above.
+    [self syncSelectionHighlight];
 }
 - (id)accessibilityHitTest:(NSPoint)point {
     if (self.interactionReady && !self.interactionReady())
@@ -195,6 +239,12 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     [_resizeHandoffPreview removeFromSuperview];
     _resizeHandoffPreview = nil;
 }
+- (void)layoutDocumentView {
+    [super layoutDocumentView];
+    // An appearance change swaps the document to refresh PDFKit's tiles, which
+    // replaces the view holding the page layers and the highlight with it.
+    [self syncSelectionHighlight];
+}
 - (void)layout {
     [super layout];
     // PDFKit can materialize neighboring paper layers after the handoff.
@@ -205,6 +255,9 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
                          self.scaleFactor * self.window.backingScaleFactor,
                          self.invertPageColors);
     [CATransaction commit];
+    // Zoom and layout changes move the page under the highlight, and PDFKit can
+    // replace the view holding the page layers.
+    [self syncSelectionHighlight];
     NSScrollView *scroll = self.documentView.enclosingScrollView;
     scroll.scrollerStyle = NSScrollerStyleOverlay;
     scroll.verticalScroller.alphaValue = 0;
@@ -226,12 +279,19 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     [center removeObserver:self
                       name:NSWindowDidBecomeKeyNotification
                     object:nil];
+    [center removeObserver:self
+                      name:PDFViewSelectionChangedNotification
+                    object:self];
     if (!self.window) return;
     self.window.acceptsMouseMovedEvents = YES;
     [center addObserver:self
                selector:@selector(pdfWindowDidBecomeKey:)
                    name:NSWindowDidBecomeKeyNotification
                  object:self.window];
+    [center addObserver:self
+               selector:@selector(selectionDidChange:)
+                   name:PDFViewSelectionChangedNotification
+                 object:self];
     [self scheduleCursorTracking];
 }
 - (void)pdfWindowDidBecomeKey:(NSNotification *)notification {

@@ -33,6 +33,8 @@ class AdapterTest : public QObject {
 
     void selectionHighlightAfterScroll_data();
     void selectionHighlightAfterScroll();
+    void selectionHighlightMatchesAcrossRenderingModes_data();
+    void selectionHighlightMatchesAcrossRenderingModes();
     void selectTextStartsFromPreview();
     void selectTextDoubleClickFromPreview();
     void selectTextReplacesSelectionInBounds();

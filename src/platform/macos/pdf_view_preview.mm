@@ -389,6 +389,7 @@ void MacPdfView::demandSync(DemandCause cause) {
 
 void MacPdfView::updateNativeAppearance() {
     view_.invertPageColors = inverted_;
+    [view_ invertPageColorsDidChange];
 
     if (nativeInverted_ != inverted_ && geometry_ && revision_) {
         if (session_.state() == preview::State::Settled) {

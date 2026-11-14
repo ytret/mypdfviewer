@@ -34,6 +34,7 @@ if(APPLE)
         src/platform/macos/pdf_pane_host.mm src/platform/macos/pdf_pane_host.h
         src/platform/macos/resize_preview.mm src/platform/macos/resize_preview.h
         src/platform/macos/read_only_pdf_view.mm src/platform/macos/read_only_pdf_view.h
+        src/platform/macos/selection_highlight.mm src/platform/macos/selection_highlight.h
         src/platform/macos/preview_host.mm src/platform/macos/preview_host.h
         src/platform/macos/pdf_support.h)
     set(APPLICATION_EVENTS src/platform/macos/application_events.mm)

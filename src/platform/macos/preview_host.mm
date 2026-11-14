@@ -2,6 +2,7 @@
 #include "page_raster_source.h"
 #include "pdf_support.h"
 #include "preview_host.h"
+#include "selection_highlight.h"
 
 #include <algorithm>
 #include <cmath>
@@ -79,7 +80,6 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     NSMutableDictionary<NSNumber *, NSMutableArray<NSValue *> *>
         *_selectionRects;
     NSMutableDictionary<NSNumber *, NSArray<CALayer *> *> *_selectionLayers;
-    NSColor *_selectionColor;
     BOOL _inverted;
     dispatch_source_t _memoryPressure;
 }
@@ -166,10 +166,6 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
             [layer removeFromSuperlayer];
     [_selectionLayers removeAllObjects];
     [_selectionRects removeAllObjects];
-    // PDFKit paints PDFSelection with this color at full opacity; resolve it
-    // again when the layers are installed.
-    NSColor *color = view.currentSelection.color;
-    _selectionColor = color ? color : NSColor.selectedTextBackgroundColor;
     for (PDFSelection *line in view.currentSelection.selectionsByLine) {
         for (PDFPage *page in line.pages) {
             const NSRect paper =
@@ -203,17 +199,17 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
             [layer removeFromSuperlayer];
         [_selectionLayers removeObjectForKey:index];
     }
-    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+    NSAppearance *appearance = self.effectiveAppearance;
+
+    [appearance performAsCurrentDrawingAppearance:^{
       // The page raster already contains the glyphs, so an opaque fill would
       // hide them. A blend mode reproduces PDFKit's highlight, which paints
       // below the text: multiply keeps glyphs dark on normal paper, screen
-      // keeps them light on inverted paper. Highlights stay above sharp tiles
-      // as those arrive.
-      NSColor *color = self->_selectionColor
-                           ? self->_selectionColor
-                           : NSColor.selectedTextBackgroundColor;
-      NSString *blend =
-          self->_inverted ? @"screenBlendMode" : @"multiplyBlendMode";
+      // keeps them light on inverted paper. The native view resolves the same
+      // color and blend, so both rendering modes look the same. Highlights stay
+      // above sharp tiles as those arrive.
+      NSColor *color = selectionHighlightColor(appearance, self->_inverted);
+      NSString *blend = selectionHighlightBlend(self->_inverted);
       for (NSNumber *index in self->_pages) {
           NSArray<NSValue *> *rects = self->_selectionRects[index];
           if (!rects.count) continue;

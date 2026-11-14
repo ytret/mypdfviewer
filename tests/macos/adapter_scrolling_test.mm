@@ -144,6 +144,225 @@ void AdapterTest::selectionHighlightAfterScroll() {
              QString("Scroll highlight"));
 }
 
+void AdapterTest::selectionHighlightMatchesAcrossRenderingModes_data() {
+    QTest::addColumn<double>("scale");
+    QTest::addColumn<bool>("inverted");
+    QTest::newRow("light") << 1.0 << false;
+    QTest::newRow("light-zoomed") << 1.5 << false;
+    QTest::newRow("inverted") << 1.0 << true;
+}
+
+void AdapterTest::selectionHighlightMatchesAcrossRenderingModes() {
+    // PDFKit and the preview both paint the selection themselves. Paper
+    // polarity decides the color and the blend, so both must resolve them the
+    // same way: a multiply over dark paper paints nothing, which is what made
+    // the native highlight disappear.
+    QFETCH(double, scale);
+    QFETCH(bool, inverted);
+    QString error;
+    auto revision = preparePdfDocumentBytes(
+        fixture(false, 6,
+                "BT /F1 24 Tf 200 360 Td (Matching highlight line) Tj ET\n",
+                "Helvetica", {0}),
+        1, error);
+    QVERIFY2(revision, qPrintable(error));
+    QWidget window;
+    resizeTestWindow(&window, 880, 800);
+    auto view = createPdfView();
+    auto *layout = new QVBoxLayout(&window);
+    layout->addWidget(view.get());
+    QVERIFY(view->attachRevision(revision, error));
+    showTestWindow(&window);
+    QTRY_VERIFY(view->isReady());
+    activateNativeWindow(&window);
+    view->restoreState(
+        {{0, {0, 0}},
+         {ZoomMode::Manual, scale},
+         inverted ? AppearanceMode::Inverted : AppearanceMode::Normal});
+    view->setInverted(inverted);
+    auto *pdf = native(view.get());
+    auto *preview = previewSurface(pdf);
+    QTRY_VERIFY(preview.hidden);
+    view->setPointerTool(PointerTool::SelectText);
+    PDFSelection *selection =
+        [pdf.document findString:@"Matching highlight line" withOptions:0]
+            .firstObject;
+    QVERIFY(selection);
+    PDFPage *page = [pdf.document pageAtIndex:0];
+    const NSUInteger pageIndex = [pdf.document indexForPage:page];
+    const NSRect paperBox = [page boundsForBox:pdf.displayBox];
+    // Region of a window rectangle inside a snapshot of the given surface.
+    auto regionIn = [&](NSView *surface, NSRect rect) {
+        NSRect local = [surface convertRect:rect fromView:nil];
+
+        if (!surface.isFlipped)
+            local.origin.y = NSHeight(surface.bounds) - NSMaxY(local);
+        const double backing = surface.window.backingScaleFactor;
+
+        return QRect(qRound(NSMinX(local) * backing),
+                     qRound(NSMinY(local) * backing),
+                     qRound(NSWidth(local) * backing),
+                     qRound(NSHeight(local) * backing));
+    };
+    auto selectedWindowRect = [&] {
+        const NSRect selected = [selection boundsForPage:page];
+
+        return [pdf convertRect:[pdf convertRect:selected fromPage:page]
+                         toView:nil];
+    };
+    // The previews scroll independently of the frozen native viewport, so read
+    // the selected band from the page frame the preview is showing.
+    auto selectedPreviewRect = [&] {
+        const NSRect frame = [preview frameForPageAtIndex:pageIndex];
+        const NSRect selected = [selection boundsForPage:page];
+
+        if (NSIsEmptyRect(frame) || NSIsEmptyRect(selected)) return NSZeroRect;
+        const double x =
+            (NSMinX(selected) - NSMinX(paperBox)) / NSWidth(paperBox);
+        const double y =
+            (NSMaxY(paperBox) - NSMaxY(selected)) / NSHeight(paperBox);
+
+        return [preview
+            convertRect:NSMakeRect(frame.origin.x + x * frame.size.width,
+                                   frame.origin.y + y * frame.size.height,
+                                   NSWidth(selected) / NSWidth(paperBox) *
+                                       frame.size.width,
+                                   NSHeight(selected) / NSHeight(paperBox) *
+                                       frame.size.height)
+                 toView:nil];
+    };
+    auto isGlyph = [&](const QColor &color) {
+        // Selected text is light on inverted paper and dark on normal paper.
+        if (inverted)
+            return color.red() > 200 && color.green() > 200 &&
+                   color.blue() > 200;
+
+        return color.red() < 60 && color.green() < 60 && color.blue() < 60;
+    };
+    // The highlight must neither hide nor tint the glyphs it covers.
+    auto glyphShare = [&](const QImage &paperImage, const QImage &highlighted,
+                          const QRect &region) {
+        int glyphs = 0, kept = 0;
+
+        for (int y = region.top(); y <= region.bottom(); ++y) {
+            for (int x = region.left(); x <= region.right(); ++x) {
+                if (!isGlyph(paperImage.pixelColor(x, y))) continue;
+                ++glyphs;
+                if (isGlyph(highlighted.pixelColor(x, y))) ++kept;
+            }
+        }
+
+        return glyphs < 50 ? 0.0 : double(kept) / glyphs;
+    };
+    // Most of the band has to change, and the highlight has to stand out from
+    // the paper it covers.
+    auto verifyVisible = [&](const QImage &paperImage,
+                             const QImage &highlighted, const QRect &region) {
+        QVERIFY(!region.isEmpty());
+        int changed = 0;
+
+        for (int y = region.top(); y <= region.bottom(); ++y)
+            for (int x = region.left(); x <= region.right(); ++x) {
+                const QColor before = paperImage.pixelColor(x, y);
+                const QColor after = highlighted.pixelColor(x, y);
+
+                if (std::abs(before.red() - after.red()) +
+                        std::abs(before.green() - after.green()) +
+                        std::abs(before.blue() - after.blue()) >
+                    30)
+                    ++changed;
+            }
+        QVERIFY2(changed > region.width() * region.height() / 3,
+                 "the selection must be visible");
+        const auto luminance = [](QRgb color) {
+            return qRed(color) * .2126 + qGreen(color) * .7152 +
+                   qBlue(color) * .0722;
+        };
+
+        QVERIFY2(std::abs(luminance(dominantColor(highlighted, region)) -
+                          luminance(dominantColor(paperImage, region))) > 30,
+                 "the highlight must stand out from the paper");
+        QVERIFY2(glyphShare(paperImage, highlighted, region) >= .9,
+                 "the highlight must keep the selected text readable");
+    };
+
+    [pdf clearSelection];
+    QTest::qWait(100);
+    const QImage nativePaper = snapshot(pdf);
+    QVERIFY(!nativePaper.isNull());
+    pdf.currentSelection = selection;
+    QTest::qWait(150);
+    const QImage nativeImage = snapshot(pdf);
+    QCOMPARE(nativeImage.size(), nativePaper.size());
+    const QRect nativeRegion =
+        regionIn(pdf, selectedWindowRect()).intersected(nativeImage.rect());
+    verifyVisible(nativePaper, nativeImage, nativeRegion);
+    const QRgb nativeHighlight = dominantColor(nativeImage, nativeRegion);
+
+    // The same band on the preview surface has to look the same.
+    NSScrollView *surface = scrollSurface(pdf);
+    const NSRect band = selectedWindowRect();
+
+    scrollIntoPreviewIdle(surface, NSMakePoint(NSMidX(band), NSMidY(band)));
+    QVERIFY(!preview.hidden);
+    QTRY_VERIFY(previewRasterReady(pdf));
+    QTest::qWait(120);
+    [pdf clearSelection];
+    QTest::qWait(120);
+    const QImage previewPaper = snapshot(preview);
+    QVERIFY(!previewPaper.isNull());
+    pdf.currentSelection = selection;
+    QTest::qWait(150);
+    QCOMPARE(QString::fromNSString(pdf.currentSelection.string),
+             QString("Matching highlight line"));
+    const QImage previewImage = snapshot(preview);
+    const QRect previewRegion = regionIn(preview, selectedPreviewRect())
+                                    .intersected(previewImage.rect());
+    verifyVisible(previewPaper, previewImage, previewRegion);
+    const QRgb previewHighlight = dominantColor(previewImage, previewRegion);
+
+    qInfo() << "Selection highlight" << inverted << scale
+            << QColor(nativeHighlight) << QColor(previewHighlight);
+    const auto sameColor = [](QRgb left, QRgb right) {
+        return std::abs(qRed(left) - qRed(right)) <= 32 &&
+               std::abs(qGreen(left) - qGreen(right)) <= 32 &&
+               std::abs(qBlue(left) - qBlue(right)) <= 32;
+    };
+
+    QVERIFY2(sameColor(nativeHighlight, previewHighlight),
+             "preview and native highlights must use the same color");
+
+    // Handing the surface back to PDFKit moves the native viewport; the
+    // highlight has to ride with the page.
+    [pdf accessibilityHitTest:NSZeroPoint];
+    QTRY_VERIFY(preview.hidden);
+    QTest::qWait(100);
+    const QImage handedBack = snapshot(pdf);
+    QVERIFY(!handedBack.isNull());
+    const QRect handoffRegion =
+        regionIn(pdf, selectedWindowRect()).intersected(handedBack.rect());
+
+    QVERIFY(!handoffRegion.isEmpty());
+    QVERIFY2(
+        sameColor(dominantColor(handedBack, handoffRegion), nativeHighlight),
+        "the highlight must survive the handoff back to PDFKit");
+
+    // Switching appearance swaps PDFKit's document view under the highlight.
+    view->setAppearanceMode(inverted ? AppearanceMode::Normal
+                                     : AppearanceMode::Inverted);
+    view->setInverted(!inverted);
+    QTRY_VERIFY(preview.hidden);
+    QTRY_COMPARE(QString::fromNSString(pdf.currentSelection.string),
+                 QString("Matching highlight line"));
+
+    if (inverted)
+        QVERIFY2(pdf.currentSelection.color == nil,
+                 "normal paper keeps PDFKit's own highlight");
+    else
+        QVERIFY2([pdf.currentSelection.color isEqual:NSColor.whiteColor],
+                 "inverted paper hands the highlight to the overlay");
+}
+
 void AdapterTest::selectTextStartsFromPreview() {
     // A Select Text press must start the selection it begins, instead of being
     // spent on the preview handoff that follows every scroll.
