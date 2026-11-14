@@ -10,6 +10,13 @@
 
 #import <QuartzCore/QuartzCore.h>
 
+@interface ZoomPageFrame : NSObject
+@property(nonatomic, strong) CALayer *layer;
+@property(nonatomic) double scale;
+@end
+@implementation ZoomPageFrame
+@end
+
 @implementation ResizePreview {
     __weak ReadOnlyPDFView *_pdf;
     NSRect _viewport;
@@ -19,8 +26,11 @@
     BOOL _interactiveZoom;
     PageRasterSource *_zoomSource;
     NSOperationQueue *_zoomQueue;
+    NSMutableDictionary<NSNumber *, ZoomPageFrame *> *_sharpZoomPages;
+    NSMutableDictionary<NSNumber *, id> *_zoomPublishers;
     double _rasterScale;
     double _initialScale;
+    double _displayScale;
     // Reading position inside the captured document layout. PDFKit's own clip
     // is stale while previews cover it, so the scroll comes from the logical
     // anchor instead of the native document frame.
@@ -31,6 +41,7 @@
     NSSize _fitPageSize;
     std::optional<double> _pageLookupTop;
     NSUInteger _firstPage;
+    NSMutableDictionary<NSNumber *, NSValue *> *_pageFrames;
 }
 - (instancetype)initWithPDFView:(ReadOnlyPDFView *)view
                           state:(const ViewState &)state {
@@ -80,6 +91,7 @@
             _rasterScale *=
                 std::clamp(maxWidth / viewport.size.width, 1.0, 1.5);
         }
+        _pageFrames = [NSMutableDictionary new];
         _pages = [NSCache new];
         _pages.totalCostLimit = 96 * 1024 * 1024;
         _zoomTiles = [NSCache new];
@@ -189,6 +201,8 @@
     [self showPagesAtRatio:ratio offset:offset xOrigin:xOrigin height:height];
 }
 - (void)prepareInteractiveZoom:(PdfRevision)revision {
+    _sharpZoomPages = [NSMutableDictionary new];
+    _zoomPublishers = [NSMutableDictionary new];
     _zoomSource =
         [[PageRasterSource alloc] initWithRevision:std::move(revision)];
     _zoomQueue = [NSOperationQueue new];
@@ -197,6 +211,9 @@
 }
 - (void)dealloc {
     [_zoomQueue cancelAllOperations];
+}
+- (NSRect)frameForPageAtIndex:(NSUInteger)index {
+    return [_pageFrames[@(index)] rectValue];
 }
 - (void)zoomTo:(double)scale around:(NSPoint)point {
     PDFView *view = _pdf;
@@ -222,11 +239,10 @@
     const double xOrigin = _insets.left + std::max(0.0, extraWidth / 2) -
                            scrollX - NSMinX(_document) * ratio;
     _interactiveZoom = YES;
-    // Reuse tiles through small changes, but never magnify a low-density
-    // bitmap. Half-octave steps bound both oversampling and cache churn.
-    const double density = scale * view.window.backingScaleFactor;
-    const double rasterScale =
-        std::pow(2.0, std::ceil(2 * std::log2(density)) / 2);
+    // Match PDFKit's pixel pitch. Resampling an oversampled tile moves thin
+    // strokes when the native raster replaces it at the end of the gesture.
+    _displayScale = scale;
+    const double rasterScale = scale * view.window.backingScaleFactor;
     if (_zoomSource && rasterScale != _rasterScale) {
         // Obsolete densities must not queue work ahead of the current one.
         [_zoomQueue cancelAllOperations];
@@ -247,8 +263,8 @@
                                        NSWidth(_viewport), NSHeight(_viewport));
     const CGRect visible = CGRectIntersection(frame, viewport);
     if (CGRectIsEmpty(visible)) return nil;
-    const double sx = NSWidth(frame) / size.width;
-    const double sy = NSHeight(frame) / size.height;
+    const double sx = _displayScale;
+    const double sy = _displayScale;
     const double edge = tilePixels / _rasterScale;
     const int firstX = std::max(
         0, int(std::floor((CGRectGetMinX(visible) - CGRectGetMinX(frame)) / sx /
@@ -263,13 +279,59 @@
     CALayer *paper = [CALayer layer];
     paper.frame = frame;
     paper.masksToBounds = YES;
+    NSMutableArray<CALayer *> *fallbacks = [NSMutableArray new];
+    NSMutableArray<CALayer *> *tiles = [NSMutableArray new];
     if (_zoomSource) {
-        // Keep an opaque whole-page raster under tiles still being prepared.
-        // Only this initial bounded raster is needed on the input thread.
-        CALayer *fallback = [self layerForPage:page index:index];
-        fallback.frame = CGRectMake(0, 0, NSWidth(frame), NSHeight(frame));
-        if (fallback) [paper addSublayer:fallback];
+        CALayer *base = [self layerForPage:page index:index];
+        base.frame = CGRectMake(0, 0, NSWidth(frame), NSHeight(frame));
+        if (base) {
+            [fallbacks addObject:base];
+            [paper addSublayer:base];
+        }
+        ZoomPageFrame *sharp = _sharpZoomPages[@(index)];
+        if (sharp) {
+            // Carry the last completed detail forward while the new scale is
+            // rendered. Restarting from the original whole-page image on
+            // every mouse event makes a continuous drag pulse soft/sharp.
+            const double ratio = _displayScale / sharp.scale;
+            for (CALayer *tile in sharp.layer.sublayers) {
+                CALayer *copy = [CALayer layer];
+                copy.contents = tile.contents;
+                copy.contentsRect = tile.contentsRect;
+                copy.frame = CGRectMake(tile.frame.origin.x * ratio,
+                                        tile.frame.origin.y * ratio,
+                                        tile.frame.size.width * ratio,
+                                        tile.frame.size.height * ratio);
+                [fallbacks addObject:copy];
+                [paper addSublayer:copy];
+            }
+        }
     }
+    const double scale = _displayScale;
+    __weak ResizePreview *weakSelf = self;
+    __weak CALayer *weakPaper = paper;
+    void (^publish)(void) = ^{
+      ResizePreview *preview = weakSelf;
+      CALayer *target = weakPaper;
+      if (!preview || !target || !tiles.count) return;
+      for (CALayer *tile in tiles)
+          if (!tile.contents) return;
+      // Publish a complete page of tiles in one transaction. A mixture of
+      // sharp patches and the fallback is visible as moving text boundaries.
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      for (CALayer *tile in tiles)
+          tile.hidden = NO;
+      for (CALayer *fallback in fallbacks)
+          [fallback removeFromSuperlayer];
+      [fallbacks removeAllObjects];
+      ZoomPageFrame *sharp = [ZoomPageFrame new];
+      sharp.layer = target;
+      sharp.scale = scale;
+      preview->_sharpZoomPages[@(index)] = sharp;
+      [CATransaction commit];
+    };
+    if (_zoomSource) _zoomPublishers[@(index)] = [publish copy];
     paper.backgroundColor =
         (_pdf.invertPageColors ? NSColor.blackColor : NSColor.whiteColor)
             .CGColor;
@@ -291,6 +353,7 @@
                 double density = _rasterScale;
                 if (_zoomSource) {
                     layer = [CALayer layer];
+                    layer.hidden = YES;
                     [_zoomTiles
                         setObject:layer
                            forKey:key
@@ -321,6 +384,12 @@
                                 0, 1 - usedHeight,
                                 tile.size.width * density / w, usedHeight);
                             target.contents = pixels;
+                            ResizePreview *preview = weakSelf;
+                            if (preview) {
+                                void (^currentPublish)(void) =
+                                    preview->_zoomPublishers[@(index)];
+                                if (currentPublish) currentPublish();
+                            }
                             [CATransaction commit];
                           });
                       }
@@ -331,6 +400,7 @@
                         ^(CGContextRef context) {
                           CGContextTranslateCTM(context, -tile.origin.x,
                                                 -tile.origin.y);
+                          alignPageRasterTransform(context);
                           CGContextConcatCTM(
                               context,
                               CGPDFPageGetDrawingTransform(
@@ -359,8 +429,10 @@
                 CGRectMake(tile.origin.x * sx, tile.origin.y * sy,
                            tile.size.width * sx, tile.size.height * sy);
             [paper addSublayer:layer];
+            [tiles addObject:layer];
         }
     }
+    if (_zoomSource) publish();
     return paper;
 }
 - (void)showPagesAtRatio:(double)ratio
@@ -392,6 +464,7 @@
         _pageLookupTop = top;
     }
     NSMutableArray<CALayer *> *visible = [NSMutableArray new];
+    [_pageFrames removeAllObjects];
     const NSUInteger count = document.pageCount;
 
     for (NSUInteger i = _firstPage; i < count; ++i) {
@@ -406,17 +479,34 @@
         if (y >= height) break;
         if (y + h <= 0) continue;
         const double x = xOrigin + NSMinX(rect) * ratio;
-        const CGRect frame =
+        CGRect frame =
             CGRectMake(x, NSHeight(self.bounds) - _insets.top - y - h,
                        rect.size.width * ratio, h);
+        if (_interactiveZoom) {
+            const double backing = view.window.backingScaleFactor;
+            NSRect host = [self convertRect:frame toView:self.superview];
+            host.origin.x = std::round(host.origin.x * backing) / backing;
+            const bool flipped = self.superview.isFlipped;
+            const double top = flipped ? NSMinY(host) : NSMaxY(host);
+            host.size.width = std::round(host.size.width * backing) / backing;
+            host.size.height = std::round(host.size.height * backing) / backing;
+            host.origin.y = std::round(top * backing) / backing -
+                            (flipped ? 0 : host.size.height);
+            frame = [self convertRect:host fromView:self.superview];
+        }
         CALayer *layer = _interactiveZoom
                              ? [self zoomLayerForPage:page index:i frame:frame]
                              : [self layerForPage:page index:i];
 
         if (!layer) continue;
         layer.frame = frame;
+        _pageFrames[@(i)] = [NSValue valueWithRect:frame];
         [visible addObject:layer];
     }
+    for (NSNumber *index in _sharpZoomPages.allKeys)
+        if (!_pageFrames[index]) [_sharpZoomPages removeObjectForKey:index];
+    for (NSNumber *index in _zoomPublishers.allKeys)
+        if (!_pageFrames[index]) [_zoomPublishers removeObjectForKey:index];
     // Reuse the same layers and images as the width changes. Only the visible
     // layers participate in compositing, even when the document has many pages.
     if (![self.layer.sublayers isEqualToArray:visible])

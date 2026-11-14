@@ -146,8 +146,13 @@ void MacPdfView::finishGestureZoom() {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     // Finish the composed image before changing PDFKit's frozen layout.
-    [zoomPreview_ zoomTo:zoom.target
-                  around:[view_ convertPoint:zoom.windowPoint fromView:nil]];
+    if (zoom.displayed != zoom.target)
+        [zoomPreview_ zoomTo:zoom.target
+                      around:[view_ convertPoint:zoom.windowPoint
+                                        fromView:nil]];
+    const NSUInteger pageIndex = [view_.document indexForPage:zoom.page];
+    const NSRect composed = [zoomPreview_ frameForPageAtIndex:pageIndex];
+    const NSRect target = [preview_ convertRect:composed fromView:zoomPreview_];
     applying_ = true;
     view_.scaleFactor = zoom.target;
     [view_ layoutDocumentView];
@@ -172,6 +177,15 @@ void MacPdfView::finishGestureZoom() {
     offset = geometry_->clamp({offset.x * nativeFactor() + documentPadding().x,
                                offset.y * nativeFactor() + documentPadding().y},
                               viewport());
+    if (!NSIsEmptyRect(composed)) {
+        // Preserve the composed page's screen position. The old native view
+        // may carry a pixel-alignment translation from an earlier handoff;
+        // resolving its page point again would add that translation twice.
+        const auto &crop = geometry_->pages()[pageIndex].crop;
+        offset = geometry_->clamp(
+            {crop.origin.x - NSMinX(target), crop.origin.y - NSMinY(target)},
+            viewport());
+    }
     session_.invalidate(revision_->revision(), ++layoutGeneration_, offset);
     setLogicalOffset(offset);
     [preview_ setPageLayouts:std::move(layouts)];

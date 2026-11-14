@@ -84,6 +84,7 @@
     return CFBridgingRelease(drawPageImage(
         tile.size, scale, space.CGColorSpace, ^(CGContextRef context) {
           CGContextTranslateCTM(context, -tile.origin.x, -tile.origin.y);
+          alignPageRasterTransform(context);
           CGContextConcatCTM(
               context, CGPDFPageGetDrawingTransform(
                            page.pageRef, kCGPDFCropBox,

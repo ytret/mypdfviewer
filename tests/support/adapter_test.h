@@ -14,6 +14,8 @@ class AdapterTest : public QObject {
     // Match production: one controller and one native default menu per process.
     std::unique_ptr<ApplicationController> application_;
   private slots:
+    void middleZoomPixelHandoff();
+    void interactiveZoomKeepsCompletedDetail();
     void interactiveZoomStaysSharp();
     void interactiveZoomAnchorAndEdges();
     void commandWheelZoom_data();

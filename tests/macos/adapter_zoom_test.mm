@@ -624,7 +624,8 @@ void AdapterTest::interactiveZoomAnchorAndEdges() {
             bool checkedAnchor = false;
             for (CALayer *paper in preview.layer.sublayers) {
                 if (std::abs(NSWidth(paper.frame) -
-                             NSWidth(original) * factor) < .01 &&
+                             NSWidth(original) * factor) <=
+                        .5 / pdf.window.backingScaleFactor + .001 &&
                     NSMinY(paper.frame) <= point.y &&
                     NSMaxY(paper.frame) >= point.y) {
                     const double actual =
@@ -656,4 +657,218 @@ void AdapterTest::interactiveZoomAnchorAndEdges() {
             QVERIFY(checkedAnchor);
         }
     }
+}
+
+// Compare fixed host coordinates across the middle-button release, rather
+// than only checking PDFKit's final logical anchor.
+void AdapterTest::middleZoomPixelHandoff() {
+    QTemporaryDir temp;
+    QFile file(temp.filePath("middle-handoff.pdf"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QByteArray text;
+    for (int line = 0; line < 60; ++line)
+        text +=
+            "BT /F1 9 Tf 50 " +
+            QByteArray::number(750.0 - line * 10.125, 'f', 3) +
+            " Td (Fractional baseline: thin strokes and antialiasing) Tj ET\n";
+    file.write(
+        fixture(false, 28, text, "Times-Roman", {}, QSizeF(595.28, 800.125)));
+    file.close();
+    auto *tab = application_->openFile(file.fileName());
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 1095, 923);
+    activateNativeWindow(window);
+    auto *pdf = native(tab->view());
+    for (bool inverted : {false, true}) {
+        tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                    : AppearanceMode::Normal);
+        for (double initial : {1.137, 1.82, 2.97}) {
+            QVERIFY(tab->navigate(
+                {{25, {.1, .2}}, ZoomState{ZoomMode::Manual, initial}}));
+            QVERIFY(waitForPreviewHidden(pdf));
+            const NSPoint point = [pdf convertPoint:NSMakePoint(350, 400)
+                                             toView:nil];
+            auto mouse = [&](NSEventType type, double dy) {
+                NSEvent *event = [NSEvent
+                    mouseEventWithType:type
+                              location:NSMakePoint(point.x, point.y + dy)
+                         modifierFlags:0
+                             timestamp:NSProcessInfo.processInfo.systemUptime
+                          windowNumber:pdf.window.windowNumber
+                               context:nil
+                           eventNumber:1
+                            clickCount:1
+                              pressure:type == NSEventTypeOtherMouseUp ? 0 : 1];
+                CGEventRef cg = event.CGEvent;
+                CGEventSetType(cg, type == NSEventTypeOtherMouseDown
+                                       ? kCGEventOtherMouseDown
+                                   : type == NSEventTypeOtherMouseUp
+                                       ? kCGEventOtherMouseUp
+                                       : kCGEventOtherMouseDragged);
+                CGEventSetIntegerValueField(cg, kCGMouseEventButtonNumber, 2);
+                [NSApp postEvent:[NSEvent eventWithCGEvent:cg] atStart:NO];
+                QCoreApplication::processEvents();
+            };
+            mouse(NSEventTypeOtherMouseDown, 0);
+            mouse(NSEventTypeOtherMouseDragged, 37);
+            NSView *zoomPreview = nil;
+            auto ready = [&] {
+                for (NSView *child in pdf.superview.subviews)
+                    if ([child isKindOfClass:ResizePreview.class])
+                        zoomPreview = child;
+                if (!zoomPreview || !zoomPreview.layer.sublayers.count)
+                    return false;
+                for (CALayer *paper in zoomPreview.layer.sublayers)
+                    for (CALayer *tile in paper.sublayers)
+                        if (!tile.contents) return false;
+                return true;
+            };
+            QTRY_VERIFY(ready());
+            QCOMPARE(pdf.scaleFactor, initial);
+            QTest::qWait(100);
+            const QImage preview = snapshot(pdf.superview);
+            mouse(NSEventTypeOtherMouseUp, 37);
+            QVERIFY(waitForPreviewHidden(pdf));
+            QTest::qWait(150);
+            const QImage nativeImage = snapshot(pdf.superview);
+            QCOMPARE(preview.size(), nativeImage.size());
+            const QRect region = nativeImage.rect().adjusted(80, 80, -80, -80);
+            QPoint displacement;
+            double best = std::numeric_limits<double>::infinity();
+            for (int dy = -4; dy <= 4; ++dy)
+                for (int dx = -4; dx <= 4; ++dx) {
+                    double error = 0;
+                    for (int y = region.top(); y <= region.bottom(); ++y)
+                        for (int x = region.left(); x <= region.right(); ++x)
+                            error +=
+                                std::abs(qGray(nativeImage.pixel(x, y)) -
+                                         qGray(preview.pixel(x + dx, y + dy)));
+                    if (error < best) {
+                        best = error;
+                        displacement = QPoint(dx, dy);
+                    }
+                }
+            qInfo() << "Middle zoom handoff" << initial << inverted
+                    << displacement
+                    << best / (region.width() * region.height());
+            const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+            if (!output.isEmpty()) {
+                QDir().mkpath(output);
+                const auto prefix = QString("%1/middle-%2-%3")
+                                        .arg(output)
+                                        .arg(initial)
+                                        .arg(inverted);
+                preview.save(prefix + "-preview.png");
+                nativeImage.save(prefix + "-native.png");
+            }
+            QCOMPARE(displacement, QPoint());
+            int comparedLines = 0;
+            for (int line = 0; line < 60; ++line) {
+                const double baseline = 750.0 - line * 10.125;
+                NSRect box =
+                    [pdf convertRect:NSMakeRect(48, baseline - 2, 350, 9.5)
+                            fromPage:[pdf.document pageAtIndex:25]];
+                box = [pdf.superview convertRect:box fromView:pdf];
+                if (!pdf.superview.isFlipped)
+                    box.origin.y = NSHeight(pdf.superview.bounds) - NSMaxY(box);
+                const double backing = pdf.window.backingScaleFactor;
+                QRect band(qCeil(NSMinX(box) * backing),
+                           qCeil(NSMinY(box) * backing),
+                           qFloor(NSWidth(box) * backing),
+                           qFloor(NSHeight(box) * backing));
+                band.setLeft(std::max(band.left(), region.left()));
+                band.setRight(std::min(band.right(), region.right()));
+                if (band.isEmpty() || !region.contains(band)) continue;
+                ++comparedLines;
+                double bestLine = std::numeric_limits<double>::infinity();
+                QPoint lineOffset;
+                for (int dy = -2; dy <= 2; ++dy)
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        double error = 0;
+                        for (int y = band.top(); y <= band.bottom(); ++y)
+                            for (int x = band.left(); x <= band.right(); ++x)
+                                error += std::abs(
+                                    qGray(nativeImage.pixel(x, y)) -
+                                    qGray(preview.pixel(x + dx, y + dy)));
+                        if (error < bestLine) {
+                            bestLine = error;
+                            lineOffset = QPoint(dx, dy);
+                        }
+                    }
+                QVERIFY2(
+                    lineOffset == QPoint(),
+                    qPrintable(
+                        QString("Zoom release shifted line %1 by %2,%3 pixels")
+                            .arg(line)
+                            .arg(lineOffset.x())
+                            .arg(lineOffset.y())));
+            }
+            QVERIFY(comparedLines > 0);
+        }
+    }
+}
+
+// A new zoom frame must keep the last completed detail until all replacement
+// tiles are ready, including while the user keeps the middle button held.
+void AdapterTest::interactiveZoomKeepsCompletedDetail() {
+    QTemporaryDir temp;
+    QFile file(temp.filePath("zoom-detail.pdf"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture(false, 2));
+    file.close();
+    auto *tab = application_->openFile(file.fileName());
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *pdf = static_cast<ReadOnlyPDFView *>(native(tab->view()));
+    QVERIFY(tab->navigate({{0, {.2, .3}}, ZoomState{ZoomMode::Manual, 6.0}}));
+    QVERIFY(waitForPreviewHidden(pdf));
+    ResizePreview *preview =
+        [[ResizePreview alloc] initWithPDFView:pdf
+                                         state:tab->view()->captureState()];
+    [pdf.superview addSubview:preview positioned:NSWindowAbove relativeTo:nil];
+    auto removePreview = qScopeGuard([&] { [preview removeFromSuperview]; });
+    [preview prepareInteractiveZoom:tab->view()->revision()];
+    const NSPoint point = NSMakePoint(NSMidX(pdf.bounds), NSMidY(pdf.bounds));
+    auto ready = [&] {
+        if (!preview.layer.sublayers.count) return false;
+        for (CALayer *paper in preview.layer.sublayers)
+            for (CALayer *tile in paper.sublayers)
+                if (!tile.contents || tile.hidden) return false;
+        return true;
+    };
+    [preview zoomTo:6.01 around:point];
+    QTRY_VERIFY(ready());
+    for (double scale : {6.02, 6.04, 6.03}) {
+        NSMutableSet *completed = [NSMutableSet new];
+        for (CALayer *paper in preview.layer.sublayers)
+            for (CALayer *tile in paper.sublayers)
+                [completed addObject:tile.contents];
+        QVERIFY(completed.count > 0);
+        [preview zoomTo:scale around:point];
+        bool retainedDetail = false;
+        for (CALayer *paper in preview.layer.sublayers)
+            for (CALayer *tile in paper.sublayers) {
+                if (!tile.contents) {
+                    QVERIFY2(tile.hidden, "Incomplete tiles must stay hidden");
+                } else if ([completed containsObject:tile.contents]) {
+                    QVERIFY(!tile.hidden);
+                    retainedDetail = true;
+                }
+            }
+        QVERIFY2(retainedDetail,
+                 "A new zoom frame discarded the last completed sharp tiles");
+        QTRY_VERIFY(ready());
+        for (CALayer *paper in preview.layer.sublayers)
+            for (CALayer *tile in paper.sublayers)
+                QVERIFY2(![completed containsObject:tile.contents],
+                         "Completed replacement must remove the old fallback");
+    }
+    // Fast mouse events supersede unfinished renders; a same-scale frame can
+    // also reuse tiles whose worker completion belongs to the earlier frame.
+    [preview zoomTo:6.05 around:point];
+    [preview zoomTo:6.06 around:point];
+    [preview zoomTo:6.06 around:point];
+    QTRY_VERIFY(ready());
 }
