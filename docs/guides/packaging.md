@@ -33,10 +33,10 @@ cmake -S . -B build-macos -G Ninja \
   -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qtbase \
   -DMYPDFVIEWER_VERSION=v3 -DMYPDFVIEWER_BUILD_NUMBER=15
 cmake --build build-macos --parallel
-scripts/package-macos.sh build-macos "My PDF Viewer.app" build-notice-sources
+scripts/package-macos-app.sh build-macos "My PDF Viewer.app" build-notice-sources
 ```
 
-`scripts/package-macos.sh` deploys Cocoa and its dependencies, removes
+`scripts/package-macos-app.sh` deploys Cocoa and its dependencies, removes
 development-only library IDs and rpaths, includes the Cocoa platform and macOS
 style plugins so Qt controls keep their native appearance, collects notices,
 ad-hoc signs the bundle, and verifies that every Mach-O dependency resolves
@@ -52,11 +52,11 @@ macOS 15.7.9. Use a separate build directory per Qt installation.
 
 ## Packaging an existing build
 
-`scripts/package-macos.sh` accepts any build directory, so an existing or debug
-build can be wrapped without a rebuild:
+`scripts/package-macos-app.sh` accepts any build directory, so an existing or
+debug build can be wrapped without a rebuild:
 
 ```sh
-scripts/package-macos.sh build-native /tmp/My\ PDF\ Viewer.app build-notice-sources
+scripts/package-macos-app.sh build-native /tmp/My\ PDF\ Viewer.app build-notice-sources
 ```
 
 The relocated bundle must launch outside the development shell and display a

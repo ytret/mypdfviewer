@@ -65,7 +65,7 @@ def main():
         configure.append(f"-DCMAKE_PREFIX_PATH={args.qt_prefix.resolve()}")
     run(*configure)
     run("cmake", "--build", build, "--parallel")
-    run(ROOT / "scripts/package-macos.sh", build, bundle, notice_sources)
+    run(ROOT / "scripts/package-macos-app.sh", build, bundle, notice_sources)
     print(f"App bundle: {bundle}")
 
 
