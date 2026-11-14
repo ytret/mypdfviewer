@@ -4,6 +4,8 @@
 #include "platform/macos/pdf_support.h"
 #include "platform/macos/read_only_pdf_view.h"
 
+#include <ctime>
+
 using namespace adapter_test;
 
 void AdapterTest::commandWheelZoom_data() {
@@ -859,11 +861,14 @@ void AdapterTest::interactiveZoomKeepsCompletedDetail() {
             }
         QVERIFY2(retainedDetail,
                  "A new zoom frame discarded the last completed sharp tiles");
-        QTRY_VERIFY(ready());
-        for (CALayer *paper in preview.layer.sublayers)
-            for (CALayer *tile in paper.sublayers)
-                QVERIFY2(![completed containsObject:tile.contents],
-                         "Completed replacement must remove the old fallback");
+        auto replaced = [&] {
+            if (!ready()) return false;
+            for (CALayer *paper in preview.layer.sublayers)
+                for (CALayer *tile in paper.sublayers)
+                    if ([completed containsObject:tile.contents]) return false;
+            return true;
+        };
+        QTRY_VERIFY(replaced());
     }
     // Fast mouse events supersede unfinished renders; a same-scale frame can
     // also reuse tiles whose worker completion belongs to the earlier frame.
@@ -871,4 +876,85 @@ void AdapterTest::interactiveZoomKeepsCompletedDetail() {
     [preview zoomTo:6.06 around:point];
     [preview zoomTo:6.06 around:point];
     QTRY_VERIFY(ready());
+}
+
+void AdapterTest::interactiveZoomReusesRasterWork() {
+    QTemporaryDir temp;
+    QFile file(temp.filePath("zoom-reuse.pdf"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QByteArray text;
+    for (int y = 10; y < 790; y += 10)
+        text += "BT /F1 9 Tf 10 " + QByteArray::number(y) +
+                " Td (Continuous drag zoom CPU and sharp text) Tj ET\n";
+    file.write(fixture(false, 2, text));
+    file.close();
+    auto *tab = application_->openFile(file.fileName());
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *pdf = static_cast<ReadOnlyPDFView *>(native(tab->view()));
+    QVERIFY(tab->navigate({{0, {.2, .3}}, ZoomState{ZoomMode::Manual, 2.0}}));
+    QVERIFY(waitForPreviewHidden(pdf));
+    ResizePreview *preview =
+        [[ResizePreview alloc] initWithPDFView:pdf
+                                         state:tab->view()->captureState()];
+    [pdf.superview addSubview:preview positioned:NSWindowAbove relativeTo:nil];
+    auto removePreview = qScopeGuard([&] { [preview removeFromSuperview]; });
+    [preview prepareInteractiveZoom:tab->view()->revision()];
+    const NSPoint point = NSMakePoint(NSMidX(pdf.bounds), NSMidY(pdf.bounds));
+    auto exact = [&](double scale) {
+        if (!preview.layer.sublayers.count) return false;
+        for (CALayer *paper in preview.layer.sublayers)
+            for (CALayer *tile in paper.sublayers) {
+                if (!tile.contents || tile.hidden) return false;
+                CGImageRef image = (__bridge CGImageRef)tile.contents;
+                const double density = CGImageGetWidth(image) *
+                                       tile.contentsRect.size.width /
+                                       NSWidth(tile.frame);
+                if (std::abs(density - pdf.window.backingScaleFactor) > .0001)
+                    return false;
+            }
+        const NSRect frame = [preview frameForPageAtIndex:0];
+        return std::abs(NSWidth(frame) - 600 * scale) <=
+               .5 / pdf.window.backingScaleFactor + .001;
+    };
+    [preview zoomTo:2.01 around:point];
+    QTRY_VERIFY(exact(2.01));
+    if (qEnvironmentVariableIsSet("MYPDFVIEWER_BENCHMARK_ZOOM")) {
+        const auto cpu = std::clock();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        for (int i = 0; i < 240; ++i) {
+            [preview zoomTo:2.01 + i * .002 around:point];
+            QTest::qWait(8);
+        }
+        qInfo() << "240 zoom frames wall ms" << elapsed.elapsed() << "CPU ms"
+                << 1000.0 * (std::clock() - cpu) / CLOCKS_PER_SEC;
+        QTRY_VERIFY(exact(2.488));
+        [preview zoomTo:2.01 around:point];
+        QTRY_VERIFY(exact(2.01));
+    }
+    [preview finishInteractiveZoom];
+    NSMutableSet *completed = [NSMutableSet new];
+    for (CALayer *paper in preview.layer.sublayers)
+        for (CALayer *tile in paper.sublayers)
+            [completed addObject:tile.contents];
+    // Several mouse samples within a display frame must reuse the images;
+    // only their geometry changes. Let the trailing refresh catch up later.
+    for (double scale : {2.012, 2.014, 2.016}) {
+        [preview zoomTo:scale around:point];
+        NSUInteger reused = 0;
+        for (CALayer *paper in preview.layer.sublayers)
+            for (CALayer *tile in paper.sublayers) {
+                QVERIFY2(tile.contents && !tile.hidden,
+                         "Nearby mouse samples started another raster batch");
+                if (!tile.hidden && [completed containsObject:tile.contents])
+                    ++reused;
+            }
+        QVERIFY(reused >= completed.count);
+    }
+    QTRY_VERIFY(exact(2.016));
+    // A release before the trailing timer fires flushes the final density.
+    [preview zoomTo:2.018 around:point];
+    [preview finishInteractiveZoom];
+    QTRY_VERIFY(exact(2.018));
 }

@@ -19,6 +19,7 @@
                           state:(const ViewState &)state;
 - (void)resizeTo:(NSSize)size;
 - (void)prepareInteractiveZoom:(PdfRevision)revision;
+- (void)finishInteractiveZoom;
 - (NSRect)frameForPageAtIndex:(NSUInteger)index;
 - (void)zoomTo:(double)scale around:(NSPoint)point;
 @end

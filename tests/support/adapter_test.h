@@ -16,6 +16,7 @@ class AdapterTest : public QObject {
   private slots:
     void middleZoomPixelHandoff();
     void interactiveZoomKeepsCompletedDetail();
+    void interactiveZoomReusesRasterWork();
     void interactiveZoomStaysSharp();
     void interactiveZoomAnchorAndEdges();
     void commandWheelZoom_data();

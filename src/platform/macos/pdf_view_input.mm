@@ -150,6 +150,7 @@ void MacPdfView::finishGestureZoom() {
         [zoomPreview_ zoomTo:zoom.target
                       around:[view_ convertPoint:zoom.windowPoint
                                         fromView:nil]];
+    [zoomPreview_ finishInteractiveZoom];
     const NSUInteger pageIndex = [view_.document indexForPage:zoom.page];
     const NSRect composed = [zoomPreview_ frameForPageAtIndex:pageIndex];
     const NSRect target = [preview_ convertRect:composed fromView:zoomPreview_];

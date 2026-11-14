@@ -10,6 +10,8 @@
 
 #import <QuartzCore/QuartzCore.h>
 
+static constexpr double zoomRasterInterval = 1.0 / 20;
+
 @interface ZoomPageFrame : NSObject
 @property(nonatomic, strong) CALayer *layer;
 @property(nonatomic) double scale;
@@ -28,6 +30,9 @@
     NSOperationQueue *_zoomQueue;
     NSMutableDictionary<NSNumber *, ZoomPageFrame *> *_sharpZoomPages;
     NSMutableDictionary<NSNumber *, id> *_zoomPublishers;
+    NSTimer *_zoomRefreshTimer;
+    double _nextZoomRasterTime;
+    NSPoint _zoomPoint;
     double _rasterScale;
     double _initialScale;
     double _displayScale;
@@ -210,7 +215,23 @@
     _zoomQueue.qualityOfService = NSQualityOfServiceUserInitiated;
 }
 - (void)dealloc {
+    [_zoomRefreshTimer invalidate];
     [_zoomQueue cancelAllOperations];
+}
+- (void)finishInteractiveZoom {
+    [_zoomRefreshTimer invalidate];
+    _zoomRefreshTimer = nil;
+    if (_rasterScale == _displayScale * _pdf.window.backingScaleFactor) {
+        // Keep an already exact composed frame untouched, including its
+        // device-pixel rounding at the native handoff.
+        _nextZoomRasterTime =
+            NSProcessInfo.processInfo.systemUptime + zoomRasterInterval;
+        return;
+    }
+    _nextZoomRasterTime = 0;
+    // Resolve the last scale before PDFKit changes the captured layout. The
+    // handoff cover must not have a delayed refresh against that new layout.
+    [self zoomTo:_displayScale around:_zoomPoint];
 }
 - (NSRect)frameForPageAtIndex:(NSUInteger)index {
     return [_pageFrames[@(index)] rectValue];
@@ -239,16 +260,37 @@
     const double xOrigin = _insets.left + std::max(0.0, extraWidth / 2) -
                            scrollX - NSMinX(_document) * ratio;
     _interactiveZoom = YES;
-    // Match PDFKit's pixel pitch. Resampling an oversampled tile moves thin
-    // strokes when the native raster replaces it at the end of the gesture.
     _displayScale = scale;
+    _zoomPoint = point;
     const double rasterScale = scale * view.window.backingScaleFactor;
-    if (_zoomSource && rasterScale != _rasterScale) {
-        // Obsolete densities must not queue work ahead of the current one.
-        [_zoomQueue cancelAllOperations];
-        [_zoomTiles removeAllObjects];
+    const double now = NSProcessInfo.processInfo.systemUptime;
+    if (!_zoomSource || now >= _nextZoomRasterTime) {
+        [_zoomRefreshTimer invalidate];
+        _zoomRefreshTimer = nil;
+        if (_zoomSource && rasterScale != _rasterScale) {
+            [_zoomQueue cancelAllOperations];
+            [_zoomTiles removeAllObjects];
+        }
+        // Geometry follows every display frame; PDF rasterization runs at
+        // most 20 Hz. Reuse these tiles between samples instead of throwing
+        // away a mostly finished page on each 120 Hz mouse update.
+        _rasterScale = rasterScale;
+        _nextZoomRasterTime = now + zoomRasterInterval;
+    } else if (rasterScale != _rasterScale && !_zoomRefreshTimer) {
+        __weak ResizePreview *weakSelf = self;
+        _zoomRefreshTimer =
+            [NSTimer timerWithTimeInterval:_nextZoomRasterTime - now
+                                   repeats:NO
+                                     block:^(NSTimer *) {
+                                       ResizePreview *preview = weakSelf;
+                                       if (!preview) return;
+                                       preview->_zoomRefreshTimer = nil;
+                                       [preview zoomTo:preview->_displayScale
+                                                around:preview->_zoomPoint];
+                                     }];
+        [NSRunLoop.mainRunLoop addTimer:_zoomRefreshTimer
+                                forMode:NSRunLoopCommonModes];
     }
-    _rasterScale = rasterScale;
     [self showPagesAtRatio:ratio offset:offset xOrigin:xOrigin height:height];
 }
 // Tiles use display-oriented page coordinates with a bottom-left origin,
