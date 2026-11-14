@@ -557,7 +557,13 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
         CGRect frame =
             CGRectMake(x, NSHeight(self.bounds) - _insets.top - y - h,
                        rect.size.width * ratio, h);
-        if (_interactiveZoom) {
+        // Once the resize changes the page scale, keep the composed page on
+        // the device-pixel grid the native handoff will use. A fractional
+        // frame leaves up to half a pixel of disagreement, which the
+        // readiness alignment cannot resolve and which shows up as a
+        // one-pixel jump when the preview disappears. At the original ratio
+        // the captured native phase already matches, so leave it untouched.
+        if (_interactiveZoom || std::abs(ratio - 1) > 1e-6) {
             const double backing = view.window.backingScaleFactor;
             NSRect host = [self convertRect:frame toView:self.superview];
             host.origin.x = std::round(host.origin.x * backing) / backing;

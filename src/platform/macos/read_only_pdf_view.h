@@ -32,6 +32,9 @@
 @property(nonatomic, copy) void (^scrollIntent)(void);
 @property(nonatomic, copy) BOOL (^interactionReady)(void);
 @property(nonatomic, copy) BOOL (^interactionSettled)(void);
+// The reader stopped scrolling and the preview holds the final offset. No
+// handoff runs until a new request, so input may safely target this surface.
+@property(nonatomic, copy) BOOL (^previewsIdle)(void);
 @property(nonatomic, copy) void (^deferredClickIntent)(NSEvent *, NSEvent *);
 // A Select Text press has finished: PDFKit's tracking loop has consumed the
 // release, or the view dispatched a release that never started one.

@@ -1001,6 +1001,9 @@ void AdapterTest::darkPageEdges() {
     QVERIFY(tab);
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
+    // Each data row opens a full document. Keep the suite's memory and
+    // PDFKit work bounded instead of accumulating one tab per zoom.
+    const auto close = qScopeGuard([window, tab] { window->closeTab(tab); });
     resizeTestWindow(window, 1250, 800);
     activateNativeWindow(window);
     tab->setAppearance(AppearanceMode::Inverted);

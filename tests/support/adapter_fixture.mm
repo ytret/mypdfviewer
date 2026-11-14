@@ -494,6 +494,16 @@ bool waitForPreviewHidden(PDFView *pdf, int timeout) {
     return waitFor([pdf] { return previewHidden(pdf); }, timeout);
 }
 
+bool previewIdle(PDFView *pdf) {
+    auto *view = (ReadOnlyPDFView *)pdf;
+
+    return view.previewsIdle && view.previewsIdle();
+}
+
+bool waitForPreviewIdle(PDFView *pdf, int timeout) {
+    return waitFor([pdf] { return previewIdle(pdf); }, timeout);
+}
+
 bool previewRasterReady(PDFView *pdf) {
     PreviewHost *surface = previewSurface(pdf);
 

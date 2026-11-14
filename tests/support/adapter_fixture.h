@@ -9,6 +9,7 @@
 #include "navigation/outline_model.h"
 #include "platform/macos/pdf_readiness.h"
 #include "platform/macos/preview_host.h"
+#include "platform/macos/read_only_pdf_view.h"
 #include <QAction>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
@@ -232,6 +233,11 @@ bool waitFor(Predicate &&predicate, int timeout = 2000) {
 bool previewHidden(PDFView *pdf);
 
 bool waitForPreviewHidden(PDFView *pdf, int timeout = 2000);
+
+// True while the preview holds a settled offset without a handoff in flight.
+bool previewIdle(PDFView *pdf);
+
+bool waitForPreviewIdle(PDFView *pdf, int timeout = 2000);
 
 // True once the overlay draws page rasters, not just the sharp crops above
 // them.

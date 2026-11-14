@@ -640,16 +640,18 @@ void AdapterTest::outlineExpansionMenu() {
 
     for (int action = 0; action < 3; ++action)
         QVERIFY(!menu->actions()[action]->isEnabled());
-    QVERIFY(menu->actions()[3]->isSeparator());
-    QCOMPARE(menu->actions()[4]->text(), QString("Expand all"));
-    QCOMPARE(menu->actions()[5]->text(), QString("Collapse all"));
-    QVERIFY(menu->actions()[4]->isEnabled());
+    QCOMPARE(menu->actions()[3]->text(), QString("Collapse parent"));
+    QVERIFY(menu->actions()[3]->isEnabled());
+    QVERIFY(menu->actions()[4]->isSeparator());
+    QCOMPARE(menu->actions()[5]->text(), QString("Expand all"));
+    QCOMPARE(menu->actions()[6]->text(), QString("Collapse all"));
     QVERIFY(menu->actions()[5]->isEnabled());
-    trigger(menu, 4);
+    QVERIFY(menu->actions()[6]->isEnabled());
+    trigger(menu, 5);
 
     for (const auto &index : {root, child, grandchild, other})
         QVERIFY(tree->isExpanded(index));
-    trigger(openMenu(leaf), 5);
+    trigger(openMenu(leaf), 6);
 
     for (const auto &index : {root, child, grandchild, other})
         QVERIFY(!tree->isExpanded(index));

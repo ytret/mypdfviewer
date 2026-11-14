@@ -370,6 +370,8 @@ void MacPdfView::installNativeView() {
     };
     view_.interactionSettled =
         ^BOOL { return session_.state() == preview::State::Settled; };
+    view_.previewsIdle =
+        ^BOOL { return session_.state() == preview::State::PreviewIdle; };
     // The cursor hit test needs to know where the frozen native viewport
     // actually sits, not where it was left by the last demand sync.
     view_.nativeOffsetProvider = ^preview::Point {
@@ -446,6 +448,7 @@ void MacPdfView::removeNativeView() {
     view_.scrollIntent = nil;
     view_.interactionReady = nil;
     view_.interactionSettled = nil;
+    view_.previewsIdle = nil;
     view_.deferredClickIntent = nil;
     view_.selectionEnded = nil;
     view_.nativeOffsetProvider = nil;

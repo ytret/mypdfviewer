@@ -105,7 +105,7 @@ void AdapterTest::selectionHighlightAfterScroll() {
             wheel, NSPointToCGPoint([pdf.window convertPointToScreen:center]));
         [surface scrollWheel:[NSEvent eventWithCGEvent:wheel]];
         CFRelease(wheel);
-        QTest::qWait(300);
+        QVERIFY(waitForPreviewIdle(pdf));
         QVERIFY(!preview.hidden);
         QTRY_VERIFY(previewRasterReady(pdf));
         QCOMPARE(QString::fromNSString(pdf.currentSelection.string),
@@ -115,7 +115,7 @@ void AdapterTest::selectionHighlightAfterScroll() {
         const QRect region = selectedRegion();
         QVERIFY(selected.rect().contains(region));
         [pdf clearSelection];
-        QTest::qWait(50);
+        QVERIFY(waitForPreviewIdle(pdf));
         QVERIFY(!preview.hidden);
         const QImage cleared = snapshot(preview);
         QCOMPARE(cleared.size(), selected.size());
@@ -537,8 +537,9 @@ void AdapterTest::overlayScrollLifecycle() {
     QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
     QTest::qWait(80);
     wheel();
-    QTest::qWait(250); // PreviewIdle must never synchronize simply because
-                       // time passed.
+    // PreviewIdle must never synchronize simply because time passed.
+    QVERIFY(waitForPreviewIdle(pdf));
+    QTest::qWait(50);
     QVERIFY(!previewSurface(pdf).hidden);
     QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
     const auto anchor = tab->captureState().anchor;
@@ -549,7 +550,7 @@ void AdapterTest::overlayScrollLifecycle() {
     QCOMPARE(tab->captureState().anchor.position, anchor.position);
     wheel();
     QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
-    QTest::qWait(160);
+    QVERIFY(waitForPreviewIdle(pdf));
     // Keyboard input reaches the router through normal AppKit dispatch.
     tab->view()->focusDocument();
     const auto beforeKey = overlay.contentView.bounds.origin;
@@ -567,13 +568,13 @@ void AdapterTest::overlayScrollLifecycle() {
     [NSApp sendEvent:key];
     QCOMPARE(overlay.contentView.bounds.origin.y, beforeKey.y + 40);
     QVERIFY(NSEqualPoints(nativeOrigin, frozen.contentView.bounds.origin));
-    QTest::qWait(160);
+    QVERIFY(waitForPreviewIdle(pdf));
     // New scroll input invalidates a demand target before readiness can
     // reveal it.
     [pdf accessibilityHitTest:NSZeroPoint];
     const auto syncOrigin = frozen.contentView.bounds.origin;
     wheel();
-    QTest::qWait(250);
+    QVERIFY(waitForPreviewIdle(pdf));
     QVERIFY(!previewSurface(pdf).hidden);
     QVERIFY(NSEqualPoints(syncOrigin, frozen.contentView.bounds.origin));
     // Explicit navigation forces a covered sync and restores click-through.
@@ -587,7 +588,7 @@ void AdapterTest::overlayScrollLifecycle() {
     QVERIFY(!pdf.pageShadowsEnabled);
     tab->view()->setPointerTool(PointerTool::SelectText);
     wheel();
-    QTest::qWait(250);
+    QVERIFY(waitForPreviewIdle(pdf));
     QVERIFY(!previewSurface(pdf).hidden);
     for (CALayer *page in previewSurface(pdf).layer.sublayers)
         QCOMPARE(page.shadowOpacity, 0.0f);

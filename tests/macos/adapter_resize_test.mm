@@ -597,7 +597,18 @@ void AdapterTest::liveResizeAfterScroll() {
         }
         return -1;
     };
-    const int resting = markerRow(snapshot(host));
+    // WindowServer captures can arrive before the first frame is presented.
+    auto visibleMarker = [&] {
+        int row = -1;
+        waitFor(
+            [&] {
+                row = markerRow(snapshot(host));
+                return row >= 0;
+            },
+            3000);
+        return row;
+    };
+    const int resting = visibleMarker();
     QVERIFY(resting >= 0);
 
     // Scroll within the page. Previews cover the view and PDFView stays
@@ -623,7 +634,8 @@ void AdapterTest::liveResizeAfterScroll() {
             return false;
         })(),
         3000);
-    QTest::qWait(200); // PreviewIdle; stopping never starts a handoff.
+    // PreviewIdle; stopping never starts a handoff.
+    QVERIFY(waitForPreviewIdle(pdf));
     QVERIFY(NSEqualPoints(frozen, clip.bounds.origin));
     // The clip can keep nudging while AppKit finishes the scroll; wait for
     // the preview and the logical offset to settle before measuring.
@@ -634,7 +646,7 @@ void AdapterTest::liveResizeAfterScroll() {
         stable = NSEqualPoints(now, settled) ? stable + 1 : 0;
         settled = now;
     }
-    const int scrolled = markerRow(snapshot(host));
+    const int scrolled = visibleMarker();
     QVERIFY(scrolled >= 0);
     QVERIFY(std::abs(scrolled - resting) > 100);
 
@@ -659,7 +671,7 @@ void AdapterTest::liveResizeAfterScroll() {
         const auto live = view->captureState().anchor;
         QCOMPARE(live.page, 0);
         const double want = (288.0 - live.position.y() * 800.0) * scale;
-        const int row = markerRow(snapshot(host));
+        const int row = visibleMarker();
         QVERIFY2(std::abs(row - want) <= 20,
                  qPrintable(QString("Marker %1 expected %2 at height %3")
                                 .arg(row)
@@ -680,7 +692,7 @@ void AdapterTest::liveResizeAfterScroll() {
     QCOMPARE(view->captureState().anchor.page, anchor.page);
     QVERIFY(std::abs(view->captureState().anchor.position.y() -
                      handoff.position.y()) < .002);
-    QVERIFY(std::abs(markerRow(snapshot(host)) -
+    QVERIFY(std::abs(visibleMarker() -
                      (288.0 - handoff.position.y() * 800.0) * scale) <= 3);
     QTRY_VERIFY_WITH_TIMEOUT(cover.superview == nil, 5000);
 }
