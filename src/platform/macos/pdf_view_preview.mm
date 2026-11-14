@@ -79,6 +79,11 @@ void MacPdfView::observeClip() {
     native.horizontalScroller.alphaValue = 0;
     native.verticalScroller.enabled = NO;
     native.horizontalScroller.enabled = NO;
+    // Native page alignment translates PDFView by backing pixels. Its inner
+    // clip must not translate the visible pane edge with it; the fixed host
+    // clips both PDFKit and previews at the same boundary.
+    native.contentView.clipsToBounds = NO;
+    native.contentView.layer.masksToBounds = NO;
 }
 
 void MacPdfView::refreshPreview() {

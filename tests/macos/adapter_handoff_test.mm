@@ -126,6 +126,222 @@ void AdapterTest::endTextHandoff() {
     }
 }
 
+void AdapterTest::viewportEdgeHandoff_data() {
+    QTest::addColumn<double>("zoom");
+    QTest::addColumn<bool>("inverted");
+    for (double zoom : {1.137, 1.824212271973466, 2.97})
+        for (bool inverted : {false, true})
+            QTest::newRow(qPrintable(QString("%1-%2").arg(zoom).arg(inverted)))
+                << zoom << inverted;
+}
+
+void AdapterTest::viewportEdgeHandoff() {
+    QFETCH(double, zoom);
+    QFETCH(bool, inverted);
+    QTemporaryDir temp;
+    QFile file(temp.filePath("viewport-edge.pdf"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    // Cover the viewport edge with paper content. A translated native clip
+    // must not hide the first rows or expose a scroll-view border on click.
+    QByteArray content = "0.4 g 0 0 600 850 re f 0 g\n";
+    for (int i = 0; i < 80; ++i)
+        content += "BT /F1 9 Tf 50 " + QByteArray::number(i * 10) +
+                   " Td (Heading clipped by the viewport) Tj ET\n";
+    const QByteArray bytes =
+        fixture(false, 340, content, "Times-Roman", {}, QSizeF(595.22, 842));
+    PDFDocument *document = [[PDFDocument alloc]
+        initWithData:[NSData dataWithBytes:bytes.constData()
+                                    length:bytes.size()]];
+    QVERIFY(document);
+    for (NSUInteger i = 0; i < document.pageCount; ++i)
+        [[document pageAtIndex:i] setBounds:NSMakeRect(0, 25, 595, 792)
+                                     forBox:kPDFDisplayBoxCropBox];
+    NSData *cropped = document.dataRepresentation;
+    QVERIFY(cropped);
+    QCOMPARE(
+        file.write(static_cast<const char *>(cropped.bytes), cropped.length),
+        qint64(cropped.length));
+    file.close();
+    const QString realDocument = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+    auto *tab = application_->openFile(realDocument.isEmpty() ? file.fileName()
+                                                              : realDocument);
+    QVERIFY(tab);
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 1100, 900);
+    QTRY_VERIFY(tab->view()->isReady());
+    activateNativeWindow(window);
+    tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                : AppearanceMode::Normal);
+    tab->view()->setPointerTool(PointerTool::Browse);
+    const int index = std::min(336, tab->view()->pageCount() - 1);
+    QVERIFY(tab->navigate(
+        {{index, {0, .12334825527938834}}, ZoomState{ZoomMode::Manual, zoom}}));
+    auto *pdf = native(tab->view());
+    QVERIFY(waitForPreviewHidden(pdf));
+    CGEventRef wheel =
+        CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, -31);
+    [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+    CFRelease(wheel);
+    QVERIFY(waitFor([&] { return previewRasterReady(pdf); }));
+    QTest::qWait(250);
+    const QImage preview = snapshot(pdf.superview);
+    QVERIFY(!preview.isNull());
+    const NSPoint point = [pdf convertPoint:NSMakePoint(20, 20) toView:nil];
+    for (NSEventType type :
+         {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+        NSEvent *event =
+            [NSEvent mouseEventWithType:type
+                               location:point
+                          modifierFlags:0
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:pdf.window.windowNumber
+                                context:nil
+                            eventNumber:1
+                             clickCount:1
+                               pressure:0];
+        if (type == NSEventTypeLeftMouseDown)
+            [pdf mouseDown:event];
+        else
+            [pdf mouseUp:event];
+    }
+    QVERIFY(waitForPreviewHidden(pdf));
+    QTest::qWait(100);
+    const QImage nativeImage = snapshot(pdf.superview);
+    QCOMPARE(nativeImage.size(), preview.size());
+    double error = 0;
+    const QRect top(60, 0, preview.width() - 120, 12);
+    for (int y = top.top(); y <= top.bottom(); ++y)
+        for (int x = top.left(); x <= top.right(); ++x) {
+            const QColor a = preview.pixelColor(x, y);
+            const QColor b = nativeImage.pixelColor(x, y);
+            error += std::abs(a.red() - b.red()) +
+                     std::abs(a.green() - b.green()) +
+                     std::abs(a.blue() - b.blue());
+        }
+    error /= 3 * top.width() * top.height();
+    qInfo() << "Viewport edge zoom/inverted/error" << zoom << inverted << error;
+    const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+    if (!output.isEmpty()) {
+        QDir().mkpath(output);
+        const auto prefix =
+            QString("%1/edge-%2-%3").arg(output).arg(zoom).arg(inverted);
+        preview.save(prefix + "-preview.png");
+        nativeImage.save(prefix + "-native.png");
+    }
+    QVERIFY2(error < 1,
+             "Clicking after a scroll must preserve the viewport's top edge");
+}
+
+void AdapterTest::fractionalZoomTextHandoff_data() {
+    QTest::addColumn<double>("zoom");
+    QTest::addColumn<bool>("inverted");
+    // Continuous zoom can display 182% while retaining a fractional factor.
+    for (double zoom : {1.137, 1.82, 1.824212271973466, 2.97})
+        for (bool inverted : {false, true})
+            QTest::newRow(qPrintable(QString("%1-%2").arg(zoom).arg(inverted)))
+                << zoom << inverted;
+}
+
+void AdapterTest::fractionalZoomTextHandoff() {
+    QFETCH(double, zoom);
+    QFETCH(bool, inverted);
+    QTemporaryDir temp;
+    QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+    if (path.isEmpty()) {
+        path = temp.filePath("fractional-text.pdf");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QByteArray lines;
+        for (int i = 0; i < 50; ++i)
+            lines += "BT /F1 9 Tf 50 " +
+                     QByteArray::number(700.0 - i * 10.125, 'f', 3) +
+                     " Td (Fractional baseline: thin strokes and antialiasing) "
+                     "Tj ET\n";
+        const QByteArray bytes = fixture(false, 340, lines, "Times-Roman", {},
+                                         QSizeF(595.28, 800.125));
+        PDFDocument *document = [[PDFDocument alloc]
+            initWithData:[NSData dataWithBytes:bytes.constData()
+                                        length:bytes.size()]];
+        QVERIFY(document);
+        for (NSUInteger i = 0; i < document.pageCount; ++i)
+            [[document pageAtIndex:i]
+                setBounds:NSMakeRect(0, 25, 595.28, 775.125)
+                   forBox:kPDFDisplayBoxCropBox];
+        NSData *cropped = document.dataRepresentation;
+        QVERIFY(cropped);
+        QCOMPARE(file.write(static_cast<const char *>(cropped.bytes),
+                            cropped.length),
+                 qint64(cropped.length));
+    }
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 1095, 923);
+    QTRY_VERIFY(tab->view()->isReady());
+    activateNativeWindow(window);
+    tab->setAppearance(inverted ? AppearanceMode::Inverted
+                                : AppearanceMode::Normal);
+    const int index = std::min(336, tab->view()->pageCount() - 2);
+    QVERIFY(
+        tab->navigate({{index, {0, .1}}, ZoomState{ZoomMode::Manual, zoom}}));
+    auto *pdf = native(tab->view());
+    QVERIFY(waitForPreviewHidden(pdf));
+    QTest::qWait(100);
+    CGEventRef wheel =
+        CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, -31);
+    [scrollSurface(pdf) scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+    CFRelease(wheel);
+    QVERIFY(waitFor([&] { return previewRasterReady(pdf); }));
+    QTest::qWait(250);
+    QVERIFY(!previewSurface(pdf).hidden);
+    NSRect paper = [pdf.superview
+        convertRect:[previewSurface(pdf) frameForPageAtIndex:index]
+           fromView:previewSurface(pdf)];
+    if (!pdf.superview.isFlipped)
+        paper.origin.y = NSHeight(pdf.superview.bounds) - NSMaxY(paper);
+    const double backing = pdf.window.backingScaleFactor;
+    const QRect pageRegion(
+        qCeil(NSMinX(paper) * backing), qCeil(NSMinY(paper) * backing),
+        qFloor(NSWidth(paper) * backing), qFloor(NSHeight(paper) * backing));
+    const QImage preview = snapshot(pdf.superview);
+    [pdf accessibilityHitTest:NSZeroPoint];
+    QVERIFY(waitForPreviewHidden(pdf));
+    QTest::qWait(100);
+    const QImage nativeImage = snapshot(pdf.superview);
+    QVERIFY(!preview.isNull());
+    QCOMPARE(preview.size(), nativeImage.size());
+    // Neighboring PDFKit page layers snap independently; compare the page
+    // used to register the handoff, excluding its paper edge and scrollers.
+    const QRect region =
+        pageRegion.adjusted(4, 4, -4, -4)
+            .intersected(nativeImage.rect().adjusted(30, 30, -30, -30));
+    double difference = 0;
+    int ink = 0;
+    for (int y = region.top(); y <= region.bottom(); ++y)
+        for (int x = region.left(); x <= region.right(); ++x) {
+            const int a = qGray(preview.pixel(x, y));
+            const int b = qGray(nativeImage.pixel(x, y));
+            if (inverted ? std::max(a, b) > 20 : std::min(a, b) < 235) {
+                difference += std::abs(a - b);
+                ++ink;
+            }
+        }
+    QVERIFY(ink > 1000);
+    const double error = difference / ink;
+    qInfo() << "Fractional handoff zoom/inverted/ink error" << zoom << inverted
+            << error;
+    const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
+    if (!output.isEmpty()) {
+        QDir().mkpath(output);
+        const auto prefix =
+            QString("%1/fractional-%2-%3").arg(output).arg(zoom).arg(inverted);
+        preview.save(prefix + "-preview.png");
+        nativeImage.save(prefix + "-native.png");
+    }
+    QVERIFY2(error < 1,
+             "Text pixels must stay consistent across the preview handoff");
+}
+
 void AdapterTest::highZoomTextHandoff() {
     // Compare fixed pane coordinates: cropping to PDFView itself would
     // hide a movement of the native surface during the handoff.

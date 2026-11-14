@@ -39,20 +39,25 @@
     if (rotation == 90 || rotation == 270) std::swap(size.width, size.height);
     double density = scale;
     auto draw = ^(CGContextRef context) {
+      alignPageRasterTransform(context);
       CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(
                                       page.pageRef, kCGPDFCropBox,
                                       CGRectMake(0, 0, size.width, size.height),
                                       0, true));
-      alignPageRasterTransform(context);
       CGContextDrawPDFPage(context, page.pageRef);
 
       if (inverted) invertBitmap(context);
     };
-    id pixels = drawScrollPageSurface(size, density, space, draw);
+    // Full-density contents are bottom-left anchored in a rounded page
+    // layer. An extra ceiling row would shift every baseline from its top.
+    NSSize bitmapSize = size;
+    if (!rasterOverBudget(size.width * scale, size.height * scale))
+        bitmapSize.height = std::round(size.height * scale) / scale;
+    id pixels = drawScrollPageSurface(bitmapSize, density, space, draw);
 
     if (!pixels)
         pixels = CFBridgingRelease(
-            drawPageImage(size, density, space.CGColorSpace, draw));
+            drawPageImage(bitmapSize, density, space.CGColorSpace, draw));
 
     if (!pixels) return nil;
     NativePageImage *raster = [NativePageImage new];
@@ -134,15 +139,14 @@
     // bitmap origin is its bottom-left corner in PDF coordinates.
     const double sliceTop = size.height - NSMaxY(slice);
     auto draw = ^(CGContextRef context) {
+      // Align the display-oriented tile before PDFKit's page transform, just
+      // like drawPage:toContext:. Crop-box offsets can be fractional pixels.
+      CGContextTranslateCTM(context, -NSMinX(slice), -sliceTop);
+      alignPageRasterTransform(context);
       CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(
                                       page.pageRef, kCGPDFCropBox,
                                       CGRectMake(0, 0, size.width, size.height),
                                       0, true));
-      // Move the crop's bottom-left to the bitmap origin, then keep only it.
-      CGContextTranslateCTM(context, -NSMinX(slice), -sliceTop);
-      CGContextClipToRect(context, CGRectMake(NSMinX(slice), sliceTop,
-                                              NSWidth(slice), NSHeight(slice)));
-      alignPageRasterTransform(context);
       CGContextDrawPDFPage(context, page.pageRef);
 
       if (inverted) invertBitmap(context);

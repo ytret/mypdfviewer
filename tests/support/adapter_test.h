@@ -88,6 +88,10 @@ class AdapterTest : public QObject {
     void lateThumbnail();
     void pageImageBudget();
     void endTextHandoff();
+    void viewportEdgeHandoff_data();
+    void viewportEdgeHandoff();
+    void fractionalZoomTextHandoff_data();
+    void fractionalZoomTextHandoff();
     void highZoomTextHandoff();
     void renderingPixels();
     void fileLifecycle();
