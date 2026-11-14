@@ -70,6 +70,7 @@ class AdapterTest : public QObject {
     void browsePanAfterZoom();
     void aboutDialog();
     void nativeMenuActivation();
+    void nativeMenuFollowsDocumentFocus();
     void scrollingPixels();
     void fastInvertedScrolling();
     void sustainedScrolling();

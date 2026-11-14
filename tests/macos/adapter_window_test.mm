@@ -864,3 +864,43 @@ void AdapterTest::settingsMenu() {
     [NSApp sendEvent:fallbackCloseKey];
     QTRY_VERIFY(!settings->isVisible());
 }
+
+void AdapterTest::nativeMenuFollowsDocumentFocus() {
+    // Qt installs a window's menu bar, and with it the reader's shortcuts, only
+    // while its own view holds the first responder. A page that takes the
+    // keyboard must lend the responder back, or the application menu bar stays
+    // in place and Close Tab / Close Window have no action or shortcut at all.
+    QTemporaryDir temp;
+    const auto path = temp.filePath("focus.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture());
+    file.close();
+    auto *tab = application_->openFile(path);
+    QPointer<MainWindow> reader = application_->windowFor(tab);
+    auto *background = application_->createWindow();
+    QTRY_VERIFY(tab->view()->isReady());
+    activateNativeWindow(background);
+    QTRY_COMPARE(QGuiApplication::focusWindow(), background->windowHandle());
+    // Give the page the keyboard while its window is not key, the ordering that
+    // a document opened in a background window produces, then let AppKit make
+    // the window key on its own: Qt must not be asked to activate it.
+    tab->view()->focusDocument();
+    auto *readerHost =
+        (__bridge NSView *)(reinterpret_cast<void *>(reader->winId()));
+    NSWindow *readerWindow = readerHost.window;
+    [NSApp activateIgnoringOtherApps:YES];
+    [readerWindow makeKeyAndOrderFront:nil];
+    QTRY_VERIFY(readerWindow.isKeyWindow);
+    QTRY_COMPARE(QGuiApplication::focusWindow(), reader->windowHandle());
+    QCOMPARE(QApplication::activeWindow(), reader.data());
+    NSMenu *fileMenu = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
+    QVERIFY(fileMenu);
+    QTRY_VERIFY([fileMenu itemWithTitle:@"Close Tab"] != nil);
+    QVERIFY([fileMenu itemWithTitle:@"Close Window"] != nil);
+    // The shortcut that belongs to those items must reach the window: closing
+    // the only tab closes the window.
+    sendKey(native(tab->view()), @"w", @"w", 13, NSEventModifierFlagCommand);
+    QTRY_VERIFY(reader.isNull());
+    background->close();
+}

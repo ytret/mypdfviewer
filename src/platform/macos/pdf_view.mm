@@ -27,6 +27,22 @@
 #import <QuartzCore/QuartzCore.h>
 
 namespace {
+// Qt installs a window's menu bar, and with it the reader's menu shortcuts,
+// only while its own view holds the first responder: QCocoaWindow::
+// windowDidBecomeKey gives up when another view is first. A page that owns the
+// keyboard would therefore leave the application menu bar, which has no reader
+// commands, in place. Lend the responder to Qt for one turn so it marks the
+// window focused, then hand the keyboard back to the page.
+void handFocusToQt(ReadOnlyPDFView *view) {
+    NSWindow *window = view.window;
+    NSView *host = window.contentView;
+
+    if (!host || !window.isKeyWindow || window.firstResponder != view) return;
+
+    [window makeFirstResponder:host];
+    [window makeFirstResponder:view];
+}
+
 // Transform PDF coordinates to a rotated, top-left crop-box fraction.
 QPointF normalizedPoint(NSRect box, NSInteger rotation, NSPoint point) {
     double x = (point.x - NSMinX(box)) / box.size.width;
@@ -396,6 +412,14 @@ void MacPdfView::installNativeView() {
                   if (note.object == view_.window) demandSync();
                 }];
     [observers_ addObject:deactivateObserver];
+    id activateObserver = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSWindowDidBecomeKeyNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+                  if (note.object == view_.window) handFocusToQt(view_);
+                }];
+    [observers_ addObject:activateObserver];
     view_.focusIntent = ^{
       finishGestureZoom();
       focusDocument();
@@ -602,7 +626,10 @@ void MacPdfView::copySelection() { [view_ copy:nil]; }
 
 void MacPdfView::focusDocument() {
     setFocus(Qt::OtherFocusReason);
+    if (!view_.window) return;
+
     [view_.window makeFirstResponder:view_];
+    handFocusToQt(view_);
 }
 
 void MacPdfView::focusControl(QWidget *control) {
