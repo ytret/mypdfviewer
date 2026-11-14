@@ -122,7 +122,7 @@ def main():
             output / "relocated-launch.json",
         ],
     )
-    shutil.copyfile(ROOT / "docs/v2/release.md", output / "TESTING.md")
+    shutil.copyfile(ROOT / "docs/guides/release-checklist.md", output / "TESTING.md")
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     paths = capture("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(
         "\0"

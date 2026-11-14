@@ -6,7 +6,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // Validation instrumentation for choosing PDFKit's handoff readiness signal.
-// See docs/v2/SPEC-v2.md sections 9 and 15. Production handoffs use the
+// See docs/architecture/macos/scrolling.md. Production handoffs use the
 // drawable-pages signal; adapter tests compare the candidate signals.
 //
 // PDFKit draws tiles for any thread. A view that reports tile draws calls the

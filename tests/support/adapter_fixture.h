@@ -103,13 +103,14 @@ constexpr int visibleWhitePaper = 24;
 
 int whitePaperBand(const QImage &frame, double left = .25, double right = .75);
 
-// --- PDFKit handoff readiness experiment (SPEC-v2 section 15.1) ------------
+// --- PDFKit handoff readiness experiment --------------------------------
 //
 // A handoff writes PDFView's clip origin and then waits for PDFKit to become
 // drawable before revealing it. These helpers capture the frames the window
 // server presents after such a move and check which candidate readiness
 // signal was already true once the frames stopped changing. See
-// docs/v2/readiness.md for the measurements and the resolved signal.
+// docs/architecture/macos/scrolling.md for the measurements and the resolved
+// signal.
 
 // One distinct background color per page, so a captured frame shows which
 // page PDFKit actually drew, and whether it drew a page at all. Pages stay

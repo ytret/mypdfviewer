@@ -15,8 +15,8 @@ holds the Qt PDF adapter suite. The adapter harness is shared from `support/`:
 `adapter_fixture.{h,mm}` holds its fixtures and probes, and
 `test_display.{h,mm}` selects and manages displays. Test registration lives in
 `tests/CMakeLists.txt`. Icons and bundle metadata live in `resources/`,
-architecture and acceptance notes in `docs/`, and release utilities in
-`scripts/`.
+architecture and acceptance notes in `docs/` (start at `docs/README.md`; release
+history is in `docs/CHANGELOG.md`), and release utilities in `scripts/`.
 
 ## Build, Test, and Development Commands
 
@@ -33,7 +33,7 @@ These configure, compile, and run the registered tests. On macOS the default
 CTest registration is GUI-free; configure a separate build with
 `-DMYPDFVIEWER_ENABLE_INTERACTIVE_TESTS=ON` for the native PDFKit suite. Native
 tests activate windows and move the pointer, so run them on a separate Mac or
-VM when they must not interrupt work; see `docs/v3/testing.md`. Launch with
+VM when they must not interrupt work; see `docs/guides/testing.md`. Launch with
 `./build/mypdfviewer file.pdf` on Linux or
 `./build/mypdfviewer.app/Contents/MacOS/mypdfviewer file.pdf` on macOS.
 Use `nix develop path:.` when untracked sources or local overrides must be

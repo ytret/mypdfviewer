@@ -1,0 +1,119 @@
+# Changelog
+
+Brief release history. Behavior is documented in the topic documents; entries
+below link to them instead of repeating design detail. Earlier per-release
+plans, specifications, and acceptance records are preserved in git history.
+
+## Unreleased
+
+### Added
+
+- Settings window (**Cmd+,**) with startup restoration, defaults for new
+  documents (zoom, page colors, Contents visibility, following the reading
+  position), and a global current-section highlight option. See
+  [persistence](architecture/persistence.md).
+- **Collapse parent** in the Contents context menu, and a current-section
+  highlight that also selects an ancestor when the exact section has no
+  destination. Following the reading position can be turned off per tab. See
+  [navigation](architecture/navigation.md).
+- Text selection made while previews are visible is mirrored on the preview
+  surface and handed to PDFKit when the view synchronizes. See
+  [scrolling](architecture/macos/scrolling.md).
+
+### Changed
+
+- Interactive macOS tests moved behind an explicit build option, with display
+  selection and a restructured `tests/` tree. See [testing](guides/testing.md).
+- Faster Contents expansion, collapse, and restoration; a saved expansion state
+  no longer slows macOS document opening. See
+  [opening](architecture/macos/opening.md).
+- Smoother and sharper zooming: interactive wheel zoom, zoom previews, and
+  preview-to-native handoffs. See [rendering](architecture/macos/rendering.md).
+
+### Fixed
+
+- Selected text was invisible or wrongly colored on inverted paper and in
+  previews.
+- Native menu items could disappear, and menu bar actions could be ignored after
+  focus changes. See [shell](architecture/shell.md).
+- White lines and rectangles while zooming.
+- The selection cursor did not update after scrolling, and the Browse cursor
+  could stay stuck after window or CLI activation.
+
+## v2
+
+- Replaces the macOS scroll path with a dedicated scroll surface and preview
+  layer: `PDFView` stays frozen while prepared page rasters move, and PDFKit
+  catches up only at a hidden handoff. Page-count heuristics and bounds
+  notification suppression are gone. See
+  [scrolling](architecture/macos/scrolling.md) and
+  [rendering](architecture/macos/rendering.md).
+- Adds an About window with version, Git revision, and a dirty-worktree marker,
+  plus an application icon.
+- Adds middle-button drag zoom and Cmd+wheel zoom.
+- Adds Browse and Select Text tools, with a fist cursor for Browse.
+- Opens PDFs dropped on the window in a new tab.
+- Adds context menus for Contents entries and PDF links with open in this tab,
+  new tab, or new window; middle click opens a new tab.
+- Adds horizontal scrolling to deeply nested Contents entries.
+- Makes reading-state capture cheap by caching outline expansion paths, so the
+  first checkpoint after a pause no longer stutters.
+- Improves opening a large manual with saved Contents expansion, and fixes
+  preview cursor, handoff, and low-zoom rendering defects found during
+  acceptance.
+
+Known gaps are listed in [scrolling](architecture/macos/scrolling.md); physical
+momentum and smoothness checks stay manual.
+
+## v1.2
+
+- Adds Arch Linux support through Qt PDF. The Linux viewer shares tabs, reading
+  state, navigation, and reload behavior with macOS. See
+  [linux](architecture/linux/adapter.md).
+- Fixes distorted macOS page thumbnails.
+- Improves macOS scrolling in large PDFs: pages are prepared in the background,
+  the viewport can keep moving while an uncached page renders, and blank paper
+  follows the current page-color mode. Superseded by the v2 scroll surface.
+
+## v1.1
+
+Bug-fix release for the nine reported v1 defects, all on macOS:
+
+- Failed PDF updates show a compact banner above the retained document.
+- Scrolling no longer shows transient bold or blurred text in either page-color
+  mode.
+- Fit-width resizing keeps the reading position instead of drifting downward.
+- The native menu bar follows document focus, so menu items stop disappearing.
+- Controls use the regular macOS system font size instead of Qt's smaller
+  class defaults.
+- Inverted mode no longer renders text blurry or overly bold.
+- Live window resizing in Fit Width keeps the reading position and avoids
+  overlapping renders.
+- Inverted fast scrolling no longer flashes white pages.
+- Sustained scrolling in the large ARM manual no longer arrives blank or stalls
+  between swipes.
+
+The release shipped with occasional trackpad scrolling stutter open at the
+developer's request. Rendering and scrolling changes from this release are
+documented in [rendering](architecture/macos/rendering.md); most were later
+replaced by the v2 scroll engine.
+
+## v1
+
+Initial macOS release for macOS 15+, with native PDFKit rendering and a read-only
+guarantee:
+
+- Multiple windows and tabbed PDFs, existing-tab activation, duplicate tabs, and
+  tab transfer between windows. See [shell](architecture/shell.md).
+- Searchable Contents with live filtering, ancestor context, keyboard selection,
+  page labels and physical page entry, internal links, and Back/Forward history.
+  See [navigation](architecture/navigation.md).
+- Follow System, Normal, and Inverted page colors per tab, session restoration,
+  per-document resume state, and recoverable missing-file tabs. See
+  [persistence](architecture/persistence.md).
+- Automatic reload on external file changes, including atomic replacement,
+  retained documents on failure, and bounded retries. See
+  [file lifecycle](architecture/file-lifecycle.md).
+- Standalone `.app` packaging with bundled Qt, dependency notices, and
+  verification that the bundle runs outside the development environment. See
+  [packaging](guides/packaging.md).

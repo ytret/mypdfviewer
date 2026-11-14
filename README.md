@@ -2,25 +2,20 @@
 
 A read-only PDF viewer for macOS 15+ and Arch Linux, under development.
 The shared shell is C++20 / Qt 6 Widgets. The macOS adapter embeds Apple's
-PDFKit `PDFView`; the Linux adapter renders with Qt PDF (PDFium).
-The macOS adapter foundation,
-application shell, reading/navigation, appearance/persistence, and file lifecycle
-from [SPEC-v1.md](docs/v1/SPEC-v1.md) §10.1–6 are implemented, including
-automated packaging and acceptance checks. v2 replaces the macOS scroll path
-with a dedicated scroll surface and preview layer, and adds the About window,
-an application icon, drag and Cmd+wheel zoom, Browse/Select Text tools, file
-drop, and new outline/link context menus.
-See the [adapter notes](docs/v1/adapter-foundation.md),
-[application-shell notes](docs/v1/application-shell.md),
-[reading/navigation notes](docs/v1/reading-navigation.md),
-[appearance/persistence notes](docs/v1/appearance-persistence.md), and
-[file lifecycle notes](docs/v1/file-lifecycle.md) for architecture and verification.
-See the [v2 release notes](docs/v2/release.md) for changes, packaging, and
-verification.
-The Linux adapter supports continuous scrolling, page labels, bookmarks, internal
+PDFKit `PDFView` behind a dedicated scroll surface and preview layer; the Linux
+adapter renders with Qt PDF (PDFium).
+
+The macOS build has multiple windows and tabs, a searchable Contents sidebar,
+page labels and physical page entry, internal links and history, three page-color
+modes, session restoration, automatic reload, Browse/Select Text tools,
+middle-drag and Cmd+wheel zoom, file drops, and outline/link context menus. The
+Linux adapter supports continuous scrolling, page labels, bookmarks, internal
 links, text selection within a page, zoom, inversion, and the shared tab,
-persistence, and reload features. See the [Linux notes](docs/linux.md) for
-implementation details and limitations.
+persistence, and reload features.
+
+Documentation is layered: see the [documentation index](docs/README.md) for the
+full map, [product scope](docs/product/scope.md) for what the application does
+and does not do, and the [changelog](docs/CHANGELOG.md) for release history.
 
 ## Development with Nix
 
@@ -101,8 +96,8 @@ Register it in a separate build with
 `-DMYPDFVIEWER_ENABLE_INTERACTIVE_TESTS=ON`. Choose its display with
 `MYPDFVIEWER_TEST_SCREEN=primary|builtin|external|id:<display-id>` and list
 displays with `adapter_test --list-test-screens`. See
-[docs/v3/testing.md](docs/v3/testing.md) for commands, display selection, and
-the focus/interruption caveats. Linux test execution is unchanged.
+[docs/guides/testing.md](docs/guides/testing.md) for commands, display
+selection, and the focus/interruption caveats. Linux test execution is unchanged.
 
 ## Controls
 

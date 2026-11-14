@@ -1,0 +1,120 @@
+# macOS rendering
+
+Layer: platform (macOS/PDFKit). Covers page inversion, paper color, selection
+highlight, zoom previews, and pixel verification. Scroll mechanics and handoffs
+are in [scrolling.md](scrolling.md).
+
+## Native rendering stays authoritative
+
+PDFKit draws pages with its own tiles in the settled view. Qt never replaces page
+rendering with another PDF engine or a persistent raster view. Prepared rasters
+exist only for the scroll, resize, and zoom previews that cover the native view
+until it is synchronized. Native text selection, copying, links, accessibility,
+crop boxes, and continuous vertical layout are preserved.
+
+## Inversion
+
+Inversion is a display effect that never modifies the document. It runs inside
+`ReadOnlyPDFView`'s public `drawPage:toContext:` override rather than through a
+document-level Core Image filter:
+
+- The tile context is wrapped in a transparency layer that is filled white and
+  then blended with `kCGBlendModeDifference` and white, which complements
+  antialiased glyph coverage without filtering a flattened document surface.
+  PDFKit may draw tiles off the main thread, so the mode is read once per draw.
+- Raster drawing uses the same geometry and complements the bitmap directly.
+- Application controls, gutters, and scrollers keep the system theme; only page
+  content is inverted. Images and diagrams are inverted too, which is accepted.
+
+The earlier document-wide `CIColorInvert` filter was rejected: it reduced ink
+weight and made text look etched, and PDFKit's own temporary page images could
+appear uninverted. Inverting at the drawing hook keeps native weight and edge
+contrast and uses the same path for previews.
+
+## Paper and native page edges
+
+PDFKit's paper fills are independent of the draw hook, and tile rounding can
+expose a sliver of white paper beside inverted content. `alignNativePageEdges`
+therefore:
+
+- clips composed pages to the same whole-pixel extent the preview uses, without
+  moving text;
+- keeps PDFKit's full-page paper layer in sync with the effective appearance
+  through a small KVO helper, because PDFKit rewrites paper colors when tiles or
+  selection effects arrive;
+- applies the same device grid as the raster path (`alignPageRasterTransform`) so
+  glyphs snap identically on both surfaces.
+
+This removes the white lines and rectangles that appeared during inversion and
+zoom.
+
+## Selection highlight
+
+PDFKit paints its selection with a multiply blend: paper takes the selection
+color and glyphs stay dark. Inverted paper is black with light glyphs, where
+multiply paints nothing. Both surfaces resolve the highlight in
+`selection_highlight.mm`:
+
+- On inverted paper, the selection color is held at white — the identity of the
+  multiply blend — so PDFKit paints nothing, and a `SelectionHighlightOverlay`
+  paints the highlight beside PDFKit's page layers using the color the system
+  uses on a dark surface.
+- Normal paper keeps PDFKit's own highlight untouched.
+- `PreviewHost` draws the same line rectangles in page-relative coordinates
+  while previews are up, so selection color and geometry cannot drift between
+  the two surfaces.
+
+## Zoom and resize previews
+
+- Interactive zoom (pinch, middle drag, Cmd+wheel) holds one preview that
+  recomputes page frames for the current scale and commits on release. Zoom tiles
+  are rendered at display orientation so text stays sharp during the gesture.
+- Fit Width resize uses `ResizePreview` with cached page images: the native
+  layout stays frozen during the drag, the reading anchor is followed, and
+  PDFKit lays out once at the final size.
+- Full-density rasters preserve bitmap pixel pitch and clip fractional padding
+  instead of stretching it across the paper frame; stretching was the cause of a
+  fractional-zoom softness defect.
+- When a page raster is capped by the raster budget, the reading area is refined
+  by a device-resolution crop layer (see [scrolling.md](scrolling.md)). At
+  extreme zoom, the page outside that crop can remain softer until native tiles
+  arrive; this is a bounded, deliberate trade-off.
+
+## Verification
+
+Rendering checks compare actual window captures with reference drawings, not
+just filter counts:
+
+- `renderingPixels`: composited 9/12/24 pt Times glyphs, grayscale, vector colors,
+  and an inline image at 100/135/180 %, all four rotations including a cropped
+  page. It asserts ink and two-dimensional edge contrast within 98–102 % of
+  Normal mode and mean RGB complement error below 2/255, comparing native
+  inversion, preview inversion, and preview-versus-native sharpness separately.
+  Source bytes, selection/copy, page identity, and reading position are checked
+  alongside.
+- `pageImageBudget`, `lateThumbnail`, and `highZoomScrollPreviews`: raster budget
+  enforcement, late page images, and high-zoom sharpness.
+- `fastInvertedScrolling`, `invertedPageTransitions`, `scrollingPixels`: captured
+  frames during fast and sustained scrolling in both appearances, with no
+  qualifying white bands and no degraded fresh-page frame.
+- `zoom`, `resizePixelHandoff`, `liveResize*`, `zoomedCropsStaySharp`,
+  `interactiveZoomStaysSharp`, `interactiveZoomAnchorAndEdges`,
+  `interactiveZoomKeepsCompletedDetail`, `selectionHighlight*`, and
+  `darkPageEdges` cover zoom, edge, and highlight regressions.
+
+Captures use only the test process's own windows. Comparisons allow at most one
+integer pixel of registration per axis and never resample text. Earlier
+timing-only, layer-filter, and temporary-image approaches passed isolated runs but
+failed repeats; the current checks run continuously and fail on a single degraded
+frame. Pixel assertions are regression evidence, not a substitute for the manual
+Preview comparison.
+
+## Known limits
+
+- The paper-sync helper and readiness probe depend on PDFKit's observed layer
+  structure rather than a public guarantee about its hierarchy. Re-run the
+  rendering and capture suites after macOS updates.
+- The readiness probe and large-manual pixel suites do not cover inverted
+  appearance, selection, or find highlights; the human-facing checklist does.
+- Inversion applies to all page content including images; selective recoloring is
+  out of scope.

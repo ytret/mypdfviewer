@@ -88,10 +88,10 @@ void AdapterTest::outlineMetadata() {
 }
 
 void AdapterTest::pdfkitReadiness() {
-    // SPEC-v2 section 15.1: validate a PDFKit readiness signal against
-    // captured native handoff frames. Each scenario writes a clip origin
-    // and checks which candidate signal was true before the presented
-    // frames were complete. Keep overlays settled before this probe.
+    // Validate a PDFKit readiness signal against captured native handoff
+    // frames (docs/architecture/macos/scrolling.md). Each scenario writes a
+    // clip origin and checks which candidate signal was true before the
+    // presented frames were complete. Keep overlays settled before this probe.
     QString error;
     auto revision = preparePdfDocumentBytes(readinessFixture(200), 1, error);
     QVERIFY2(revision, qPrintable(error));
@@ -156,9 +156,9 @@ void AdapterTest::pdfkitReadiness() {
         QVERIFY2(run.convergence > 0 && run.convergence <= .25,
                  qPrintable(describeHandoff(run)));
         // Every visible page has retained contents or completed a draw in
-        // this attempt (docs/v2/readiness.md). The signal must fire inside
-        // the same budget, and no presented frame may stay incomplete
-        // once it fires.
+        // this attempt (docs/architecture/macos/scrolling.md). The signal must
+        // fire inside the same budget, and no presented frame may stay
+        // incomplete once it fires.
         QVERIFY2(run.fires.value("drawablePages") >= 0 &&
                      run.fires.value("drawablePages") <= .25,
                  qPrintable(describeHandoff(run)));
