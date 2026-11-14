@@ -79,6 +79,8 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     NSMutableDictionary<NSNumber *, NSMutableArray<NSValue *> *>
         *_selectionRects;
     NSMutableDictionary<NSNumber *, NSArray<CALayer *> *> *_selectionLayers;
+    NSColor *_selectionColor;
+    BOOL _inverted;
     dispatch_source_t _memoryPressure;
 }
 - (instancetype)initWithFrame:(NSRect)frame revision:(PdfRevision)revision {
@@ -164,6 +166,10 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
             [layer removeFromSuperlayer];
     [_selectionLayers removeAllObjects];
     [_selectionRects removeAllObjects];
+    // PDFKit paints PDFSelection with this color at full opacity; resolve it
+    // again when the layers are installed.
+    NSColor *color = view.currentSelection.color;
+    _selectionColor = color ? color : NSColor.selectedTextBackgroundColor;
     for (PDFSelection *line in view.currentSelection.selectionsByLine) {
         for (PDFPage *page in line.pages) {
             const NSRect paper =
@@ -198,10 +204,16 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         [_selectionLayers removeObjectForKey:index];
     }
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-      // Translucency keeps the glyphs readable over both normal and inverted
-      // page rasters. Highlights stay above sharp tiles as those arrive.
-      NSColor *color =
-          [NSColor.selectedTextBackgroundColor colorWithAlphaComponent:.35];
+      // The page raster already contains the glyphs, so an opaque fill would
+      // hide them. A blend mode reproduces PDFKit's highlight, which paints
+      // below the text: multiply keeps glyphs dark on normal paper, screen
+      // keeps them light on inverted paper. Highlights stay above sharp tiles
+      // as those arrive.
+      NSColor *color = self->_selectionColor
+                           ? self->_selectionColor
+                           : NSColor.selectedTextBackgroundColor;
+      NSString *blend =
+          self->_inverted ? @"screenBlendMode" : @"multiplyBlendMode";
       for (NSNumber *index in self->_pages) {
           NSArray<NSValue *> *rects = self->_selectionRects[index];
           if (!rects.count) continue;
@@ -225,6 +237,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                              rect.size.width * page.size.width,
                              rect.size.height * page.size.height);
               layers[i].backgroundColor = color.CGColor;
+              layers[i].compositingFilter = blend;
           }
       }
     }];
@@ -516,6 +529,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         CGRectMake(0, 0, viewport.width, viewport.height);
     _generation = generation;
     _offset = offset;
+    _inverted = inverted;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
