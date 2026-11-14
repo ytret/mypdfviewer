@@ -4,7 +4,7 @@ Brief release history. Behavior is documented in the topic documents; entries
 below link to them instead of repeating design detail. Earlier per-release
 plans, specifications, and acceptance records are preserved in git history.
 
-## Unreleased
+## v3
 
 ### Added
 

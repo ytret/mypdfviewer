@@ -49,8 +49,8 @@ MACDEPLOYQT=/opt/homebrew/bin/macdeployqt python3 scripts/release-macos.py \
   --build-dir build-v3 --output-dir build-release/v3
 ```
 
-Defaults are `--version v2`, `--build-number 14`, `build-v2/`, and
-`build-release/v2/`. The output directory must not exist; an existing one is
+Defaults are `--version v3`, `--build-number 15`, `build-v3/`, and
+`build-release/v3/`. The output directory must not exist; an existing one is
 never overwritten. After a failed run, keep its logs and rerun with another
 `--output-dir`. There is no automatic test retry.
 
