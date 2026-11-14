@@ -321,18 +321,78 @@ void MacPdfView::completeSync(bool ok) {
 
         return;
     }
+    if (handoffPending_) return;
+    handoffPending_ = true;
+    finishHandoff();
+}
+
+void MacPdfView::finishHandoff() {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    // Capture the composed page phase before the cover is removed. PDFKit's
+    // final page layout is triggered by removing that cover, so the page is
+    // placed back on this phase after the layout has run.
+    NSRect expected = NSZeroRect;
+    unsigned targetIndex = 0;
+    double largestArea = 0;
+    for (unsigned index : geometry_->visible(session_.offset(), viewport())) {
+        PDFPage *page = [view_.document pageAtIndex:index];
+        const NSRect composed = [view_ resizeHandoffFrameForPageAtIndex:index];
+        const NSRect frame = NSIsEmptyRect(composed)
+                                 ? [preview_ frameForPageAtIndex:index]
+                                 : [preview_ convertRect:composed
+                                                fromView:host_];
+        const NSRect visible = NSIntersectionRect(frame, preview_.bounds);
+        const double area = NSWidth(visible) * NSHeight(visible);
+        if (area <= largestArea) continue;
+        if (NSIsEmptyRect([probe_ displayRectForPage:page])) continue;
+        targetIndex = index;
+        expected = frame;
+        largestArea = area;
+    }
+    handoffPageIndex_ = targetIndex;
+    handoffExpected_ = expected;
+    handoffHasTarget_ = !NSIsEmptyRect(expected);
+    // Remove the composed cover but leave the demand preview above PDFKit.
+    // AppKit runs the deferred native layout now, while the screen still shows
+    // the preview, instead of after the native pages become visible.
+    [view_ completeResizeHandoff];
+    [CATransaction commit];
+
+    QTimer::singleShot(250, this, [this] {
+        if (handoffPending_) finishNativeHandoff();
+    });
+}
+
+void MacPdfView::finishNativeHandoff() {
+    if (!std::exchange(handoffPending_, false)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (handoffHasTarget_ && handoffPageIndex_ < view_.document.pageCount) {
+        PDFPage *page = [view_.document pageAtIndex:handoffPageIndex_];
+        const NSRect displayed = [probe_ displayRectForPage:page];
+        const NSRect actual = [preview_.layer convertRect:displayed
+                                                fromLayer:view_.layer];
+        const CGPoint base = [view_.layer convertPoint:CGPointZero
+                                             fromLayer:preview_.layer];
+        const CGPoint moved = [view_.layer
+            convertPoint:CGPointMake(
+                             handoffExpected_.origin.x - actual.origin.x,
+                             handoffExpected_.origin.y - actual.origin.y)
+               fromLayer:preview_.layer];
+        const CGPoint delta = CGPointMake(moved.x - base.x, moved.y - base.y);
+        [probe_ translateDisplayedPage:page by:delta];
+    }
     alignNativePageEdges(view_.documentView.layer,
                          view_.scaleFactor * view_.window.backingScaleFactor,
                          inverted_);
     preview_.hidden = YES;
-    [view_ completeResizeHandoff];
     // With the previews gone the native viewport is what the reader sees,
     // so the hit-test offset must collapse to zero.
     [view_ setPreviewOffset:session_.offset()];
     observeClip();
     [CATransaction commit];
+    handoffHasTarget_ = false;
     NSEvent *click = queuedClick_, *release = queuedRelease_;
     queuedClick_ = queuedRelease_ = nil;
 
@@ -350,6 +410,7 @@ void MacPdfView::completeSync(bool ok) {
 
 void MacPdfView::demandSync(DemandCause cause) {
     if (!geometry_ || !revision_ || !view_ || !sync_) return;
+    if (handoffPending_ && cause == DemandCause::Reader) finishNativeHandoff();
     // An interactive zoom holds the surface, and the takeover position, until
     // it commits. A handoff underneath it would move PDFKit's layout while the
     // gesture still resolves page coordinates against it, and would replace

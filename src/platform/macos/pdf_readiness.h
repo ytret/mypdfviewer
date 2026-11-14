@@ -59,6 +59,11 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal);
 /// PDFKit's pixel alignment. Returns NSZeroRect when unavailable.
 - (NSRect)displayRectForPage:(PDFPage *)page;
 
+/// Move PDFKit's page layer by a vector in PDFView's layer coordinates.
+/// Used once at a handoff, after PDFKit's deferred layout has run, so the
+/// revealed page matches the composed preview without a one-pixel jump.
+- (void)translateDisplayedPage:(PDFPage *)page by:(CGPoint)delta;
+
 /// Evaluates one candidate signal against the current view state. Main thread
 /// only. Returns NO when the viewport cannot be measured.
 - (BOOL)isReadyForSignal:(PdfReadinessSignal)signal;

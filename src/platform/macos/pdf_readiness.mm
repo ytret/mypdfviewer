@@ -221,6 +221,33 @@ NSString *PdfReadinessSignalName(PdfReadinessSignal signal) {
     return [view.layer convertRect:layer.bounds fromLayer:layer];
 }
 
+- (void)translateDisplayedPage:(PDFPage *)page by:(CGPoint)delta {
+    PDFView *view = _view;
+    if (!view || !page) return;
+    const NSRect rect = pageRectInDocument(view, page);
+    CALayer *layer = pageLayerAt(view, rect);
+    CALayer *parent = layer.superlayer;
+    if (!layer || !parent) return;
+    if (!std::isfinite(delta.x) || !std::isfinite(delta.y) ||
+        (std::abs(delta.x) < 1e-6 && std::abs(delta.y) < 1e-6))
+        return;
+
+    // Convert the displacement from PDFView layer space into the page
+    // layer's parent space, then move only the native page. Changing the
+    // PDFView frame here would also move input and the clip viewport.
+    const CGPoint base = [parent convertPoint:CGPointZero fromLayer:view.layer];
+    const CGPoint moved = [parent convertPoint:delta fromLayer:view.layer];
+    const CGPoint local = CGPointMake(moved.x - base.x, moved.y - base.y);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGRect frame = layer.frame;
+    frame.origin.x += local.x;
+    frame.origin.y += local.y;
+    layer.frame = frame;
+    [CATransaction commit];
+}
+
 - (BOOL)isReadyForSignal:(PdfReadinessSignal)signal {
     PDFView *view = _view;
     if (!view || !view.document) return NO;

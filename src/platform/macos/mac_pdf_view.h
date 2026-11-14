@@ -122,6 +122,8 @@ class MacPdfView final : public PdfView {
     void finishSelectionFromPreview();
 
     void completeSync(bool ok);
+    void finishHandoff();
+    void finishNativeHandoff();
     // Reader requests (clicks, navigation, zoom, resize) own the handoff.
     // Layout notifications from PDFKit must never start one: the preview
     // already shows the current offset, and ending it would replace the sharp
@@ -156,12 +158,15 @@ class MacPdfView final : public PdfView {
     QElapsedTimer clock_;
     QTimer syncTimer_, scrollIdle_, clickWatch_;
     int alignmentAttempts_ = 0, clickWatchAttempts_ = 0;
+    NSUInteger handoffPageIndex_ = 0;
+    NSRect handoffExpected_ = NSZeroRect;
+    bool handoffHasTarget_ = false;
     NSEvent *__strong queuedClick_, *__strong queuedRelease_,
         *__strong watchedClick_;
     bool rasterFailure_ = false, pendingDemand_ = false,
          replayingClick_ = false, updatingOverlay_ = false,
          towardFirst_ = false, navigateApplied_ = false,
-         selectionFromPreview_ = false;
+         selectionFromPreview_ = false, handoffPending_ = false;
     NSView *__weak chromeDocument_;
     NSSize viewportSize_ = NSZeroSize;
     PdfRevision revision_;

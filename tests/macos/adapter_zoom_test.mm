@@ -758,19 +758,10 @@ void AdapterTest::middleZoomPixelHandoff() {
             QCOMPARE(pdf.scaleFactor, initial);
             QTest::qWait(100);
             const QImage preview = settledSnapshot(pdf.superview);
-            auto *probe = [PdfReadinessProbe probeWithView:pdf];
-            const NSRect composed =
-                [pdf.superview convertRect:[(ResizePreview *)zoomPreview
-                                               frameForPageAtIndex:25]
-                                  fromView:zoomPreview];
             mouse(NSEventTypeOtherMouseUp, 37);
             QVERIFY(waitForPreviewHidden(pdf));
             QTest::qWait(150);
             const QImage nativeImage = settledSnapshot(pdf.superview);
-            const NSRect after = [pdf.superview.layer
-                convertRect:[probe displayRectForPage:[pdf.document
-                                                          pageAtIndex:25]]
-                  fromLayer:pdf.layer];
             QCOMPARE(preview.size(), nativeImage.size());
             const QRect region = nativeImage.rect().adjusted(80, 80, -80, -80);
             QPoint displacement;
@@ -789,28 +780,9 @@ void AdapterTest::middleZoomPixelHandoff() {
                     }
                 }
             const double area = region.width() * region.height();
-            const double pageDelta =
-                std::hypot(after.origin.x - composed.origin.x,
-                           after.origin.y - composed.origin.y) *
-                pdf.window.backingScaleFactor;
             qInfo() << "Middle zoom handoff" << initial << inverted
-                    << displacement << best / area << pageDelta;
-            // PDFKit quantizes page layers to backing pixels, so the native
-            // page can land one pixel away from the composed preview even
-            // though the frames differ by less than a device pixel. Accept
-            // only an exact one-pixel shift whose pixels then match and whose
-            // page origin stayed within that single pixel.
-            const bool exact = displacement == QPoint();
-            const bool quantized = std::abs(displacement.x()) <= 1 &&
-                                   std::abs(displacement.y()) <= 1 &&
-                                   best <= area * 1e-6 && pageDelta <= 1.0;
-            QVERIFY2(exact || quantized,
-                     qPrintable(QString("Zoom release moved the page by %1,%2 "
-                                        "pixels (error %3, page delta %4)")
-                                    .arg(displacement.x())
-                                    .arg(displacement.y())
-                                    .arg(best / area)
-                                    .arg(pageDelta)));
+                    << displacement << best / area;
+            QCOMPARE(displacement, QPoint());
             const auto output = qEnvironmentVariable("MYPDFVIEWER_CAPTURE_DIR");
             if (!output.isEmpty()) {
                 QDir().mkpath(output);
@@ -855,15 +827,12 @@ void AdapterTest::middleZoomPixelHandoff() {
                         }
                     }
                 QVERIFY2(
-                    lineOffset == displacement,
+                    lineOffset == QPoint(),
                     qPrintable(
-                        QString("Zoom release shifted line %1 by %2,%3 pixels "
-                                "relative to the page shift %4,%5")
+                        QString("Zoom release shifted line %1 by %2,%3 pixels")
                             .arg(line)
                             .arg(lineOffset.x())
-                            .arg(lineOffset.y())
-                            .arg(displacement.x())
-                            .arg(displacement.y())));
+                            .arg(lineOffset.y())));
             }
             QVERIFY(comparedLines > 0);
         }
