@@ -56,6 +56,7 @@ class AdapterTest : public QObject {
     void cleanup();
     void cleanupTestCase();
     void reloadBannerLayout();
+    void reloadVetoStopsWithItsSlot();
     void resizeReadingAnchor();
     void scrollClipsToPane();
     void liveResizeFitWidth();

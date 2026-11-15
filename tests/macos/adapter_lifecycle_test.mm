@@ -157,11 +157,7 @@ void AdapterTest::reloadTransactions() {
         {{1, {0, .12}}, {ZoomMode::FitWidth, 1}, AppearanceMode::Normal});
     auto saved = tab->captureState();
     auto duplicateSaved = duplicate->captureState();
-    const auto connection =
-        connect(&app.registry(), &DocumentRegistry::revisionStaging, this,
-                [](DocumentRecord *, PdfRevision, bool &accepted) {
-                    accepted = false;
-                });
+    auto connection = vetoRevisionStaging(app, this);
     QVERIFY(!app.registry().relocate(document, replacement));
     QCOMPARE(document->path, QFileInfo(path).canonicalFilePath());
     QCOMPARE(document->revision, original);
@@ -171,7 +167,7 @@ void AdapterTest::reloadTransactions() {
     QCOMPARE(tab->captureState().anchor.position, saved.anchor.position);
     QCOMPARE(tab->captureState().appearance, saved.appearance);
     QCOMPARE(duplicate->captureState().anchor.page, duplicateSaved.anchor.page);
-    disconnect(connection);
+    connection.reset();
     // Explicit Retry cancels the backoff and keeps shared views
     // coordinated.
     tab->retry();
@@ -181,9 +177,9 @@ void AdapterTest::reloadTransactions() {
     // Queue an old read, then synchronously Locate a newer revision before
     // delivering its completion. The obsolete result must never be staged.
     int staged = 0;
-    auto count =
-        connect(&app.registry(), &DocumentRegistry::revisionStaging, this,
-                [&staged](DocumentRecord *, PdfRevision, bool &) { ++staged; });
+    auto count = ScopedConnection(QObject::connect(
+        &app.registry(), &DocumentRegistry::revisionStaging, this,
+        [&staged](DocumentRecord *, PdfRevision, bool &) { ++staged; }));
     app.registry().reload(document);
     QTest::qSleep(
         50); // Worker can finish, GUI callbacks intentionally withheld.
@@ -194,7 +190,7 @@ void AdapterTest::reloadTransactions() {
     QCOMPARE(staged, 1);
     QCOMPARE(document->revision, located);
     QCOMPARE(document->path, QFileInfo(replacement).canonicalFilePath());
-    disconnect(count);
+    count.reset();
 
     // Closing a record during preparation cannot resurrect it or emit
     // changes.

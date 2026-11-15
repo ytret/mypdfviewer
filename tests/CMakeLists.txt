@@ -120,7 +120,7 @@ if(APPLE)
         add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery readingSnapshotLatency)
         add_test(NAME settings_integration COMMAND adapter_test settingsReading settingsMenu)
         set_tests_properties(settings_integration PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS interactive)
-        add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
+        add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout reloadVetoStopsWithItsSlot)
         set_tests_properties(file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS interactive)
         set_tests_properties(preview_surface PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
         # Trackpad pinch measurements. Skips unless MYPDFVIEWER_TEST_PDF names

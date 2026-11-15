@@ -543,6 +543,9 @@ void AdapterTest::scrollClipsToPane() {
 
     auto *tab = application_->openFile(path);
     QVERIFY(tab);
+    // A document that failed to load has no native view; report that instead
+    // of dereferencing the null pointer.
+    QVERIFY2(tab->view(), qPrintable(tab->document()->error));
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
     resizeTestWindow(window, 900, 650);

@@ -45,6 +45,15 @@
 @end
 
 namespace adapter_test {
+ScopedConnection vetoRevisionStaging(ApplicationController &application,
+                                     QObject *context) {
+    return ScopedConnection(QObject::connect(
+        &application.registry(), &DocumentRegistry::revisionStaging, context,
+        [](DocumentRecord *, PdfRevision, bool &accepted) {
+            accepted = false;
+        }));
+}
+
 QByteArray fixture(bool withOutline, int pages, const QByteArray &extra,
                    const QByteArray &font, const QList<int> &rotations,
                    QSizeF pageSize, const QByteArray &pageLabels) {

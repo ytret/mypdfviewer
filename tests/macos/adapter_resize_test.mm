@@ -21,6 +21,9 @@ void AdapterTest::resizePixelHandoff() {
     file.close();
     auto *tab = application_->openFile(file.fileName());
     QVERIFY(tab);
+    // A document that failed to load has no native view; report that instead
+    // of dereferencing the null pointer.
+    QVERIFY2(tab->view(), qPrintable(tab->document()->error));
     QTRY_VERIFY(tab->view()->isReady());
     auto *window = application_->windowFor(tab);
     resizeTestWindow(window, 1095, 923);
@@ -108,11 +111,9 @@ void AdapterTest::reloadBannerLayout() {
     auto *window = application_->windowFor(tab);
     QTRY_VERIFY(tab->view()->isReady());
     const auto revision = tab->view()->revision();
-    const auto reject =
-        connect(&application_->registry(), &DocumentRegistry::revisionStaging,
-                this, [](DocumentRecord *, PdfRevision, bool &accepted) {
-                    accepted = false;
-                });
+    // Scoped: the layout check below skips on a display too short for its
+    // window, which must not leave the veto armed for later slots.
+    auto reject = vetoRevisionStaging(*application_, this);
     QVERIFY(!application_->registry().relocate(tab->document(), replacement));
     QLabel *message = nullptr;
 
@@ -135,10 +136,37 @@ void AdapterTest::reloadBannerLayout() {
         QCOMPARE(tab->view()->revision(), revision);
     }
 
-    disconnect(reject);
+    reject.reset();
     tab->retry();
     QTRY_VERIFY(tab->document()->error.isEmpty());
     QTRY_VERIFY(!message->isVisible());
+}
+
+// A slot can abandon itself before its trailing cleanup: QSKIP under
+// QTEST_THROW_ON_SKIP, or a failed comparison that returns. A revision veto
+// armed for that slot must die with it, because the shared registry would
+// otherwise reject every later load and leave the next tab without a native
+// view.
+void AdapterTest::reloadVetoStopsWithItsSlot() {
+    QTemporaryDir temp;
+    const auto vetoed = temp.filePath("vetoed.pdf");
+    const auto next = temp.filePath("next.pdf");
+    for (const auto &path : {vetoed, next}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(fixture());
+    }
+
+    {
+        const auto reject = vetoRevisionStaging(*application_, this);
+        // The veto applies while its slot is still running.
+        QVERIFY(!application_->registry().resolve(vetoed)->revision);
+    }
+
+    auto *tab = application_->openFile(next);
+    QVERIFY(tab);
+    QVERIFY2(tab->view(), qPrintable(tab->document()->error));
+    QTRY_VERIFY(tab->view()->isReady());
 }
 
 void AdapterTest::resizeReadingAnchor() {

@@ -88,6 +88,41 @@ struct CapturedFrames {
 
 // Fixtures and probes shared by the adapter test groups.
 namespace adapter_test {
+// A connection that is dropped when the guard leaves scope. Test-local
+// observers on the shared registry must be owned this way: a slot that
+// abandons itself, through QSKIP under QTEST_THROW_ON_SKIP or a failed
+// comparison, returns without reaching a trailing disconnect(). Whatever it
+// armed would then apply to every later slot in the process.
+class ScopedConnection {
+  public:
+    ScopedConnection() = default;
+    explicit ScopedConnection(QMetaObject::Connection connection)
+        : connection_(std::move(connection)) {}
+    ~ScopedConnection() { QObject::disconnect(connection_); }
+    // Release the connection before the scope ends.
+    void reset() { QObject::disconnect(std::exchange(connection_, {})); }
+    ScopedConnection(const ScopedConnection &) = delete;
+    ScopedConnection &operator=(const ScopedConnection &) = delete;
+    ScopedConnection(ScopedConnection &&other) noexcept
+        : connection_(std::exchange(other.connection_, {})) {}
+    ScopedConnection &operator=(ScopedConnection &&other) noexcept {
+        if (this != &other) {
+            QObject::disconnect(connection_);
+            connection_ = std::exchange(other.connection_, {});
+        }
+        return *this;
+    }
+
+  private:
+    QMetaObject::Connection connection_;
+};
+
+// Reject every revision staged through the shared registry until the return
+// value dies. This vetoes document loads process-wide, so it must stay owned
+// by the slot that is testing the rejection path.
+ScopedConnection vetoRevisionStaging(ApplicationController &application,
+                                     QObject *context);
+
 QByteArray
 fixture(bool withOutline = true, int pages = 4, const QByteArray &extra = {},
         const QByteArray &font = "Helvetica", const QList<int> &rotations = {},
