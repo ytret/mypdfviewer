@@ -27,6 +27,11 @@ plans, specifications, and acceptance records are preserved in git history.
 - Find now opens full-text search on both platforms instead of the Contents
   filter; the Contents filter is click-only. See
   [navigation](architecture/navigation.md).
+- Trackpad pinch zoom on macOS composes every frame inside a 120 Hz display
+  interval: the whole-page fallback is drawn at display density into a shared
+  surface instead of at the live zoom density, cutting the worst frame from
+  about 13 ms to under 7 ms on a 16,825-page manual. See
+  [macOS rendering](architecture/macos/rendering.md).
 
 ### Fixed
 

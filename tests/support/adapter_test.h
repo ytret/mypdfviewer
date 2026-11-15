@@ -20,6 +20,7 @@ class AdapterTest : public QObject {
     void middleZoomPixelHandoff();
     void interactiveZoomKeepsCompletedDetail();
     void interactiveZoomReusesRasterWork();
+    void pinchZoomPerformance();
     void interactiveZoomStaysSharp();
     void interactiveZoomAnchorAndEdges();
     void commandWheelZoom_data();

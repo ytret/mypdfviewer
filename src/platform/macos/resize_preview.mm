@@ -40,6 +40,10 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
     double _nextZoomRasterTime;
     NSPoint _zoomPoint;
     double _rasterScale;
+    // Density of the captured layout, used for whole-page fallbacks. The
+    // interactive path caps it at the display's own density; sharp tiles
+    // cover the fallback within the first raster refresh.
+    double _pageScale;
     double _initialScale;
     double _displayScale;
     // Reading position inside the captured document layout. PDFKit's own clip
@@ -116,6 +120,7 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
         _insets.bottom =
             view.bounds.size.height - viewport.size.height - _insets.top;
         _rasterScale = view.window.backingScaleFactor * _initialScale;
+        _pageScale = _rasterScale;
 
         if (_mode == ZoomMode::FitPage) {
             _fitPageSize = pageFrame.size;
@@ -176,7 +181,9 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
     NSSize size = [page boundsForBox:kPDFDisplayBoxCropBox].size;
 
     if (page.rotation % 180) std::swap(size.width, size.height);
-    double scale = _rasterScale;
+    if (_interactiveZoom)
+        return [self fallbackLayerForPage:page index:index size:size];
+    double scale = _pageScale;
     CGImageRef image = drawPageImage(_pdf, page, size, scale);
 
     if (!image) return nil;
@@ -190,6 +197,40 @@ static constexpr double zoomRasterInterval = 1.0 / 20;
     layer.masksToBounds = YES;
     layer.contents = CFBridgingRelease(image);
     [_pages setObject:layer forKey:key cost:width * height * 4];
+
+    return layer;
+}
+// A fallback only has to cover the gap until sharp tiles publish, but it is
+// also the first frame of a pinch. Draw it at no more than the display's own
+// density into a shared surface: a page at the live zoom density costs a
+// display interval to draw on the main thread, and a copied bitmap adds its
+// own upload to the commit. Sharp tiles restore device resolution within the
+// first raster refresh.
+- (ResizePageLayer *)fallbackLayerForPage:(PDFPage *)page
+                                    index:(NSUInteger)index
+                                     size:(NSSize)size {
+    ResizePageLayer *layer = [ResizePageLayer layer];
+    layer.contentsGravity = kCAGravityBottomLeft;
+    layer.masksToBounds = YES;
+    const double cap = _pdf.window.backingScaleFactor;
+    auto draw = ^(CGContextRef context) {
+      [_pdf drawPage:page toBitmapContext:context];
+    };
+    double density = std::min(_pageScale, cap);
+    id pixels =
+        drawScrollPageSurface(size, density, _pdf.window.colorSpace, draw);
+
+    if (!pixels)
+        pixels = CFBridgingRelease(drawPageImage(
+            size, density, _pdf.window.colorSpace.CGColorSpace, draw));
+    if (!pixels) return nil;
+    layer.rasterScale = density;
+    layer.contentsScale = density / _initialScale;
+    layer.contents = pixels;
+    [_pages
+        setObject:layer
+           forKey:@(index)
+             cost:(size_t)(size.width * density * size.height * density * 4)];
 
     return layer;
 }

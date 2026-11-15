@@ -46,6 +46,7 @@ modal dialogs:
 | --- | --- |
 | `cursor_first_open` | First-open cursor state. |
 | `preview_surface` | Preview host, overlay lifecycle, selection, zoom, handoff. |
+| `pinch_zoom_metrics` | Trackpad pinch input, composed preview cadence, per-frame composition cost, content coverage, and commit latency on the large manual. |
 | `preview_text_handoff` | Text sharpness across handoff positions and zooms. |
 | `adapter_foundation` | Adapter contract, native state, resize, rendering, and readiness. |
 | `application_shell` | Opening routes, tabs, windows, menus, About, and file drops. |
@@ -57,6 +58,26 @@ modal dialogs:
 The platform suites also cover reading defaults with real PDFs,
 duplicate/transfer inheritance, and large-document opt-in checks described in the
 platform documents.
+
+`pinch_zoom_metrics` is the interactive benchmark for trackpad pinch zooming. It
+skips unless `MYPDFVIEWER_TEST_PDF` names a large manual, because the numbers
+come from real raster work on text-dense pages:
+
+```sh
+MYPDFVIEWER_TEST_PDF="$PWD/build/Arm A-profile - Architecture Reference Manual - M.a.a - DDI0487.pdf" \
+  ./build/adapter_test pinchZoomPerformance
+```
+
+It synthesizes magnification events at trackpad sample rate through the
+production local monitor, then reports per-profile `ACCEPTANCE pinch` rows:
+handler percentiles for movement samples, composed preview frames per second,
+per-frame composition cost, captured frame gaps, blank frames, the release
+event's commit cost, and the settle latency until PDFKit is native and sharp
+again. Every composed frame must also fit an 8 ms display interval, which is
+what 120 Hz zooming needs. Results and their meaning are in
+[macOS rendering](../architecture/macos/rendering.md). Screen capture delivers
+roughly two thirds of the displayed frames on the measured machine, so the
+preview cadence, not the captured cadence, is the animation check.
 
 ## Routine tests
 

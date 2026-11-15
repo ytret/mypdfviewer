@@ -112,6 +112,10 @@ if(APPLE)
         add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout)
         set_tests_properties(file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS interactive)
         set_tests_properties(preview_surface PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
+        # Trackpad pinch measurements. Skips unless MYPDFVIEWER_TEST_PDF names
+        # the large manual, and captures frames for a fixed gesture profile.
+        add_test(NAME pinch_zoom_metrics COMMAND adapter_test pinchZoomPerformance)
+        set_tests_properties(pinch_zoom_metrics PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS interactive)
         # The native suite covers every adapter behavior and runs long.
         set_tests_properties(adapter_foundation PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE LABELS interactive)
     else()

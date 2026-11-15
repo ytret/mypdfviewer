@@ -96,6 +96,7 @@ void MacPdfView::drawZoomFrame() {
 
     if (next == zoom.target) zoomFrame_.link.paused = YES;
     if (next == zoom.displayed) return;
+    const double composedAt = NSProcessInfo.processInfo.systemUptime;
     zoom.displayed = next;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -119,6 +120,9 @@ void MacPdfView::drawZoomFrame() {
     [zoomPreview_ zoomTo:next
                   around:[view_ convertPoint:zoom.windowPoint fromView:nil]];
     [CATransaction commit];
+    if (view_.zoomFrameComposed)
+        view_.zoomFrameComposed(NSProcessInfo.processInfo.systemUptime -
+                                composedAt);
 }
 
 void MacPdfView::clearGestureZoom() {

@@ -4,9 +4,95 @@
 #include "platform/macos/pdf_support.h"
 #include "platform/macos/read_only_pdf_view.h"
 
+#include <algorithm>
+#include <cmath>
 #include <ctime>
+#include <vector>
+
+#import <objc/runtime.h>
 
 using namespace adapter_test;
+
+namespace {
+char pinchPhaseKey;
+char pinchMagnificationKey;
+
+// A trackpad pinch cannot be posted: NSApplication rebuilds queued events from
+// their CGEvent, and a kCGEventGesture CGEvent converts back to
+// NSEventTypeGesture with no magnification. AppKit exposes no public
+// constructor for NSEventTypeMagnify, so swap in a subclass of the concrete
+// mouse event instead. Window, location, and timestamp stay native; only the
+// fields the zoom router reads are overridden. Delivery through NSApplication
+// runs the same local monitor that receives real pinch input.
+Class syntheticPinchClass() {
+    static Class result = nil;
+    static dispatch_once_t once;
+
+    dispatch_once(&once, ^{
+      NSEvent *probe = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                          location:NSZeroPoint
+                                     modifierFlags:0
+                                         timestamp:0
+                                      windowNumber:0
+                                           context:nil
+                                       eventNumber:0
+                                        clickCount:0
+                                          pressure:0];
+      result = objc_allocateClassPair(object_getClass(probe),
+                                      "SyntheticMagnifyEvent", 0);
+      class_addMethod(result, @selector(type),
+                      imp_implementationWithBlock(
+                          ^NSEventType(id) { return NSEventTypeMagnify; }),
+                      "Q@:");
+      class_addMethod(result, @selector(phase),
+                      imp_implementationWithBlock(^NSEventPhase(id event) {
+                        return NSEventPhase([objc_getAssociatedObject(
+                            event, &pinchPhaseKey) unsignedIntegerValue]);
+                      }),
+                      "Q@:");
+      class_addMethod(result, @selector(magnification),
+                      imp_implementationWithBlock(^double(id event) {
+                        return [objc_getAssociatedObject(
+                            event, &pinchMagnificationKey) doubleValue];
+                      }),
+                      "d@:");
+      objc_registerClassPair(result);
+    });
+
+    return result;
+}
+
+void sendPinch(PDFView *pdf, NSPoint windowPoint, double magnification,
+               NSEventPhase phase) {
+    NSEvent *event =
+        [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                           location:windowPoint
+                      modifierFlags:0
+                          timestamp:NSProcessInfo.processInfo.systemUptime
+                       windowNumber:pdf.window.windowNumber
+                            context:nil
+                        eventNumber:0
+                         clickCount:0
+                           pressure:0];
+    object_setClass(event, syntheticPinchClass());
+    objc_setAssociatedObject(event, &pinchPhaseKey, @(phase),
+                             OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(event, &pinchMagnificationKey, @(magnification),
+                             OBJC_ASSOCIATION_RETAIN);
+    [NSApp sendEvent:event];
+}
+
+double hostSeconds() {
+    return CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
+}
+
+double percentile(const std::vector<double> &sorted, double fraction) {
+    if (sorted.empty()) return 0;
+
+    return sorted[std::min(sorted.size() - 1,
+                           size_t(fraction * (sorted.size() - 1)))];
+}
+} // namespace
 
 void AdapterTest::commandWheelZoom_data() {
     QTest::addColumn<bool>("precise");
@@ -984,4 +1070,228 @@ void AdapterTest::interactiveZoomReusesRasterWork() {
     [preview zoomTo:2.018 around:point];
     [preview finishInteractiveZoom];
     QTRY_VERIFY(exact(2.018));
+}
+
+// Trackpad pinch on a large manual: input handling, presented frame cadence,
+// content coverage, and the commit handoff. `interactiveZoomReusesRasterWork`
+// measures the preview's raster path directly; this covers the same gesture a
+// reader makes, driven at trackpad sample rate through the production router.
+void AdapterTest::pinchZoomPerformance() {
+    const auto path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
+    if (path.isEmpty()) QSKIP("Set MYPDFVIEWER_TEST_PDF to the ARM manual");
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+
+    if (tab->view()->pageCount() < 8350)
+        QSKIP("Pinch measurements use the ARM manual's text pages");
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 1280, 820);
+    activateNativeWindow(window);
+    PDFView *pdf = native(tab->view());
+    const double density = pdf.window.backingScaleFactor;
+    const int displayRate = pdf.window.screen.maximumFramesPerSecond;
+    qInfo() << "Pinch zoom display Hz/backing scale" << displayRate << density;
+    QVERIFY2(displayRate >= 60, "Pinch measurements require a live display");
+    const double frameInterval = 1.0 / displayRate;
+
+    struct Profile {
+        const char *name;
+        int page;
+        double from;
+        double to;
+        bool inverted;
+    };
+    // Register tables and reported sections are populated edge to edge, so a
+    // missing zoom frame cannot hide behind an empty margin.
+    const Profile profiles[] = {
+        {"in-normal", 14557, 1.0, 1.9, false},
+        {"out-normal", 8344, 1.82, .9, false},
+        {"in-inverted", 14557, 1.0, 1.9, true},
+    };
+    constexpr int steps = 108; // 0.9 s of pinch samples at 120 Hz
+    constexpr int inputRate = 120;
+    std::vector<double> zoomFrameMs;
+    auto *frameCosts = &zoomFrameMs;
+    static_cast<ReadOnlyPDFView *>(pdf).zoomFrameComposed =
+        ^(double seconds) { frameCosts->push_back(seconds * 1000); };
+    auto clearProbe = qScopeGuard(
+        [&] { static_cast<ReadOnlyPDFView *>(pdf).zoomFrameComposed = nil; });
+
+    for (const Profile &profile : profiles) {
+        zoomFrameMs.clear();
+        tab->setAppearance(profile.inverted ? AppearanceMode::Inverted
+                                            : AppearanceMode::Normal);
+        QVERIFY(tab->navigate({{profile.page, {0, .3}},
+                               ZoomState{ZoomMode::Manual, profile.from}}));
+        QVERIFY(waitForNativeSettled(pdf));
+        QTRY_VERIFY(std::abs(pdf.scaleFactor - profile.from) < .001);
+        const double target = profile.to;
+        const double perStep = std::pow(target / profile.from, 1.0 / steps);
+        const NSPoint point = [pdf
+            convertPoint:NSMakePoint(NSMidX(pdf.bounds), NSMidY(pdf.bounds))
+                  toView:nil];
+        std::vector<double> handlerMs;
+        std::vector<double> eventTimes;
+        double __block endedAt = 0;
+        double __block settledAt = 0;
+        NSTimer *__block settlePoll = nil;
+        // Counting composed preview frames separates a slow display-link tick
+        // from screen-capture under-delivery.
+        NSUInteger __block previewUpdates = 0;
+        double __block displayedWidth = 0;
+        const NSUInteger anchorPage = profile.page;
+        auto *handlers = &handlerMs;
+        auto *times = &eventTimes;
+        QString error;
+        // Capture density only has to resolve page content and frame cadence;
+        // full backing scale copies four times the pixels and caps delivery.
+        auto captured = captureScroll(
+            pdf, steps, .5,
+            ^(int step) {
+              const double start = hostSeconds();
+              times->push_back(start);
+              const NSEventPhase phase = step == 0 ? NSEventPhaseBegan
+                                         : step == steps - 1
+                                             ? NSEventPhaseEnded
+                                             : NSEventPhaseChanged;
+              sendPinch(pdf, point, perStep - 1, phase);
+              handlers->push_back((hostSeconds() - start) * 1000);
+              for (NSView *child in pdf.superview.subviews) {
+                  if (![NSStringFromClass(child.class)
+                          isEqual:@"ResizePreview"])
+                      continue;
+                  const NSRect composed =
+                      [(ResizePreview *)child frameForPageAtIndex:anchorPage];
+                  if (composed.size.width > 0 &&
+                      composed.size.width != displayedWidth) {
+                      displayedWidth = composed.size.width;
+                      ++previewUpdates;
+                  }
+                  break;
+              }
+              if (step != steps - 1) return;
+              endedAt = hostSeconds();
+              // The commit lays out PDFKit once and then waits for the
+              // handoff, so measure both as one settle latency.
+              settlePoll =
+                  [NSTimer scheduledTimerWithTimeInterval:.005
+                                                  repeats:YES
+                                                    block:^(NSTimer *timer) {
+                                                      if (!nativeSettled(pdf))
+                                                          return;
+                                                      settledAt = hostSeconds();
+                                                      [timer invalidate];
+                                                    }];
+            },
+            error, 1.0 / inputRate, inputRate);
+        [settlePoll invalidate];
+        QVERIFY2(captured, qPrintable(error));
+        QVERIFY(!eventTimes.empty());
+
+        if (!settledAt && waitFor(
+                              [pdf, target] {
+                                  return std::abs(pdf.scaleFactor - target) <
+                                             .005 &&
+                                         nativeSettled(pdf);
+                              },
+                              3000))
+            settledAt = hostSeconds();
+
+        double longestEventGap = 0;
+        for (size_t i = 1; i < eventTimes.size(); ++i)
+            longestEventGap =
+                std::max(longestEventGap, eventTimes[i] - eventTimes[i - 1]);
+
+        std::lock_guard lock(captured->mutex);
+        const auto &frames = captured->frames;
+        QVERIFY2(!frames.empty(), "Capture must present zoom frames");
+        // The commit runs inside the held release event and lays PDFKit out
+        // once, so frame cadence is measured while the gesture is moving; the
+        // commit and handoff are reported separately below.
+        const double windowStart = eventTimes.front();
+        const double windowEnd = eventTimes.back();
+        int movingFrames = 0;
+        int blankFrames = 0;
+        double previousTime = 0;
+        const QImage *previous = nullptr;
+        std::vector<double> frameGaps;
+        for (size_t i = 0; i < frames.size(); ++i) {
+            const double time = captured->times[i];
+            if (time < windowStart || time > windowEnd) continue;
+            ++movingFrames;
+            if (previous && frames[i] == *previous) continue;
+            if (previous) frameGaps.push_back(time - previousTime);
+            previous = &frames[i];
+            previousTime = time;
+            // Missing page content during the gesture is what the preview
+            // exists to prevent.
+            int ink = 0;
+            for (int y = frames[i].height() / 10;
+                 y < frames[i].height() * 9 / 10; y += 2)
+                for (int x = frames[i].width() / 8;
+                     x < frames[i].width() * 7 / 8; x += 2) {
+                    const int value = qGray(frames[i].pixel(x, y));
+                    ink += profile.inverted ? value > 64 : value < 191;
+                }
+            if (ink < 30) ++blankFrames;
+        }
+        std::sort(frameGaps.begin(), frameGaps.end());
+        // The release event is not movement input: it commits the gesture and
+        // lays PDFKit out once, so keep it out of the per-sample percentiles.
+        const double commitInputMs = handlerMs.back();
+        std::vector<double> movementMs(handlerMs.begin(), handlerMs.end() - 1);
+        std::sort(movementMs.begin(), movementMs.end());
+        const double inputP95 = percentile(movementMs, .95);
+        const double inputMax = percentile(movementMs, 1);
+        const double gapP50 = percentile(frameGaps, .50);
+        const double gapP99 = percentile(frameGaps, .99);
+        const double gapMax = percentile(frameGaps, 1);
+        const double gestureSeconds =
+            windowEnd > windowStart ? windowEnd - windowStart : 0;
+        const double framesPerSecond =
+            gestureSeconds ? movingFrames / gestureSeconds : 0;
+        const double previewFramesPerSecond =
+            gestureSeconds ? previewUpdates / gestureSeconds : 0;
+        const double commitMs = settledAt ? (settledAt - endedAt) * 1000 : -1;
+        std::vector<double> sortedFrames = zoomFrameMs;
+        std::sort(sortedFrames.begin(), sortedFrames.end());
+        const double frameP50 = percentile(sortedFrames, .50);
+        const double frameP95 = percentile(sortedFrames, .95);
+        const double frameMax = percentile(sortedFrames, 1);
+        qInfo() << "ACCEPTANCE pinch profile/page/from/to/frames/fps/preview "
+                   "fps/frame p50 p95 max ms/input p50 p95 max ms/commit input "
+                   "ms/gap p50 p99 max ms/blank frames/event gap max/commit "
+                   "settle ms"
+                << profile.name << profile.page << profile.from << profile.to
+                << movingFrames << framesPerSecond << previewFramesPerSecond
+                << frameP50 << frameP95 << frameMax
+                << percentile(movementMs, .5) << inputP95 << inputMax
+                << commitInputMs << gapP50 << gapP99 << gapMax << blankFrames
+                << longestEventGap << commitMs;
+
+        QVERIFY2(movingFrames >= 15, "Capture must cover the whole pinch");
+        QVERIFY2(frameGaps.size() >= 10,
+                 "The zoom preview must present changed frames");
+        QVERIFY2(blankFrames == 0, "Page content disappears during the pinch");
+        QVERIFY2(longestEventGap < .1, "Pinch input stalls the main thread");
+        QVERIFY2(inputP95 <= 2, "Pinch handling exceeds 2 ms p95");
+        // The preview must track the display every interval. ScreenCaptureKit
+        // delivers about two thirds of those frames, so the captured gaps are
+        // an upper bound: two missed captures are still a dropped frame.
+        QVERIFY2(previewFramesPerSecond >= displayRate * .9,
+                 "The composed zoom preview does not track the display");
+        QVERIFY2(gapP99 <= 2.5 * frameInterval,
+                 "Captured zoom frames miss display intervals");
+        QVERIFY2(gapMax <= 4 * frameInterval + .002, "Zoom frames stall");
+        QVERIFY2(commitInputMs <= 500,
+                 "The pinch commit blocks the main thread");
+        QVERIFY2(commitMs >= 0 && commitMs <= 1000,
+                 "Pinch commit or handoff stalled");
+        QVERIFY2(std::abs(pdf.scaleFactor - profile.to) < .01,
+                 "The pinch did not apply its final scale");
+        QCOMPARE(tab->view()->captureState().zoom.mode, ZoomMode::Manual);
+        QVERIFY(waitForNativeSettled(pdf));
+    }
 }

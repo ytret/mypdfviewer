@@ -71,6 +71,11 @@ multiply paints nothing. Both surfaces resolve the highlight in
 - Interactive zoom (pinch, middle drag, Cmd+wheel) holds one preview that
   recomputes page frames for the current scale and commits on release. Zoom tiles
   are rendered at display orientation so text stays sharp during the gesture.
+- The whole-page fallback that covers a page until its sharp tiles publish is
+  drawn at no more than the display's own density, into a shared surface. The
+  live zoom density would cost a display interval to draw on the main thread,
+  and a copied bitmap adds its upload to the same commit. Sharp tiles, queued at
+  no more than 20 Hz, restore device resolution once they publish.
 - Fit Width resize uses `ResizePreview` with cached page images: the native
   layout stays frozen during the drag, the reading anchor is followed, and
   PDFKit lays out once at the final size.
@@ -81,6 +86,21 @@ multiply paints nothing. Both surfaces resolve the highlight in
   by a device-resolution crop layer (see [scrolling.md](scrolling.md)). At
   extreme zoom, the page outside that crop can remain softer until native tiles
   arrive; this is a bounded, deliberate trade-off.
+
+Pinch measurements (`pinch_zoom_metrics`, built-in 60 Hz display at 2x backing,
+macOS 15.7.9/arm64, the 16,825-page ARM manual in a 1280 x 820 window) drive
+magnification events at 120 Hz through the production router. Zooming 100 ->
+190 % and 182 -> 90 % composed 60.3-61.5 preview frames per second, so every
+display interval drew a new frame, and no captured frame lost page content.
+Composing a frame, including the first one, costs 0.14-0.16 ms p50, 0.22-0.29 ms
+p95, and at most 6.9 ms, inside the 8.3 ms a 120 Hz display allows; drawing the
+fallback at the live zoom density previously cost up to 13.5 ms when a page
+entered the viewport. Movement samples cost 0.01 ms p50 and at most 2.4 ms. The
+release event commits the gesture in 60-64 ms zooming in and 188-194 ms zooming
+out, where more pages enter the viewport; PDFKit is native and sharp again
+282-305 ms after release. Screen capture delivered only 35-41 fps of those
+frames, so the preview cadence, not the captured gap percentile, is the
+animation check.
 
 ## Verification
 
@@ -101,8 +121,9 @@ just filter counts:
   qualifying white bands and no degraded fresh-page frame.
 - `zoom`, `resizePixelHandoff`, `liveResize*`, `zoomedCropsStaySharp`,
   `interactiveZoomStaysSharp`, `interactiveZoomAnchorAndEdges`,
-  `interactiveZoomKeepsCompletedDetail`, `selectionHighlight*`, and
-  `darkPageEdges` cover zoom, edge, and highlight regressions.
+  `interactiveZoomKeepsCompletedDetail`, `pinchZoomPerformance`,
+  `selectionHighlight*`, and `darkPageEdges` cover zoom, edge, and highlight
+  regressions.
 
 Captures use only the test process's own windows. Comparisons allow at most one
 integer pixel of registration per axis and never resample text. Earlier

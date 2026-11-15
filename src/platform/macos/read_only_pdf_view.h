@@ -39,6 +39,9 @@
 // handoff runs until a new request, so input may safely target this surface.
 @property(nonatomic, copy) BOOL (^previewsIdle)(void);
 @property(nonatomic, copy) void (^deferredClickIntent)(NSEvent *, NSEvent *);
+// Main-thread duration of one composed interactive zoom frame. A pinch must
+// stay inside a display interval; tests measure the 120 Hz budget through it.
+@property(nonatomic, copy) void (^zoomFrameComposed)(double seconds);
 // A Select Text press has finished: PDFKit's tracking loop has consumed the
 // release, or the view dispatched a release that never started one.
 @property(nonatomic, copy) void (^selectionEnded)(void);
