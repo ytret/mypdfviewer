@@ -494,6 +494,16 @@ bool waitForPreviewHidden(PDFView *pdf, int timeout) {
     return waitFor([pdf] { return previewHidden(pdf); }, timeout);
 }
 
+bool nativeSettled(PDFView *pdf) {
+    auto *view = (ReadOnlyPDFView *)pdf;
+
+    return previewHidden(pdf) && (!view.nativeSettled || view.nativeSettled());
+}
+
+bool waitForNativeSettled(PDFView *pdf, int timeout) {
+    return waitFor([pdf] { return nativeSettled(pdf); }, timeout);
+}
+
 bool previewIdle(PDFView *pdf) {
     auto *view = (ReadOnlyPDFView *)pdf;
 

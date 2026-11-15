@@ -180,6 +180,13 @@ open. A demand sync:
    on a later turn. A changed scale or layout rebuilds geometry and uses the same
    single retry.
 
+A deferred pass then fixes the native page's pixel phase under the preview. It
+only translates PDFKit's view while PDFKit still shows the sync's document,
+scale, and target origin: those measurements place the target page somewhere
+else once the clip has moved, and applying them would shift the whole native
+surface by up to a page. A target that moved keeps its own alignment, and the
+next sync captures fresh frames.
+
 Demand sources are non-scroll actions: a page click, selection, link, context
 menu, accessibility request, Back/Forward, Contents, page entry, zoom, Fit
 Width/Fit Page, viewport resize, tab switch, window deactivation, reload, or
@@ -212,7 +219,11 @@ zoom, where tiles completed while layer `contents` stayed nil. The resolved
 signal is **drawablePages**: for every page intersecting the viewport, a PDFKit
 page layer whose subtree holds image contents, or a completed tile draw since the
 attempt began. Draw evidence is preserved across the single retry, then verified
-against the active attempt and target. The probe installs no observers and is
+against the active attempt and target. The probe waits for the adapter to settle
+(no queued navigation, sync, or handoff) before writing the clip origin; a
+deferred pass that ran afterwards would measure the target page at the probe's
+origin and stall PDFKit while correcting the surface. The probe installs no
+observers and is
 shared per view so diagnostic callers cannot replace the production draw
 callback. The 250 ms budget is 10–60× the observed requirement on the measured
 hardware.

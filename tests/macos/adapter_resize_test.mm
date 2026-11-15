@@ -405,6 +405,10 @@ void AdapterTest::liveResizeContentsDivider() {
         QSignalSpy changed(tab->view(), &PdfView::stateChanged);
         QVERIFY(tab->navigate({{100, {0, .35}}, ZoomState{mode, 2.22}}));
         QTRY_VERIFY(!changed.isEmpty());
+        // The queued zoom reaches PDFKit on a later run-loop turn. A drag that
+        // starts before then has no state to freeze into a resize preview, so
+        // AppKit resizes the native surface instead.
+        QTRY_VERIFY(nativeSettled(pdf));
         const auto anchor = tab->view()->captureState().anchor;
         const double scale = pdf.scaleFactor;
         const auto original = pdf.frame.size;

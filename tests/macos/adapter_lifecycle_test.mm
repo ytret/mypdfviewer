@@ -528,8 +528,11 @@ void AdapterTest::foundation() {
     a->setZoom({ZoomMode::FitPage, 1});
     QTRY_COMPARE(a->captureState().zoom.mode, ZoomMode::FitPage);
     // captureState includes queued intent for immediate checkpoints. Wait
-    // for the native update before simulating a subsequent native gesture.
+    // for the native update before simulating a subsequent native gesture:
+    // a fit still queued when the gesture arrives writes its own scale over
+    // the gesture and keeps FitPage mode.
     QTRY_VERIFY(changes.count() > beforeFit);
+    QTRY_VERIFY(nativeSettled(na));
     // A native gesture's scale notification must enter Manual mode.
     na.scaleFactor = 1.25;
     QTRY_COMPARE(a->captureState().zoom.mode, ZoomMode::Manual);

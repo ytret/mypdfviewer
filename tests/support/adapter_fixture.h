@@ -234,6 +234,14 @@ bool previewHidden(PDFView *pdf);
 
 bool waitForPreviewHidden(PDFView *pdf, int timeout = 2000);
 
+// True once no queued navigation, sync, or handoff still owns the native
+// surface. A probe that writes the clip origin itself must not race their
+// deferred layout: it would measure the target page at the new origin and
+// stall PDFKit while it corrects the native surface.
+bool nativeSettled(PDFView *pdf);
+
+bool waitForNativeSettled(PDFView *pdf, int timeout = 2000);
+
 // True while the preview holds a settled offset without a handoff in flight.
 bool previewIdle(PDFView *pdf);
 

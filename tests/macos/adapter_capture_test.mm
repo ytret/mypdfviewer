@@ -168,6 +168,15 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
                       QString &error) {
     HandoffRun run;
     run.name = name;
+    // The probe writes a clip origin the way a demand sync does. A queued
+    // navigation, sync, or handoff would measure the target page at that new
+    // origin and stall PDFKit while it corrects the native surface.
+    if (!waitForNativeSettled(pdf)) {
+        error = QStringLiteral("The adapter did not settle before the %1 "
+                               "probe")
+                    .arg(name);
+        return run;
+    }
     __block double actionTime = 0;
     __block double fireLimit = 0;
     __block QList<NSUInteger> pageNumbers;

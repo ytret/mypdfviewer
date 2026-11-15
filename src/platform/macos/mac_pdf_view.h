@@ -111,6 +111,9 @@ class MacPdfView final : public PdfView {
     void setLogicalOffset(preview::Point p);
     void rebuildSurface();
     void moveNative(preview::Point p, bool retry);
+    // True while PDFKit still shows the document, scale, and clip origin the
+    // current sync targeted.
+    bool nativeTargetHeld() const;
     bool nativeReady();
 
     // A Select Text press reaches PDFView while previews cover it, so the

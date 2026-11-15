@@ -372,6 +372,13 @@ void MacPdfView::installNativeView() {
         ^BOOL { return session_.state() == preview::State::Settled; };
     view_.previewsIdle =
         ^BOOL { return session_.state() == preview::State::PreviewIdle; };
+    // A queued navigation, a sync waiting for drawable pages, or a handoff
+    // waiting for its deferred pixel alignment each still own the native
+    // surface and can move it after a caller has positioned the clip.
+    view_.nativeSettled = ^BOOL {
+      return !pending_ && !handoffPending_ && !syncTimer_.isActive() &&
+             session_.state() == preview::State::Settled;
+    };
     // The cursor hit test needs to know where the frozen native viewport
     // actually sits, not where it was left by the last demand sync.
     view_.nativeOffsetProvider = ^preview::Point {
@@ -449,6 +456,7 @@ void MacPdfView::removeNativeView() {
     view_.interactionReady = nil;
     view_.interactionSettled = nil;
     view_.previewsIdle = nil;
+    view_.nativeSettled = nil;
     view_.deferredClickIntent = nil;
     view_.selectionEnded = nil;
     view_.nativeOffsetProvider = nil;

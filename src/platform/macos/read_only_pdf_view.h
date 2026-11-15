@@ -32,6 +32,9 @@
 @property(nonatomic, copy) void (^scrollIntent)(void);
 @property(nonatomic, copy) BOOL (^interactionReady)(void);
 @property(nonatomic, copy) BOOL (^interactionSettled)(void);
+// No queued navigation, sync, or handoff still owns the native surface. A
+// caller that moves the clip itself must not race their deferred layout.
+@property(nonatomic, copy) BOOL (^nativeSettled)(void);
 // The reader stopped scrolling and the preview holds the final offset. No
 // handoff runs until a new request, so input may safely target this surface.
 @property(nonatomic, copy) BOOL (^previewsIdle)(void);

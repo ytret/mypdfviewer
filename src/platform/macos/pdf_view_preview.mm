@@ -261,12 +261,18 @@ void MacPdfView::finishSelectionFromPreview() {
     demandSync();
 }
 
+bool MacPdfView::nativeTargetHeld() const {
+    NSClipView *clip = clipView(view_);
+
+    return clip && view_.document == expectedDocument_ &&
+           view_.scaleFactor == expectedScale_ &&
+           std::abs(clip.bounds.origin.x - expectedOrigin_.x) < .001 &&
+           std::abs(clip.bounds.origin.y - expectedOrigin_.y) < .001;
+}
+
 bool MacPdfView::nativeReady() {
     const bool ready =
-        view_.document == expectedDocument_ &&
-        view_.scaleFactor == expectedScale_ &&
-        std::abs(clipView(view_).bounds.origin.x - expectedOrigin_.x) < .001 &&
-        std::abs(clipView(view_).bounds.origin.y - expectedOrigin_.y) < .001 &&
+        nativeTargetHeld() &&
         [probe_ isReadyForSignal:PdfReadinessSignalDrawablePages];
     if (!ready) return false;
 
@@ -381,7 +387,13 @@ void MacPdfView::finishNativeHandoff() {
     if (!std::exchange(handoffPending_, false)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (handoffHasTarget_ && handoffPageIndex_ < view_.document.pageCount) {
+    // The target frames were measured for the sync that started this handoff.
+    // If PDFKit no longer shows that target, they place the target page at
+    // another offset, and the delta below would translate the whole native
+    // surface by up to a page. Leave the alignment to the next sync, whose own
+    // handoff captures fresh frames.
+    if (handoffHasTarget_ && nativeTargetHeld() &&
+        handoffPageIndex_ < view_.document.pageCount) {
         PDFPage *page = [view_.document pageAtIndex:handoffPageIndex_];
         const NSRect displayed = [probe_ displayRectForPage:page];
         const NSRect actual = [preview_.layer convertRect:displayed
