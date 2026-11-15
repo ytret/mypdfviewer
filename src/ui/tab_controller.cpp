@@ -98,8 +98,26 @@ TabController::TabController(DocumentHandle document,
     search_->installEventFilter(this);
     tree_->installEventFilter(this);
     tree_->viewport()->installEventFilter(this);
+    filterTimer_.setSingleShot(true);
+    filterTimer_.setInterval(150);
+    connect(&filterTimer_, &QTimer::timeout, this,
+            [this] { filterOutline(search_->text()); });
+    connect(search_, &QLineEdit::textEdited, this, [this] {
+        filterEditPending_ = true;
+        filterTimer_.start();
+    });
     connect(search_, &QLineEdit::textChanged, this,
-            &TabController::filterOutline);
+            [this](const QString &text) {
+                // QLineEdit reports a user edit through textEdited immediately
+                // before textChanged. The timer already owns that update. Other
+                // changes (restoring a tab, the clear button, Escape) are
+                // one-off and apply without delay.
+                if (filterEditPending_) {
+                    filterEditPending_ = false;
+                    return;
+                }
+                filterOutline(text);
+            });
     connect(tree_, &QTreeView::clicked, this, [this] { activateOutline(); });
     connect(followReading_, &QCheckBox::toggled, this, [this](bool follow) {
         if (follow) updateOutline(true);
@@ -366,6 +384,9 @@ void TabController::setHighlightCurrentSection(bool highlight) {
     if (highlight) updateOutline(true);
 }
 void TabController::activateOutline() {
+    // Enter can arrive while the latest keystrokes are still debounced. Apply
+    // them first so the activation uses the results the user is about to see.
+    flushOutlineFilter();
     auto *model = document_->outline.get();
     auto *node = model
                      ? model->node(filter_->mapToSource(tree_->currentIndex()))
@@ -378,7 +399,16 @@ void TabController::invalidateOutlineWidth() {
     static_cast<OutlineTree *>(tree_)->invalidateColumnWidth();
 }
 
+void TabController::flushOutlineFilter() {
+    if (!filterTimer_.isActive() && !filterEditPending_) return;
+
+    filterOutline(search_->text());
+}
+
 void TabController::filterOutline(const QString &text) {
+    // Any direct call supersedes a queued keystroke update.
+    filterTimer_.stop();
+    filterEditPending_ = false;
     sidebarExpansionDirty_ = true;
     outlineTarget_ = QPersistentModelIndex();
     const bool entering = !filtering_ && !text.isEmpty();
@@ -566,6 +596,7 @@ bool TabController::eventFilter(QObject *watched, QEvent *event) {
 
         if (watched == search_ &&
             (key->key() == Qt::Key_Down || key->key() == Qt::Key_Up)) {
+            flushOutlineFilter();
             if (view_)
                 view_->focusControl(tree_);
             else

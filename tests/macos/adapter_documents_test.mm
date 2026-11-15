@@ -1198,7 +1198,7 @@ void AdapterTest::readingNavigation() {
     sendKey(native(view), @"f", @"f", 3, NSEventModifierFlagCommand);
     QTRY_VERIFY(search->hasFocus());
     QTest::keyClicks(search, "last");
-    QCOMPARE(tree->model()->rowCount(), 1);
+    QTRY_COMPARE(tree->model()->rowCount(), 1);
     QCOMPARE(view->currentPage(), 1);
     QTest::keyClick(search, Qt::Key_Down);
     QVERIFY(tree->hasFocus());

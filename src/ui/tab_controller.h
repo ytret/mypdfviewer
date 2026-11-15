@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QPersistentModelIndex>
 #include <QSet>
+#include <QTimer>
 #include <QWidget>
 
 class PdfView;
@@ -71,6 +72,7 @@ class TabController final : public QWidget {
     void bindDocument();
     void updateOutline(bool force = false);
     void activateOutline();
+    void flushOutlineFilter();
     void filterOutline(const QString &text);
     QSplitter *splitter_;
     QWidget *sidebar_;
@@ -84,6 +86,10 @@ class TabController final : public QWidget {
     QPersistentModelIndex outlineTarget_;
     QLabel *outlineEmpty_;
     OutlineFilter *filter_;
+    // User keystrokes debounce the expensive proxy rebuild. Programmatic text
+    // changes (restoring a tab, Escape) still apply synchronously.
+    QTimer filterTimer_;
+    bool filterEditPending_ = false;
     NavigationHistory history_;
     QSet<quint64> expansion_;
     bool filtering_ = false;

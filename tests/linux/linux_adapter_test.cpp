@@ -10,11 +10,13 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QLineEdit>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTreeView>
 #include <ctime>
 
 namespace {
@@ -121,6 +123,31 @@ class LinuxAdapterTest : public QObject {
 
         QVERIFY(!view->navigate({{3, {}}, {}}));
         QVERIFY(!view->navigate({{-1, {}}, {}}));
+    }
+    void outlineFilterDebounce() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("filter.pdf");
+        QVERIFY(writePdf(path, fixture()));
+
+        ApplicationController app;
+        app.startPersistence(temp.filePath("state"));
+        auto *tab = app.openFile(path);
+        QVERIFY(tab && tab->isLoaded());
+        auto *search = tab->findChild<QLineEdit *>();
+        auto *tree = tab->findChild<QTreeView *>();
+        QVERIFY(search && tree);
+        QCOMPARE(tree->model()->rowCount(), 1);
+
+        // Keystrokes settle together instead of rebuilding the filtered
+        // outline for every character.
+        QTest::keyClicks(search, "zzz");
+        QCOMPARE(tree->model()->rowCount(), 1);
+        QTRY_COMPARE(tree->model()->rowCount(), 0);
+
+        // Escape clears immediately instead of waiting for the debounce.
+        QTest::keyClick(search, Qt::Key_Escape);
+        QCOMPARE(search->text(), QString());
+        QCOMPARE(tree->model()->rowCount(), 1);
     }
     void preparedGeometryHandoff() {
         QString error;

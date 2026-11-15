@@ -15,8 +15,10 @@ queued UI work.
 Filtering matches literal, case-insensitive title substrings and keeps matching
 nodes with their ancestors. Unrelated children are excluded, including children
 of a matching parent. Filtering expands results and never navigates by itself.
-Clearing the filter restores the unfiltered expansion. Distinct messages
-identify a PDF without an outline and a filter without matches.
+Typing is briefly debounced before the proxy is rebuilt; clearing the field or
+restoring a tab applies immediately. Clearing the filter restores the
+unfiltered expansion. Distinct messages identify a PDF without an outline and a
+filter without matches.
 
 When unfiltered, the section at the reading position is selected, falling back
 to the nearest ancestor that has a destination. Two independent behaviours build
@@ -111,7 +113,7 @@ Cmd+Shift+[/] tab selection.
   independent duplicate history, history/sidebar transfer, current-section
   following and highlighting, middle click, context menus, large-outline
   expansion, and metadata extraction.
-- `linux_adapter`: bookmarks, page entry, internal links, and selection behavior
-  through the Qt PDF adapter.
+- `linux_adapter`: bookmarks, page entry, internal links, filtering debounce,
+  and selection behavior through the Qt PDF adapter.
 
 Manual reading, cross-reference, and large-manual checks remain manual.
