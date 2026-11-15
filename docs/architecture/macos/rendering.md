@@ -59,7 +59,9 @@ multiply paints nothing. Both surfaces resolve the highlight in
   multiply blend — so PDFKit paints nothing, and a `SelectionHighlightOverlay`
   paints the highlight beside PDFKit's page layers using the color the system
   uses on a dark surface.
-- Normal paper keeps PDFKit's own highlight untouched.
+- Normal paper keeps PDFKit's own highlight untouched. Both surfaces use the
+  light selection color there even when the window uses dark appearance;
+  inverted paper uses the dark-surface color.
 - `PreviewHost` draws the same line rectangles in page-relative coordinates
   while previews are up, so selection color and geometry cannot drift between
   the two surfaces.

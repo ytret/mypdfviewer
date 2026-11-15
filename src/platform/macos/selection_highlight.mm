@@ -8,13 +8,16 @@ NSString *const screenBlend = @"screenBlendMode";
 } // namespace
 
 NSColor *selectionHighlightColor(NSAppearance *appearance, BOOL inverted) {
-    // The semantic color is dynamic. Resolve it in the appearance of the
-    // surface the highlight lands on, not in the window's: inverted pages are
-    // dark whatever the UI scheme is.
+    // Match the paper, not the window chrome. PDFKit paints its default
+    // selection with the light selection color on normal paper even in a dark
+    // window; inverted paper is dark whatever the UI scheme is. The preview
+    // surface must resolve the same color as the native view.
     NSAppearance *surface =
-        inverted ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]
-                 : appearance;
-    if (!surface) surface = NSAppearance.currentDrawingAppearance;
+        [NSAppearance appearanceNamed:inverted ? NSAppearanceNameDarkAqua
+                                               : NSAppearanceNameAqua];
+    if (!surface)
+        surface =
+            appearance ? appearance : NSAppearance.currentDrawingAppearance;
     __block NSColor *resolved = nil;
 
     [surface performAsCurrentDrawingAppearance:^{

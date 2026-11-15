@@ -1,5 +1,6 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
+#include "platform/macos/selection_highlight.h"
 
 using namespace adapter_test;
 
@@ -159,6 +160,17 @@ void AdapterTest::selectionHighlightMatchesAcrossRenderingModes() {
     // the native highlight disappear.
     QFETCH(double, scale);
     QFETCH(bool, inverted);
+    // Normal paper keeps the light selection color in a dark window, while
+    // inverted paper always uses the dark-surface color. Keep the preview and
+    // native resolutions pinned to paper polarity rather than window chrome.
+    NSAppearance *light = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    NSAppearance *dark =
+        [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    QVERIFY(light && dark);
+    QVERIFY([selectionHighlightColor(dark, NO)
+        isEqualTo:selectionHighlightColor(light, NO)]);
+    QVERIFY([selectionHighlightColor(light, YES)
+        isEqualTo:selectionHighlightColor(dark, YES)]);
     QString error;
     auto revision = preparePdfDocumentBytes(
         fixture(false, 6,

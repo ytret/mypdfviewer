@@ -4,11 +4,11 @@
 #import <PDFKit/PDFKit.h>
 
 // PDFKit paints a selection highlight with a multiply blend: the paper takes
-// the selection color and the glyphs stay dark. Inverted paper is black with
-// light glyphs, where multiply paints nothing at all. Screening the color the
-// system uses on a dark surface keeps the highlight visible there and keeps the
-// glyphs light. Both surfaces resolve the highlight here so previews and native
-// pages cannot drift apart.
+// the selection color and the glyphs stay dark. Normal paper keeps the light
+// selection color even in a dark window; inverted paper is black with light
+// glyphs, where multiply paints nothing at all. Screening the dark-surface
+// color there keeps the highlight visible and the glyphs light. Both surfaces
+// resolve the highlight here so previews and native pages cannot drift apart.
 NSColor *selectionHighlightColor(NSAppearance *appearance, BOOL inverted);
 NSString *selectionHighlightBlend(BOOL inverted);
 // A translucent fill that keeps page text readable on normal and inverted

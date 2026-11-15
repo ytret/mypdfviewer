@@ -50,6 +50,9 @@ plans, specifications, and acceptance records are preserved in git history.
 
 - Selected text was invisible or wrongly colored on inverted paper and in
   previews.
+- In system dark appearance, preview selection highlights used the dark UI
+  color while PDFKit kept the light selection color on normal paper; both
+  surfaces now match.
 - Native menu items could disappear, and menu bar actions could be ignored after
   focus changes. See [shell](architecture/shell.md).
 - White lines and rectangles while zooming.
