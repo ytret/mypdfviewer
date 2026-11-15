@@ -37,30 +37,29 @@ column width instead of measuring every title after each insertion. Entries that
 are deeply nested scroll horizontally, and the context menu offers **Collapse
 parent** in addition to the open actions below.
 
-On Linux, Contents has no Find shortcut or menu action; the filter is available
-by clicking the field. `focusOutlineSearch()` remains as a programmatic entry
-point for existing platform tests. macOS keeps Cmd+F for Contents until native
-full-text search exists.
+Contents has no Find shortcut or menu action on either platform; the filter is
+available by clicking the field. `focusOutlineSearch()` remains as a
+programmatic entry point for existing platform tests.
 
 ## Full-text search
 
-Full-text search is implemented by the Linux/Qt adapter. macOS exposes the
-shared adapter contract but `MacPdfView` reports `supportsTextSearch() == false`,
-so macOS installs no full-text Find actions and keeps the Contents fallback.
+Full-text search is implemented by the Linux/Qt PDF and macOS/PDFKit adapters.
 
-- Ctrl+F opens a find bar for the active tab or focuses it if already open.
+- Ctrl+F (Linux) or Cmd+F (macOS) opens a find bar for the active tab or focuses
+  it if already open.
   Opening from hidden captures the current reading page as the search origin;
   reopening after Escape starts a fresh search from the new reading page.
-- Matching is literal and per page over the text returned by Qt PDF. Page
-  boundaries and newlines in the extracted text break a match. Match case is a
-  find-bar toggle.
+- Matching is literal and per page over text returned by the platform PDF
+  engine. Page boundaries and newlines in the extracted text break a match.
+  Match case is a find-bar toggle.
 - Typing is debounced by about 200 ms. Enter starts immediately when a restart
   is pending, otherwise it selects the next known result; Shift+Enter selects
   the previous one. Escape closes the bar, clears highlights, and retains the
   query.
 - Results stream from the reading page forward and wrap. The shell sorts them by
   page and page-local match ordinal. It auto-jumps once to the first qualifying
-  result, then Find Next and Find Previous wrap over known results.
+  result, then Find Next (F3 / Cmd+G) and Find Previous (Shift+F3 /
+  Cmd+Shift+G) wrap over known results.
 - The adapter stores at most 1000 matches. After the cap it scans the remaining
   text without building results so the status can distinguish exactly 1000 from
   `1000+`.
@@ -69,10 +68,12 @@ so macOS installs no full-text Find actions and keeps the Contents fallback.
 - Search state is per tab and transient. Duplicate and transferred tabs start
   with no active search. A successful revision attach cancels and clears search;
   a failed attach preserves the displayed revision and its search.
-- Linux uses a background worker with its own Qt PDF document. It is
-  cooperatively canceled and joined before a replacement search or revision
-  attach, and stale generation updates are dropped. Background searches in
-  inactive tabs are allowed and contend with rendering through Qt PDF's PDFium
+- Linux uses a background worker with its own Qt PDF document, canceled and
+  joined before a replacement search or revision attach. macOS scans
+  `PDFPage.string` incrementally on the GUI thread from a timer with a small
+  per-tick budget, so work is cancellable between pages and matches. Both
+  platforms drop stale generations. Background searches in inactive tabs are
+  allowed; the Linux worker contends with rendering through Qt PDF's PDFium
   lock.
 
 ## Page entry and labels
@@ -121,9 +122,8 @@ requested state wins and is applied only once native geometry is valid.
 
 | Command | Shortcut / interaction |
 | --- | --- |
-| Find in Contents | macOS: Cmd+F; reveals the sidebar |
-| Find | Linux: Ctrl+F; opens or focuses the find bar |
-| Find Next / Previous | Linux: F3 / Shift+F3; find-bar buttons |
+| Find | Ctrl+F (Linux) / Cmd+F (macOS); opens or focuses the find bar |
+| Find Next / Previous | F3 / Shift+F3 or Cmd+G / Cmd+Shift+G; find-bar buttons |
 | Select Contents results | Up/Down; from search, transfers focus to results |
 | Activate Contents selection | Enter; clicking an entry also navigates |
 | Clear Contents filter or close Find | Escape in the focused field/bar |

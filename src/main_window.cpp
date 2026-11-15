@@ -329,15 +329,27 @@ MainWindow::MainWindow(ApplicationController &application)
     viewMenu->addAction(invert_);
 
 #ifdef Q_OS_MACOS
-    // Keep the Contents shortcut until the native adapter implements search.
-    searchOutline_ = editMenu->addAction("Find in Contents…");
-    searchOutline_->setObjectName("findContentsAction");
-    searchOutline_->setShortcut(QKeySequence::Find);
-    connect(searchOutline_, &QAction::triggered, this, [this] {
-        if (auto *tab = activeTab()) {
-            tab->focusOutlineSearch();
-            refreshControls();
-        }
+    // Cmd+F, Cmd+G, and Cmd+Shift+G. The native menu bar installs these while
+    // PDFKit owns the responder, so they work without returning focus to Qt.
+    find_ = editMenu->addAction("Find…");
+    find_->setObjectName("findAction");
+    find_->setShortcut(QKeySequence::Find);
+    connect(find_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->showFind();
+    });
+
+    findNext_ = editMenu->addAction("Find Next");
+    findNext_->setObjectName("findNextAction");
+    findNext_->setShortcut(QKeySequence::FindNext);
+    connect(findNext_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->findNext();
+    });
+
+    findPrevious_ = editMenu->addAction("Find Previous");
+    findPrevious_->setObjectName("findPreviousAction");
+    findPrevious_->setShortcut(QKeySequence::FindPrevious);
+    connect(findPrevious_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->findPrevious();
     });
 #else
     find_ = editMenu->addAction("Find…");
@@ -574,7 +586,6 @@ void MainWindow::refreshControls() {
                          zoomIn_, zoomOut_, duplicate_, sidebar_,
                          followReading_, goToPage_, browse_, selectText_})
         action->setEnabled(loaded);
-    if (searchOutline_) searchOutline_->setEnabled(loaded);
     if (find_) find_->setEnabled(loaded && tab && tab->supportsTextSearch());
     if (findNext_) findNext_->setEnabled(tab && tab->canFindNext());
     if (findPrevious_) findPrevious_->setEnabled(tab && tab->canFindPrevious());

@@ -115,9 +115,9 @@ adapters share the same label and `#N` rules.
   dropped files.
 - **Search work**: declare `supportsTextSearch()`, start or cancel a literal
   search, set the current result and optionally reveal it, clear highlights, and
-  emit result batches plus one terminal Finished or Failed signal. Platforms
-  without search keep the default unsupported implementation and never expose a
-  find bar.
+  emit result batches plus one terminal Finished or Failed signal. An adapter
+  without search may keep the default unsupported implementation so the shell
+  never exposes a find bar.
 
 A failed `attachRevision` preserves the current revision, view, and native
 search. A successful attachment of a different revision clears native search.
@@ -135,6 +135,10 @@ protection) as errors rather than partial state.
   immutable revision bytes. Cancellation is cooperative, but individual Qt PDF
   calls are not interruptible; replacing a search or attaching a revision waits
   for the current call to return before joining the worker.
+- macOS search stays on the GUI thread because PDFKit page text and selections
+  are main-thread objects. A timer with a small per-tick budget interleaves
+  scanning with input and painting, and cancellation is checked between pages
+  and matches.
 - The registry holds weak document records: closing the last tab releases the
   record and the bytes it owns.
 - Native callbacks are disconnected before a view is destroyed, and Qt foreign

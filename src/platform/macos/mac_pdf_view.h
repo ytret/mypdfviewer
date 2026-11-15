@@ -27,6 +27,7 @@
 // pdf_view_input.mm (events and gestures) and pdf_view_preview.mm (the sync
 // pipeline).
 @class ZoomFrameClock;
+@class PdfTextSearch;
 
 class MacPdfView final : public PdfView {
   public:
@@ -54,6 +55,14 @@ class MacPdfView final : public PdfView {
     void focusDocument() override;
 
     void focusControl(QWidget *control) override;
+
+    // Full-text search over PDFKit page text. Matching, the result cap, and
+    // highlights are owned here; the shell owns the query and navigation.
+    bool supportsTextSearch() const override { return true; }
+    void startSearch(const SearchRequest &request) override;
+    void cancelSearch() override;
+    void setCurrentSearchResult(SearchResultId id, bool reveal) override;
+    void clearSearch() override;
 
   protected:
     void showEvent(QShowEvent *event) override;
@@ -96,6 +105,11 @@ class MacPdfView final : public PdfView {
 
     void updateChrome();
     void updateDocumentAppearance();
+    void clearSearchState();
+    void addSearchResults(const QVector<SearchResult> &results,
+                          NSArray<PDFSelection *> *selections);
+    void syncSearchHighlights();
+    void revealSearchResult(SearchResultId id);
 
     void observe(NSString *name, id object, bool geometry);
     double now() const;
@@ -160,7 +174,7 @@ class MacPdfView final : public PdfView {
     std::unique_ptr<preview::SyncController> sync_;
     std::uint64_t layoutGeneration_ = 0;
     QElapsedTimer clock_;
-    QTimer syncTimer_, scrollIdle_, clickWatch_;
+    QTimer syncTimer_, scrollIdle_, clickWatch_, searchHighlightTimer_;
     int alignmentAttempts_ = 0, clickWatchAttempts_ = 0;
     NSUInteger handoffPageIndex_ = 0;
     NSRect handoffExpected_ = NSZeroRect;
@@ -183,4 +197,11 @@ class MacPdfView final : public PdfView {
     bool ready_ = false, scheduled_ = false, geometryDirty_ = false,
          applying_ = false;
     bool inverted_ = false, nativeInverted_ = false, chromeDark_ = false;
+    PdfTextSearch *__strong searchDriver_;
+    NSMutableArray<PDFSelection *> *__strong searchSelections_;
+    NSMutableDictionary<NSNumber *, PDFSelection *> *__strong
+        searchSelectionsById_;
+    SearchResultId currentSearchResult_ = 0;
+    NSUInteger searchHighlightCount_ = 0;
+    bool searchHighlightsDirty_ = false;
 };

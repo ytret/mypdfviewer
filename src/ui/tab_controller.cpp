@@ -468,6 +468,9 @@ void TabController::showFind() {
     if (findEscape_) findEscape_->setEnabled(true);
 
     findBar_->focusQuery();
+    // The page owns the first responder while PDFKit is visible. Returning it
+    // to the Qt window lets the query field receive typing on macOS.
+    if (view_) view_->focusControl(findBar_->queryWidget());
     updateFindUi();
     emit changed();
 }

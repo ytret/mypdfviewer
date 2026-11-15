@@ -1194,8 +1194,9 @@ void AdapterTest::readingNavigation() {
     QTRY_COMPARE(view->currentPage(), 1);
     QCOMPARE(tab->captureState().appearance, AppearanceMode::Inverted);
 
+    // The Contents filter is click-only now; Cmd+F opens full-text search.
     // Filtering selects without navigating. Keyboard Enter activates.
-    sendKey(native(view), @"f", @"f", 3, NSEventModifierFlagCommand);
+    tab->focusOutlineSearch();
     QTRY_VERIFY(search->hasFocus());
     QTest::keyClicks(search, "last");
     QTRY_COMPARE(tree->model()->rowCount(), 1);

@@ -20,6 +20,13 @@ std::vector<preview::PageLayout> CapturePreviewLayouts(PDFView *view);
          towardFirst:(BOOL)towardFirst;
 // Capture line highlights in page-relative coordinates, independent of scroll.
 - (void)updateSelectionFromView:(PDFView *)view;
+// Mirror full-text search matches onto the preview pages. Rectangles are
+// page-relative, so scrolling and zoom previews keep them in place.
+- (void)updateSearchHighlightsFromView:(PDFView *)view
+                            selections:(NSArray<PDFSelection *> *)selections
+                               current:(PDFSelection *)current;
+// Recolor the existing mirrored rectangles without resolving page geometry.
+- (void)setCurrentSearchHighlight:(PDFSelection *)current;
 - (void)setHandoffFailed:(BOOL)failed;
 - (void)purgeRasterCache;
 // Displayed page bounds in this surface's top-left coordinates.

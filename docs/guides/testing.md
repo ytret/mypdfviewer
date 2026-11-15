@@ -28,8 +28,15 @@ reveal, cancellation/join, and the optional large-document benchmark.
 lazy find-bar creation, action enablement, debounce and status, origin-page
 navigation, revision reset versus failed-attach preservation, background search
 state across tab switches, and dropping search from duplicate and transferred
-tabs. macOS has no search suite because `MacPdfView` intentionally reports text
-search as unsupported.
+tabs. It does not run on macOS because the native container cannot start under
+the offscreen platform; the interactive `text_search` group covers the same
+shell flow with a real window.
+
+`macos_text_search` is a GUI-free PDFKit driver suite: literal results and
+context, case mode, origin and wrap, exact cap versus truncation, and
+cancellation. The interactive `text_search` adapter group covers native search,
+reveal, revision clearing, Cmd+F focus routing, Cmd+G/Cmd+Shift+G navigation,
+find-bar status, Escape, and reopening with a retained query.
 
 On macOS, `adapter_test` holds the native PDFKit suite. Its CTest groups activate
 application windows, move the physical pointer, and exercise native menus and

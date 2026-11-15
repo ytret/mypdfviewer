@@ -66,6 +66,8 @@ QString FindBar::query() const { return query_->text(); }
 
 bool FindBar::matchCase() const { return matchCase_->isChecked(); }
 
+QWidget *FindBar::queryWidget() const { return query_; }
+
 void FindBar::focusQuery() {
     query_->setFocus();
     query_->selectAll();

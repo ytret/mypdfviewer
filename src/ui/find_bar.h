@@ -14,6 +14,9 @@ class FindBar final : public QWidget {
 
     QString query() const;
     bool matchCase() const;
+    // The native adapter must hand first-responder ownership to this control
+    // on macOS before typing reaches it.
+    QWidget *queryWidget() const;
     void focusQuery();
     void setStatus(const QString &text);
     void setNavigationEnabled(bool previous, bool next);

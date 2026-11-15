@@ -214,6 +214,17 @@ MacPdfView::MacPdfView() {
     zoomIdle_.setInterval(140);
     connect(&zoomIdle_, &QTimer::timeout, this,
             [this] { finishGestureZoom(); });
+    // Results can arrive one page at a time. Resolving every match to page
+    // rectangles for each batch would be quadratic on a large manual, so
+    // coalesce highlight updates; a current-match change still paints at once.
+    // The timer repeats while a search runs and stops on finish or clear.
+    searchHighlightTimer_.setSingleShot(false);
+    searchHighlightTimer_.setInterval(50);
+    connect(&searchHighlightTimer_, &QTimer::timeout, this, [this] {
+        if (!searchHighlightsDirty_) return;
+        searchHighlightsDirty_ = false;
+        syncSearchHighlights();
+    });
     clock_.start();
     sync_ = std::make_unique<preview::SyncController>(
         session_,
@@ -251,6 +262,7 @@ MacPdfView::MacPdfView() {
 MacPdfView::~MacPdfView() {
     assertGuiThread();
 
+    clearSearch();
     clearGestureZoom();
     // Context-bound queued Qt callbacks are cancelled by QObject teardown.
     if (zoomEventMonitor_) [NSEvent removeMonitor:zoomEventMonitor_];
@@ -506,6 +518,9 @@ bool MacPdfView::attachRevision(PdfRevision revision, QString &error) {
 
         return false;
     }
+    // A successful attach replaces the page objects the search selections
+    // belong to. A failed attach above leaves the current search untouched.
+    clearSearch();
     clearGestureZoom();
     [view_ finishResizePreview];
     demandSync();

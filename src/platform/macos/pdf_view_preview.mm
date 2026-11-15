@@ -182,6 +182,7 @@ void MacPdfView::rebuildSurface() {
 
     [preview_ setPageLayouts:std::move(layouts)];
     [preview_ updateSelectionFromView:view_];
+    syncSearchHighlights();
     updateNativeAppearance();
     refreshPreview();
     demandSync();
@@ -641,6 +642,7 @@ void MacPdfView::apply(ViewState state, bool navigate, NSRect composed) {
     setLogicalOffset(offset);
     [preview_ setPageLayouts:std::move(layouts)];
     [preview_ updateSelectionFromView:view_];
+    syncSearchHighlights();
     updateNativeAppearance();
     refreshPreview();
     sync_->demand(now());

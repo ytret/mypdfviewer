@@ -11,6 +11,9 @@
 // pages cannot drift apart.
 NSColor *selectionHighlightColor(NSAppearance *appearance, BOOL inverted);
 NSString *selectionHighlightBlend(BOOL inverted);
+// A translucent fill that keeps page text readable on normal and inverted
+// paper. The current match is stronger than the other results.
+NSColor *searchHighlightColor(BOOL current, NSAppearance *appearance);
 
 // Line rectangles of the view's current selection in view coordinates, grouped
 // by page index. PDFView resolves crop boxes and page rotation.
@@ -26,4 +29,19 @@ selectionHighlightRects(PDFView *view);
             inverted:(BOOL)inverted
           appearance:(NSAppearance *)appearance;
 - (void)removeAll;
+@end
+
+// Paints every full-text search match above PDFKit's page layers. PDFKit's
+// highlightedSelections would not cover inverted paper consistently and would
+// disappear under the preview surface, so the adapter owns these rectangles.
+@interface SearchHighlightOverlay : NSObject
+- (void)updateInView:(PDFView *)view
+          selections:(NSArray<PDFSelection *> *)selections
+             current:(PDFSelection *)current
+            inverted:(BOOL)inverted
+          appearance:(NSAppearance *)appearance;
+// Recolor the existing rectangles without resolving them again. Find Next
+// changes only which match is current.
+- (void)setCurrent:(PDFSelection *)current
+        appearance:(NSAppearance *)appearance;
 @end

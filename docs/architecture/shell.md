@@ -71,9 +71,8 @@ transfer; the new tab starts with its find bar hidden and no active search.
 | Move Tab to Window | Window menu |
 | Select another window | Window menu |
 | Retry a failed open | Retry button or File > Retry Opening PDF |
-| Find | Linux: Ctrl+F; opens or focuses the find bar |
-| Find Next / Previous | Linux: F3 / Shift+F3 |
-| Find in Contents | macOS: Cmd+F; temporary fallback until native search |
+| Find | Ctrl+F (Linux) / Cmd+F (macOS); opens or focuses the find bar |
+| Find Next / Previous | F3 / Shift+F3 or Cmd+G / Cmd+Shift+G |
 | About | Help > About My PDF Viewer |
 | Settings… | Cmd+,; Edit menu |
 | Quit | Cmd+Q |
@@ -92,10 +91,11 @@ stale empty menu from the closed window. Dock or desktop reopening creates an
 empty window when none remain.
 
 Full-text Find, Find Next, and Find Previous actions are installed only when the
-active adapter supports text search. On macOS they are absent, so Cmd+F is owned
-only by the Contents fallback; installing a disabled duplicate shortcut could
-make the key ambiguous. On Linux the Contents action and its shortcut are
-removed while `focusOutlineSearch()` remains callable for tests.
+active adapter supports text search, which both adapters now do. The Contents
+Find action and its shortcut are removed on both platforms while
+`focusOutlineSearch()` remains callable for tests. Find is disabled for tabs
+without a loaded searchable document; Next and Previous follow the visible find
+bar and known results.
 
 Which menu bar AppKit shows is decided by Qt, not by the controller: Qt installs
 a window's menu bar only for the window it considers focused, and its Cocoa

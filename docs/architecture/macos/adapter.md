@@ -13,6 +13,8 @@ handoffs are in [scrolling.md](scrolling.md); inversion and rendering quality in
 | `src/platform/macos/pdf_view.mm` | Native view installation, state capture/restore, appearance, revision attach. |
 | `src/platform/macos/pdf_view_input.mm` | Mouse, wheel, keyboard, drag-drop, cursor and link handling. |
 | `src/platform/macos/pdf_view_preview.mm` | Preview/sync pipeline, overlay input routing, resize and zoom handoff. |
+| `src/platform/macos/pdf_view_search.mm` | `PdfView` search contract, result storage, reveal, and highlight synchronization. |
+| `src/platform/macos/pdf_search.{h,mm}` | Incremental PDFKit page-string search driver with stable IDs, context, and exact cap handling. |
 | `src/platform/macos/read_only_pdf_view.{h,mm}` | `PDFView` subclass: draw hook, inversion, selection highlight, pan/select tools, accessibility gating. |
 | `src/platform/macos/read_only_pdf_document.{h,mm}` | Document subclass that disables writing and keeps forms read-only. |
 | `src/platform/macos/pdf_pane_host.{h,mm}` | Overlay scroll surface, input router, file-drop container. |
@@ -20,7 +22,7 @@ handoffs are in [scrolling.md](scrolling.md); inversion and rendering quality in
 | `src/platform/macos/page_raster*.{h,mm}` | Worker rasterization, bitmap/IOSurface layout, paper color. |
 | `src/platform/macos/scroll_session.{h,cpp}` | Platform-independent scroll state machine, geometry, anchors, sync controller. |
 | `src/platform/macos/resize_preview.{h,mm}` | Window/sidebar resize and interactive zoom previews. |
-| `src/platform/macos/selection_highlight.{h,mm}` | Selection highlight for inverted paper and previews. |
+| `src/platform/macos/selection_highlight.{h,mm}` | Selection highlights for inverted paper and previews, plus search rectangles. |
 | `src/platform/macos/pdf_readiness.{h,mm}` | Handoff readiness probes. |
 | `src/platform/macos/outline_index.*`, `page_labels.*` | Fast metadata extraction from PDF catalog structures. |
 | `src/platform/macos/application_events.mm` | Dock reopen, application font, AppKit bridge. |
@@ -86,14 +88,33 @@ size.
 
 ## Full-text search
 
-macOS does not implement text search yet. `MacPdfView` inherits
-`PdfView::supportsTextSearch() == false` and the default no-op search methods, so
-the shell installs no full-text Find actions and never creates a find bar. Cmd+F
-remains bound to the Edit-menu **Find in Contents…** action until a native
-PDFKit implementation lands. A future implementation can use native
-`PDFSelection` results with the same `SearchRequest` / `SearchResult` contract,
-including stable IDs, context, current-result reveal, and cap handling, without
-changing `SearchSession`, `FindBar`, or the shared menu gating.
+`MacPdfView` implements the shared search contract with PDFKit. `PdfTextSearch`
+owns a cancellable scan and iterates `PDFPage.string` from the requested origin
+page forward, then wraps. A zero-delay single-shot `QTimer` consumes roughly 6 ms
+of work per tick, keeping typing and scrolling responsive without creating a
+second PDF document or sharing `PDFSelection` objects across threads.
+
+- Matching is literal, non-overlapping, and per page. Each match is resolved with
+  `selectionForRange:` and validated against the extracted page string; index-
+  space mismatches are skipped rather than highlighted at the wrong location.
+- The driver assigns stable IDs starting at 1, returns 64 code units of context,
+  and stores at most `maxResults` selections. After the cap it scans text only
+  to distinguish exactly 1000 results from `1000+`.
+- A replacement search, `clearSearch`, a successful revision attach, or view
+  destruction cancels the driver, stops its timer, and drops its callbacks.
+  Cancellation emits no terminal signal.
+- `MacPdfView` keeps selections by ID and the current result. The native
+  `SearchHighlightOverlay` paints all matches above page layers, with a stronger
+  color for the current match. `PreviewHost` mirrors page-relative rectangles
+  into preview layers so matches stay visible during scroll and zoom handoffs.
+- New-batch geometry is coalesced on a short timer to avoid quadratic work on
+  large result sets. Changing the current match recolors existing layers without
+  resolving page geometry again.
+- `setCurrentSearchResult(id, reveal)` scrolls the first match rectangle near
+  the viewport's top-left. Rendering and reveal never record navigation history;
+  the shell still records only the first find-session departure.
+- The shared `SearchSession`, `FindBar`, menu actions, and revision-reset rules
+  are unchanged from Linux.
 
 ## Interaction
 
@@ -128,9 +149,14 @@ a dependency.
   and capability probes.
 - `application_shell` (interactive): transfers, reused records, native shortcuts,
   and application menu behavior.
+- `text_search` (interactive): native PDFKit results and context, reveal,
+  successful-attach clearing, failed-attach preservation, Cmd+F focus routing,
+  Cmd+G/Cmd+Shift+G navigation, find-bar status, Escape, and reopening with a
+  retained query.
+- `macos_text_search` (CTest, GUI-free): the PDFKit driver's literal and
+  case-mode results, origin and wrap, cap and truncation, and cancellation.
 - `linux_adapter` covers the equivalent document/view contract on Linux,
-  including full-text search. macOS has no search suite because the capability is
-  intentionally unsupported.
+  including full-text search.
 
 Native tests need a logged-in graphical macOS session; see
 [testing](../../guides/testing.md).

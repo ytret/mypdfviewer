@@ -61,7 +61,6 @@ class MainWindow final : public QMainWindow {
     QAction *fitPage_;
     QAction *back_;
     QAction *forward_;
-    QAction *searchOutline_ = nullptr;
     QAction *find_ = nullptr;
     QAction *findNext_ = nullptr;
     QAction *findPrevious_ = nullptr;

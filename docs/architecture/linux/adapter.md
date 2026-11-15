@@ -67,8 +67,8 @@ The installed desktop entry accepts multiple local PDF paths and advertises
 ## Full-text search
 
 Linux implements the shared optional search contract. `supportsTextSearch()`
-returns true; macOS keeps the default unsupported implementation, so the shell
-installs no full-text actions there and Cmd+F remains the Contents fallback.
+returns true; the macOS adapter implements the same contract with PDFKit. The
+shell installs the same full-text actions on both platforms.
 
 - A `QThread` worker owns a separate `QPdfDocument` created from the revision's
   immutable bytes. It scans pages from the requested origin forward, then wraps.
@@ -108,8 +108,8 @@ installs no full-text actions there and Cmd+F remains the Contents fallback.
 - Full-text search is literal and per page. It does not match across page
   boundaries or newlines, and it has no regex, whole-word, diacritic-folding, or
   cross-line mode. At most 1000 results are retained.
-- Full-text search is Linux-only. macOS exposes the adapter capability but has no
-  native search implementation yet.
+- Full-text search uses each platform's text extraction. Linux relies on
+  PDFium through Qt PDF; macOS relies on PDFKit page strings.
 - External URLs are ignored; forms and annotations are read-only.
 - Password-protected PDFs remain unsupported, as on macOS.
 - Automated UI tests use the offscreen platform. Wayland/X11 behavior, desktop

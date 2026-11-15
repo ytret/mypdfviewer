@@ -10,6 +10,10 @@
 
 #import <QuartzCore/QuartzCore.h>
 
+@interface ReadOnlyPDFView ()
+- (void)syncSearchHighlight;
+@end
+
 CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
                          double &scale) CF_RETURNS_RETAINED {
     return drawPageImage(size, scale, view.window.colorSpace.CGColorSpace,
@@ -41,6 +45,12 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     // PDFKit's own highlight cannot tint inverted paper, so the overlay draws
     // the visible one while the selection color is held blend-neutral.
     SelectionHighlightOverlay *_selectionHighlight;
+    NSArray<PDFSelection *> *_searchSelections;
+    PDFSelection *_searchCurrent;
+    SearchHighlightOverlay *_searchHighlight;
+    NSView *__weak _searchDocumentView;
+    NSAppearance *_searchAppearance;
+    BOOL _searchInverted;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     CGContextSaveGState(context);
@@ -105,6 +115,35 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 }
 - (void)invertPageColorsDidChange {
     [self syncSelectionHighlight];
+    // The sync path calls this on every apply. Search rectangles live in
+    // document coordinates, so they only need re-resolving when the page
+    // polarity, appearance, or document view changed.
+    if (_searchDocumentView == self.documentView &&
+        _searchInverted == self.invertPageColors &&
+        _searchAppearance == self.effectiveAppearance)
+        return;
+    [self syncSearchHighlight];
+}
+- (void)setSearchHighlights:(NSArray<PDFSelection *> *)selections
+                    current:(PDFSelection *)current {
+    _searchSelections = [selections copy];
+    _searchCurrent = current;
+    [self syncSearchHighlight];
+}
+- (void)setCurrentSearchHighlight:(PDFSelection *)current {
+    _searchCurrent = current;
+    [_searchHighlight setCurrent:current appearance:self.effectiveAppearance];
+}
+- (void)syncSearchHighlight {
+    if (!_searchHighlight) _searchHighlight = [SearchHighlightOverlay new];
+    _searchDocumentView = self.documentView;
+    _searchAppearance = self.effectiveAppearance;
+    _searchInverted = self.invertPageColors;
+    [_searchHighlight updateInView:self
+                        selections:_searchSelections ? _searchSelections : @[]
+                           current:_searchCurrent
+                          inverted:self.invertPageColors
+                        appearance:self.effectiveAppearance];
 }
 - (void)setCurrentSelection:(PDFSelection *)selection {
     [super setCurrentSelection:selection];
@@ -244,6 +283,7 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     // An appearance change swaps the document to refresh PDFKit's tiles, which
     // replaces the view holding the page layers and the highlight with it.
     [self syncSelectionHighlight];
+    [self syncSearchHighlight];
 }
 - (void)layout {
     [super layout];
@@ -258,6 +298,7 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     // Zoom and layout changes move the page under the highlight, and PDFKit can
     // replace the view holding the page layers.
     [self syncSelectionHighlight];
+    [self syncSearchHighlight];
     NSScrollView *scroll = self.documentView.enclosingScrollView;
     scroll.scrollerStyle = NSScrollerStyleOverlay;
     scroll.verticalScroller.alphaValue = 0;

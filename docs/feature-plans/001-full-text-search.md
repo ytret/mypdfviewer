@@ -1,14 +1,12 @@
 # Full-text search
 
-Status: implemented on Linux; automated suites pass. Manual Wayland/X11, mixed
-DPI, and large-manual checks remain. macOS is accounted for in the interface but
-has no native implementation; Cmd+F remains the Contents fallback.
+Status: implemented on Linux and macOS; automated suites pass. Manual
+Wayland/X11, mixed DPI, large-manual, and macOS visual checks remain.
 
 ## Scope
 
-Implement full-text search for the Linux/Qt PDF adapter. Keep the shared
-contract and shell ready for macOS, but do not implement or test macOS
-full-text search.
+Implement full-text search for the Linux/Qt PDF and macOS/PDFKit adapters over
+the shared contract and shell.
 
 Search matches literal substrings **per page** over text extracted from the
 document. A phrase that crosses a page boundary or a line break is not matched.
@@ -17,14 +15,13 @@ toggle.
 
 On macOS:
 
-- `MacPdfView` inherits the default unsupported search behavior.
-- Full-text Find, Find Next, and Find Previous are not installed because
-  `supportsTextSearch()` is false.
-- The find bar is created lazily and is never exposed.
-- The Contents filter keeps `Cmd+F` as a temporary fallback so the existing
-  shortcut does not regress until native search is implemented.
-- The existing macOS build and current macOS tests remain unchanged.
-- The documentation records the temporary platform gap.
+- `MacPdfView` implements the contract with a native PDFKit scan and
+  `PDFSelection`-backed highlights.
+- Full-text Find, Find Next, and Find Previous are installed with Cmd+F,
+  Cmd+G, and Cmd+Shift+G.
+- The Contents filter is click-only, matching Linux.
+- Highlights are painted by adapter-owned overlays in the native view and the
+  preview surface so they survive scrolling and zoom handoffs.
 
 ## Settled decisions
 
@@ -33,8 +30,9 @@ On macOS:
 | Search scope | Whole document, per-page literal substring over extracted text |
 | Match case | Supported via a find-bar toggle |
 | Results UI | Find bar only; no results panel in this version |
-| Contents filter | Click-only on Linux; macOS keeps `Cmd+F` Contents fallback |
-| Find shortcut | `Ctrl+F` on Linux; `Cmd+F` remains the macOS Contents fallback |
+| Contents filter | Click-only on both platforms; no Find shortcut |
+| Find shortcut | `Ctrl+F` on Linux; `Cmd+F` on macOS |
+| Find Next / Previous | `F3` / `Shift+F3` on Linux; `Cmd+G` / `Cmd+Shift+G` on macOS |
 | Find bar default | Hidden; constructed lazily on first use |
 | Close | `Esc` closes it and clears highlights |
 | Navigation | First qualifying result at/after origin; no backward correction |
@@ -42,7 +40,7 @@ On macOS:
 | Duplicate/transfer | Active search is dropped |
 | Result cap | 1000 stored; detect and report `1000+` without storing extras |
 | Persistence | None; search state is per tab and transient |
-| macOS | Accounted for in the interface; not implemented |
+| macOS scan | PDFKit `PDFPage.string`, incremental main-thread timer with a per-tick budget |
 
 ## UX behavior
 
@@ -57,8 +55,8 @@ Every tab starts with the find bar hidden and no search state.
 - If the bar is visible: focus and select the query field without changing the
   origin.
 
-The macOS `Cmd+F` equivalent is reserved for the future native implementation;
-until then it remains the Contents fallback described below.
+On macOS, Cmd+F has the same behavior. The Contents filter remains available by
+clicking its field, without a shortcut.
 
 If the bar is reopened with a retained query, start a new search from the
 current reading page.
@@ -73,9 +71,8 @@ current reading page.
 `Esc` must not steal the existing Contents-filter Escape behavior when focus is
 in the Contents sidebar.
 
-On macOS, the find bar is never shown and full-text Find actions are not
-installed. `Cmd+F` continues to reveal and focus the Contents filter until
-native search exists.
+On both platforms the find bar is created lazily on first use and stays hidden
+until Find is invoked.
 
 ### Find bar contents
 
@@ -113,10 +110,11 @@ Behavior:
 - The search origin is the reading page when the find bar was opened. Within
   that page, all matches qualify; the origin is page-granular.
 - As results arrive, auto-jump once to the first qualifying result received
-  whose page is at or after the origin. Linux emits batches in scan order, so
-  this is the document-first qualifying result. Adapters that emit out of order
-  do not cause a later backward jump; an earlier qualifying result that arrives
-  later remains available for Previous/Next but does not move the view.
+  whose page is at or after the origin. Both adapters emit batches in scan
+  order, so this is the document-first qualifying result. Adapters that emit
+  out of order do not cause a later backward jump; an earlier qualifying result
+  that arrives later remains available for Previous/Next but does not move the
+  view.
 - `TabController` calls `SearchSession::markAutoJumpComplete()` when the user
   navigates or selects a result manually.
 - If the search finishes without any qualifying result and auto-jump has not
@@ -184,8 +182,8 @@ Notes:
 - `id` is monotonic within one search and is never reused within that search.
   `0` means “no current result”.
 - `indexOnPage` is a match ordinal, not a character offset. Character offsets
-  stay internal to the adapter so a future macOS implementation can use native
-  selection indices without changing the shell.
+  stay internal to the adapter so a native implementation can use selection
+  indices without changing the shell.
 - Context fields are the 64 code units before and after the match on the same
   page, clamped to the page text.
 - `maxResults` must be positive. The shell never sends an empty pattern or a
@@ -195,7 +193,7 @@ Notes:
 ### Adapter boundary
 
 Extend `PdfView` in `src/pdf_view.h` with default no-op/unsupported
-implementations so the macOS build is unaffected:
+implementations so adapters without search keep building:
 
 ```cpp
 virtual bool supportsTextSearch() const { return false; }
@@ -293,23 +291,19 @@ filtering within results without changing the adapter.
   - Find is enabled only for loaded tabs with `supportsTextSearch()`.
   - Find Next and Find Previous are enabled only when the find bar is visible
     with a non-empty query and at least one known result.
-  - `Ctrl+F` for Find on Linux (the macOS `Cmd+F` remains the Contents
-    fallback),
-  - standard next/previous shortcuts (`F3` / `Shift+F3` on Linux; the macOS
-    next/previous shortcuts are reserved for the future native implementation).
-- On Linux, remove the `Find in Contents…` menu action and its shortcut. Keep
-  `focusOutlineSearch()` as a programmatic method because existing macOS tests
-  call it directly.
-- On macOS, install only the `Find in Contents…` action and `Cmd+F` as the
-  temporary fallback. Do not install the full-text Find actions or their
-  shortcuts until `MacPdfView` supports search; this also avoids ambiguous
-  `Cmd+F` registrations.
+  - `Ctrl+F` on Linux and `Cmd+F` on macOS,
+  - standard next/previous shortcuts (`F3` / `Shift+F3` on Linux, `Cmd+G` /
+    `Cmd+Shift+G` on macOS).
+- Remove the `Find in Contents…` menu action and its shortcut on both
+  platforms. Keep `focusOutlineSearch()` as a programmatic method because
+  existing macOS tests call it directly.
+- Install the same full-text Find actions on both platforms so Cmd+F has one
+  owner.
 - Escape handling: the query field handles it directly; a tab-level shortcut
   handles it when the find bar is visible, guarded so Contents focus keeps its
   existing Escape behavior.
 - Opening and closing focus follow the existing macOS-safe
-  `focusControl`/`focusDocument` pattern, even though only Linux enables the
-  feature now.
+  `focusControl`/`focusDocument` pattern on both platforms.
 
 ## Linux implementation
 
@@ -421,31 +415,42 @@ Watch for PDFium lock contention between text extraction and page rendering;
 document measured behavior. Background searches in inactive tabs are allowed;
 the benchmark should cover rendering while another tab searches.
 
-## macOS accounting
+## macOS implementation
 
-This plan does not implement macOS search.
-
-- `MacPdfView` does not override search and therefore reports
-  `supportsTextSearch() == false`.
-- Shared UI builds on macOS; full-text Find actions are not installed and the
-  find bar stays hidden and is not constructed.
-- `Find in Contents…` and `Cmd+F` remain as the macOS fallback. Remove the
-  fallback when native search lands.
-- No PDFKit search session, highlight overlay, preview changes, or macOS search
-  tests are part of this work.
-- The adapter contract is deliberately platform-neutral so a future macOS
-  implementation can provide native `PDFSelection` results, stable IDs,
-  context, and cap handling without changing `SearchSession`, `FindBar`, or
-  `MainWindow`.
-- `focusOutlineSearch()` remains for existing tests; only its Linux menu and
-  shortcut entry are removed.
-- Product and platform docs explicitly state that full-text search is currently
-  Linux-only and that matching is per page.
+- `src/platform/macos/pdf_search.{h,mm}` adds `PdfTextSearch`, an Objective-C
+  driver that scans `PDFPage.string` page by page. Results are literal,
+  non-overlapping, and per page. It validates each match with
+  `selectionForRange:` against the page string and skips index-space
+  mismatches instead of painting the wrong location.
+- The driver runs on the GUI thread from a zero-delay single-shot timer with a
+  roughly 6 ms per-tick budget, so typing and scrolling stay responsive without
+  a separate PDFKit document or cross-thread selection objects.
+- Scan order is the requested origin page forward, then wrap. Result IDs start
+  at 1 and are stable for the search. The driver stores at most `maxResults`
+  `PDFSelection` objects and continues text-only scanning after the cap to
+  report exact `1000+` truncation.
+- A new search, `clearSearch`, a successful revision attach, or view destruction
+  cancels the driver, stops its timer, and drops its callbacks. Cancellation is
+  terminal and emits no further signals.
+- `MacPdfView` stores selections by ID and current result. `read_only_pdf_view`
+  paints all matches through `SearchHighlightOverlay` above PDFKit's page
+  layers; the current match uses a stronger system-orange highlight. The
+  overlay is rebuilt when the page layout or appearance changes.
+- `PreviewHost` mirrors search rectangles into its own layers so matches remain
+  visible over preview rasters during scrolling and zoom handoffs, then hands
+  back to the native overlay.
+- Highlight geometry for new batches is coalesced on a short timer to avoid
+  quadratic rectangle resolution on large documents. Changing the current match
+  recolors existing layers without resolving geometry again.
+- `setCurrentSearchResult(id, reveal)` scrolls the first match rectangle near
+  the viewport top-left and never records navigation history.
+- The shared `SearchSession`, `FindBar`, action gating, and history rules are
+  unchanged from Linux.
 
 ## Extensibility seams
 
-- **Regex later:** add `SearchMode::Regex` and `QRegularExpression` handling
-  inside the Linux worker; no adapter signature or shell changes.
+- **Regex later:** add `SearchMode::Regex` and regular-expression handling
+  inside each adapter's scan; no adapter signature or shell changes.
 - **Results tab later:** `SearchSession` already exposes the stable,
   document-ordered result set with context; a future panel can wrap it without
   touching adapters.
@@ -453,10 +458,10 @@ This plan does not implement macOS search.
   list in the shell; the adapter is not involved.
 - **More match options later:** add fields to `SearchRequest`; existing adapters
   can ignore unsupported options or report them.
-- **Platform parity later:** implement `startSearch`, `cancelSearch`,
-  `setCurrentSearchResult`, and `clearSearch` in `MacPdfView`, and return true
-  from `supportsTextSearch()`. Remove the macOS Contents fallback at the same
-  time.
+- **Additional platforms:** implement `startSearch`, `cancelSearch`,
+  `setCurrentSearchResult`, and `clearSearch`, and return true from
+  `supportsTextSearch()`. The PDFKit implementation is a reference for a
+  native driver with adapter-owned geometry.
 - **Cap policy:** lives in `SearchRequest`, so it can become a preference
   without changing the protocol.
 
@@ -502,12 +507,13 @@ New `search_session` unit suite (GUI-free):
 - failed state and terminal-signal handling,
 - clear/reset behavior.
 
-Linux-only find-bar and shell offscreen suite:
+Shared find-bar and shell offscreen suite (runs on Linux; the native macOS
+container cannot start under the offscreen platform):
 
 - the find bar is hidden and not constructed by default,
 - `Ctrl+F` opens it and captures the origin,
 - `Esc` closes it, clears highlights and status, and retains the query,
-- Contents filter remains click-only on Linux with no Find shortcut,
+- the Contents filter is click-only with no Find shortcut,
 - Find Next/Previous are disabled when the bar is hidden, the query is empty,
   or no result is known,
 - clearing the query cancels and clears,
@@ -545,32 +551,37 @@ the cap tests.
 
 ### macOS
 
-No new search tests. Existing interactive tests continue to build and run
-unchanged; `focusOutlineSearch()` keeps working programmatically, and the lazy
-find bar does not add `QLineEdit`/`QCheckBox` children to tabs that never open
-Find.
+- `macos_text_search` (CTest, GUI-free driver suite): literal results and
+  context, case mode and page ordinals, origin page and wrap, exactly 1000
+  versus truncated, and cancellation.
+- `text_search` (interactive `adapter_test`): native results, reveal without
+  history, successful-attach clearing, failed-attach preservation, Cmd+F focus
+  routing while PDFKit owns the responder, find-bar status and Next/Previous,
+  Escape behavior, and reopen-after-close.
+- Existing interactive tests continue to build and run unchanged;
+  `focusOutlineSearch()` keeps working programmatically, and the lazy find bar
+  does not add children to tabs that never open Find.
 
 ## Documentation updates
 
-- `docs/product/scope.md`: remove full-text search from out of scope; state
-  Linux-only availability, per-page matching, and the macOS gap; update `Ctrl+F`
-  and Contents wording for the macOS fallback.
+- `docs/product/scope.md`: state cross-platform availability, per-page
+  matching, and the platform shortcuts.
 - `docs/architecture/navigation.md`: find bar, hidden-by-default and lazy
   construction, auto-jump, origin, first-reveal history, cap, per-page matching,
-  Contents click-only on Linux, macOS Contents fallback.
+  Contents click-only on both platforms.
 - `docs/architecture/shell.md`: Find, Find Next, and Find Previous actions,
   platform installation/gating, and Find Next/Previous enablement rules.
 - `docs/architecture/overview.md`: `SearchRequest` and `SearchResult`,
-  `SearchSession`, `FindBar`, Linux worker threading, and private worker payload.
+  `SearchSession`, `FindBar`, the Linux worker, and the macOS driver.
 - `docs/architecture/linux/adapter.md`: scan-from-origin worker,
   `getAllText`/`getSelectionAtIndex`, exact cap detection, cancellation/join,
   per-page matching, Unicode/index-space handling, background searches,
   benchmark, and limits.
-- `docs/architecture/macos/adapter.md`: search not implemented,
-  `supportsTextSearch()` false, Contents fallback, future implementation note.
-- `docs/guides/testing.md`: `search_session` and Linux shell suites; no macOS
-  search suite.
-- `docs/CHANGELOG.md`: feature entry with Linux-only scope.
+- `docs/architecture/macos/adapter.md`: PDFKit driver, overlays, preview
+  mirroring, reveal, cancellation, and coalescing.
+- `docs/guides/testing.md`: `search_session`, Linux shell, macOS driver, and
+  interactive macOS search suites.
+- `docs/CHANGELOG.md`: feature entry with both platforms.
 
 ## Implementation phases
 
@@ -578,14 +589,14 @@ Find.
    - Search types, default `PdfView` search API, `supportsTextSearch()`,
      `SearchSession`.
    - `search_session` unit tests.
-   - Verify macOS still builds with no adapter changes.
+   - Verify both platform builds and the shared suites.
 
 2. **Shell UI and commands**
    - Lazy, hidden-by-default `FindBar`.
    - `TabController` session wiring, origin, Escape and focus, first-reveal
      history, revision reset.
-   - `MainWindow` Find, Find Next, and Find Previous actions; remove the Linux
-     Contents Find action and shortcut; keep the macOS fallback.
+   - `MainWindow` Find, Find Next, and Find Previous actions on both platforms;
+     remove the Contents Find action and shortcut.
    - Linux offscreen shell and find-bar tests.
 
 3. **Linux adapter**
@@ -594,24 +605,34 @@ Find.
    - Highlight painting, current match, reveal, successful-revision clearing.
    - Adapter and cap tests; large-document benchmark.
 
-4. **Hardening and documentation**
+4. **macOS adapter**
+   - PDFKit page-string scan with a per-tick timer, native selections, exact
+     cap, and cancellation.
+   - Native and preview highlight overlays, current-match reveal, and
+     successful-revision clearing.
+   - Driver and interactive adapter/shell tests.
+
+5. **Hardening and documentation**
    - Reload, duplicate/transfer, appearance and inverted checks, focus and
      Escape edge cases, Unicode/index-space checks.
    - Platform and architecture docs, CHANGELOG.
-   - Manual Linux checks on Wayland/X11, mixed DPI, and a large manual.
+   - Manual Linux checks on Wayland/X11 and mixed DPI; a large manual and
+     macOS visual checks.
 
 ## Risks and mitigations
 
-- **Linux-only parity gap:** explicitly documented; macOS does not install the
-  full-text UI and keeps the Contents fallback rather than presenting a broken
-  full-text find.
+- **PDFKit main-thread scanning:** `PDFPage.string` and selection creation run
+  on the GUI thread. The timer budget bounds each tick; a page with unusually
+  expensive text extraction can still cost more than one budget unit. Large
+  manuals stay responsive because work is incremental and cancellable between
+  pages and matches.
 - **PDFium lock contention:** text extraction may briefly compete with
   rendering, especially for searches in inactive tabs. Measure, keep the cap,
   and cancel between pages/matches; if measurements show unacceptable stalls,
   cancel on tab deactivation as a follow-up.
 - **Streaming navigation semantics:** results arrive incrementally and auto-jump
-  uses the first qualifying result received. Document this clearly; Linux emits
-  in scan order so the visible behavior is document-first.
+  uses the first qualifying result received. Document this clearly; both
+  adapters emit in scan order so the visible behavior is document-first.
 - **Cap bias and tail cost:** scan from the reading position and wrap so the
   cap favors nearby matches. Detecting exact `1000+` requires a text-only scan
   after the cap when no extra match exists; measure that tail.

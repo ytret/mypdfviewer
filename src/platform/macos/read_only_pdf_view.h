@@ -45,6 +45,11 @@
 @property(atomic) BOOL invertPageColors;
 // Re-resolves the selection highlight after the page polarity changed.
 - (void)invertPageColorsDidChange;
+// Full-text search matches, owned by the adapter. All matches are tinted; the
+// current one is stronger. Removed by passing an empty array.
+- (void)setSearchHighlights:(NSArray<PDFSelection *> *)selections
+                    current:(PDFSelection *)current;
+- (void)setCurrentSearchHighlight:(PDFSelection *)current;
 - (void)drawPage:(PDFPage *)page toBitmapContext:(CGContextRef)context;
 - (BOOL)usesBrowseTool;
 - (void)setPointerTool:(PointerTool)tool;

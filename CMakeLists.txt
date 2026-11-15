@@ -28,6 +28,8 @@ if(APPLE)
         src/platform/macos/outline_index.mm src/platform/macos/outline_index.h
         src/platform/macos/pdf_view_input.mm
         src/platform/macos/pdf_view_preview.mm
+        src/platform/macos/pdf_view_search.mm
+        src/platform/macos/pdf_search.mm src/platform/macos/pdf_search.h
         src/platform/macos/pdf_readiness.mm src/platform/macos/scroll_session.cpp
         src/platform/macos/read_only_pdf_document.mm src/platform/macos/read_only_pdf_document.h
         src/platform/macos/page_raster_source.mm src/platform/macos/page_raster_source.h

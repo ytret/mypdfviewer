@@ -53,6 +53,17 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     page.contents = raster.pixels;
 }
 
+// One mirrored search rectangle in page-relative coordinates. Keeping the
+// current flag here lets one layer pass pick normal and current colors.
+@interface PdfSearchRect : NSObject
+@property(nonatomic) NSRect rect;
+@property(nonatomic) BOOL current;
+@property(nonatomic, strong) PDFSelection *selection;
+@end
+
+@implementation PdfSearchRect
+@end
+
 // Independent of PDFKit's private page-layer tree. All layer/cache work is
 // main-thread only.
 @implementation PreviewHost {
@@ -80,6 +91,9 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
     NSMutableDictionary<NSNumber *, NSMutableArray<NSValue *> *>
         *_selectionRects;
     NSMutableDictionary<NSNumber *, NSArray<CALayer *> *> *_selectionLayers;
+    NSMutableDictionary<NSNumber *, NSMutableArray<PdfSearchRect *> *>
+        *_searchRects;
+    NSMutableDictionary<NSNumber *, NSArray<CALayer *> *> *_searchLayers;
     BOOL _inverted;
     dispatch_source_t _memoryPressure;
 }
@@ -98,6 +112,8 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         _tileWanted = [NSMutableDictionary new];
         _selectionRects = [NSMutableDictionary new];
         _selectionLayers = [NSMutableDictionary new];
+        _searchRects = [NSMutableDictionary new];
+        _searchLayers = [NSMutableDictionary new];
         _memoryPressure = dispatch_source_create(
             DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
             DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
@@ -154,6 +170,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         [self dropTilesForPage:index];
     [_tiles removeAllObjects];
     [_tileWanted removeAllObjects];
+    [self updateSearchLayers];
 }
 // Store each line separately so multiline selections do not fill the space
 // between lines or columns. PDFView's conversion handles crop boxes and page
@@ -190,6 +207,62 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         }
     }
     [self updateSelectionLayers];
+    [self updateSearchLayers];
+    [CATransaction commit];
+}
+- (void)updateSearchHighlightsFromView:(PDFView *)view
+                            selections:(NSArray<PDFSelection *> *)selections
+                               current:(PDFSelection *)current {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSArray<CALayer *> *layers in _searchLayers.allValues)
+        for (CALayer *layer in layers)
+            [layer removeFromSuperlayer];
+    [_searchLayers removeAllObjects];
+    [_searchRects removeAllObjects];
+    for (PDFSelection *highlight in selections) {
+        const BOOL isCurrent = highlight == current;
+
+        for (PDFSelection *line in highlight.selectionsByLine) {
+            for (PDFPage *page in line.pages) {
+                const NSRect paper =
+                    [view convertRect:[page boundsForBox:view.displayBox]
+                             fromPage:page];
+                const NSRect selected = NSIntersectionRect(
+                    paper, [view convertRect:[line boundsForPage:page]
+                                    fromPage:page]);
+
+                if (NSIsEmptyRect(paper) || NSIsEmptyRect(selected)) continue;
+                const NSRect normalized = NSMakeRect(
+                    (NSMinX(selected) - NSMinX(paper)) / NSWidth(paper),
+                    (view.isFlipped ? NSMinY(selected) - NSMinY(paper)
+                                    : NSMaxY(paper) - NSMaxY(selected)) /
+                        NSHeight(paper),
+                    NSWidth(selected) / NSWidth(paper),
+                    NSHeight(selected) / NSHeight(paper));
+                NSNumber *index = @([view.document indexForPage:page]);
+
+                if (!_searchRects[index])
+                    _searchRects[index] = [NSMutableArray new];
+                PdfSearchRect *item = [PdfSearchRect new];
+
+                item.rect = normalized;
+                item.current = isCurrent;
+                item.selection = highlight;
+                [_searchRects[index] addObject:item];
+            }
+        }
+    }
+    [self updateSearchLayers];
+    [CATransaction commit];
+}
+- (void)setCurrentSearchHighlight:(PDFSelection *)current {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSMutableArray<PdfSearchRect *> *rects in _searchRects.allValues)
+        for (PdfSearchRect *item in rects)
+            item.current = item.selection == current;
+    [self updateSearchLayers];
     [CATransaction commit];
 }
 - (void)updateSelectionLayers {
@@ -234,6 +307,52 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
                              rect.size.height * page.size.height);
               layers[i].backgroundColor = color.CGColor;
               layers[i].compositingFilter = blend;
+          }
+      }
+    }];
+}
+- (void)updateSearchLayers {
+    if (!_searchRects.count && !_searchLayers.count) return;
+    for (NSNumber *index in _searchLayers.allKeys) {
+        if (_pages[index]) continue;
+        for (CALayer *layer in _searchLayers[index])
+            [layer removeFromSuperlayer];
+        [_searchLayers removeObjectForKey:index];
+    }
+    NSAppearance *appearance = self.effectiveAppearance;
+    NSColor *normalColor = searchHighlightColor(NO, appearance);
+    NSColor *currentColor = searchHighlightColor(YES, appearance);
+
+    [appearance performAsCurrentDrawingAppearance:^{
+      for (NSNumber *index in self->_pages) {
+          NSArray<PdfSearchRect *> *rects = self->_searchRects[index];
+          if (!rects.count) continue;
+          NSArray<CALayer *> *layers = self->_searchLayers[index];
+          if (layers.count != rects.count) {
+              for (CALayer *layer in layers)
+                  [layer removeFromSuperlayer];
+              NSMutableArray<CALayer *> *created = [NSMutableArray new];
+              for (NSUInteger i = 0; i < rects.count; ++i) {
+                  CALayer *layer = [CALayer layer];
+                  // Above page rasters, tiles, and selection highlights.
+                  layer.name = @"SearchHighlight";
+                  layer.zPosition = 3;
+                  [self.layer addSublayer:layer];
+                  [created addObject:layer];
+              }
+              self->_searchLayers[index] = created;
+              layers = created;
+          }
+          const CGRect page = self->_pages[index].frame;
+          for (NSUInteger i = 0; i < rects.count; ++i) {
+              const NSRect rect = rects[i].rect;
+              layers[i].frame =
+                  CGRectMake(page.origin.x + rect.origin.x * page.size.width,
+                             page.origin.y + rect.origin.y * page.size.height,
+                             rect.size.width * page.size.width,
+                             rect.size.height * page.size.height);
+              layers[i].backgroundColor =
+                  (rects[i].current ? currentColor : normalColor).CGColor;
           }
       }
     }];
@@ -600,6 +719,7 @@ static void installPreviewRaster(CALayer *page, NativePageImage *raster) {
         if (!raster && !page.contents) [missing addObject:index];
     }
     [self updateSelectionLayers];
+    [self updateSearchLayers];
     [self setHandoffFailed:_failed];
     [CATransaction commit];
     NSString *signature =
