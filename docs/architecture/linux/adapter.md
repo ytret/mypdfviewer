@@ -157,7 +157,10 @@ the view attaching that revision reuses the measurements instead of measuring
 again. The handoff is keyed by the prepared revision object, holds nothing but
 page sizes, and is never used for another revision; the view measures its pages
 itself when no prepared entry matches. Outline destinations also reuse the
-measured sizes instead of querying each destination page again.
+measured sizes instead of querying each destination page again. Loading,
+measurement, and outline extraction live in
+`src/platform/linux/pdf_document.cpp` behind `pdf_document.h`, so the view in
+`pdf_view.cpp` only sees prepared revisions.
 
 On the 16,825-page, 155 MiB ARM manual with the byte cache warm, Arch Linux
 RelWithDebInfo, Qt 6.12.0, offscreen platform, and a session saved at page 3131:

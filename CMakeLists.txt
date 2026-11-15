@@ -43,7 +43,9 @@ if(APPLE)
     set(APPLICATION_EVENTS src/platform/macos/application_events.mm)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
-    set(PLATFORM_SOURCES src/platform/linux/pdf_view.cpp)
+    set(PLATFORM_SOURCES src/platform/linux/pdf_view.cpp
+                         src/platform/linux/pdf_document.cpp
+                         src/platform/linux/pdf_document.h)
     set(APPLICATION_EVENTS src/platform/linux/application_events.cpp)
 else()
     message(FATAL_ERROR "Supported platforms are macOS and Linux")
@@ -92,6 +94,7 @@ add_library(reader_shell STATIC
     src/ui/outline_tree.cpp src/ui/outline_tree.h
     src/ui/find_bar.cpp src/ui/find_bar.h
     src/ui/tab_controller.cpp src/ui/tab_controller.h
+    src/ui/tab_find.cpp src/ui/tab_outline.cpp src/ui/tab_reading.cpp
     src/main_window.cpp src/main_window.h
     src/app/window_preparation.cpp src/app/window_preparation.h
     ${APPLICATION_EVENTS}

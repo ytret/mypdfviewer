@@ -52,7 +52,7 @@ includes platform headers. `src/pdf_view.h` is the only abstract interface, and
 | --- | --- | --- |
 | ApplicationController | `src/app/` | Own windows, route every open, duplicate and transfer tabs, remember resume owners, checkpoint and restore sessions, own the fallback menu, the Settings window, and application lifecycle events. |
 | MainWindow | `src/main_window.cpp` | Present tabs, menus, toolbar, and Contents for one window; bind controls only to the active tab. |
-| TabController | `src/ui/tab_controller.cpp` | Own one reading state, its adapter view, history, appearance override, Contents filter and expansion, status messages, and reload banner. |
+| TabController | `src/ui/tab_controller.cpp`, `tab_find.cpp`, `tab_outline.cpp`, `tab_reading.cpp` | Own one reading state, its adapter view, history, appearance override, Contents filter and expansion, status messages, and reload banner. |
 | DocumentRegistry | `src/documents/` | Identify files, own document records and immutable revisions, coordinate loads and reload transactions, watch files, retry failures. |
 | PdfDocument / PdfRevision | `src/documents/pdf_document.h` | Immutable PDF bytes plus revision-local page labels and outline; `PdfRevision` is a shared `const` pointer. |
 | OutlineModel | `src/navigation/outline_model.*` | One outline tree per revision, indexed for display and lookup. |
