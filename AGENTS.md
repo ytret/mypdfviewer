@@ -58,7 +58,9 @@ select placement with `MYPDFVIEWER_TEST_SCREEN`. Use
 `adapter_test --list-test-screens` for identifiers. Native tests require an
 active GUI session and can steal focus; avoid screen corners when moving the
 physical pointer because they may trigger hot corners. Linux adapter tests run
-offscreen through CTest. No numeric coverage threshold is configured.
+offscreen through CTest; its opt-in large-document benchmarks are described in
+`docs/architecture/linux/adapter.md`. No numeric coverage threshold is
+configured.
 
 ## Commit Guidelines
 

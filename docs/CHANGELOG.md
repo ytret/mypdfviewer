@@ -27,6 +27,10 @@ plans, specifications, and acceptance records are preserved in git history.
 - Faster Contents expansion, collapse, and restoration; a saved expansion state
   no longer slows macOS document opening. See
   [opening](architecture/macos/opening.md).
+- Linux opens large PDFs about four times faster: page sizes measured during
+  metadata preparation are reused by the view, and the outline no longer
+  re-walks the page tree for every entry. See
+  [linux adapter](architecture/linux/adapter.md).
 - Smoother and sharper zooming: interactive wheel zoom, zoom previews, and
   preview-to-native handoffs. See [rendering](architecture/macos/rendering.md).
 

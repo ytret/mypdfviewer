@@ -40,6 +40,45 @@ QString loadError(const LoadedPdf &pdf) {
     return "Qt PDF could not load this file as a PDF.";
 }
 
+QVector<QSizeF> measurePageSizes(const LoadedPdf &pdf) {
+    const int count = pdf.document.pageCount();
+    QVector<QSizeF> sizes;
+    sizes.reserve(count);
+    for (int page = 0; page < count; ++page)
+        sizes.append(pdf.document.pagePointSize(page));
+
+    return sizes;
+}
+
+// PDFium resolves each outline destination by searching its page list, and
+// that list only fills in as page dictionaries are parsed. On a large manual
+// the bookmark model therefore spends many seconds re-walking the page tree
+// unless every page has been measured once beforehand. Metadata preparation
+// now measures the pages first, and the view that attaches the prepared
+// revision reuses those measurements instead of parsing every page
+// dictionary a second time.
+//
+// The entry is keyed by the prepared revision itself, so another revision can
+// never inherit stale geometry, and it holds only page sizes. Metadata
+// preparation and attachment both run on the GUI thread.
+struct PreparedPageSizes {
+    std::weak_ptr<const PdfDocument> revision;
+    QVector<QSizeF> sizes;
+};
+std::optional<PreparedPageSizes> preparedPageSizes;
+
+QVector<QSizeF> preparedPageSizesFor(const PdfRevision &revision) {
+    if (!preparedPageSizes) return {};
+    if (preparedPageSizes->revision.expired()) {
+        preparedPageSizes.reset();
+        return {};
+    }
+    if (preparedPageSizes->revision.lock() != revision) return {};
+
+    // QVector copies share data, so repeated attachments are cheap.
+    return preparedPageSizes->sizes;
+}
+
 struct RenderedPage {
     QImage image;
     QSize pixels;
@@ -92,6 +131,14 @@ class LinuxPdfView final : public PdfView {
             return false;
         }
 
+        auto sizes = preparedPageSizesFor(revision);
+        if (sizes.size() != revision->pageCount())
+            sizes = measurePageSizes(*candidate);
+        if (sizes.size() != revision->pageCount()) {
+            error = "Qt PDF reports inconsistent page geometry.";
+            return false;
+        }
+
         revision_ = std::move(revision);
         pdf_ = std::move(candidate);
         clearGestureZoom();
@@ -101,16 +148,13 @@ class LinuxPdfView final : public PdfView {
         selectionPage_ = -1;
         images_.clear();
 
-        // PDFium page-size queries can parse page dictionaries. Do that once
-        // per revision, never while resizing or painting a large document.
-        pageSizes_.clear();
+        // Page sizes are measured once while the revision is prepared, so
+        // layout, resizing, and painting never query PDFium for them.
+        pageSizes_ = std::move(sizes);
         pageHeights_ = {0};
         maxPageWidth_ = 0;
-        pageSizes_.reserve(pageCount());
         pageHeights_.reserve(pageCount() + 1);
-        for (int page = 0; page < pageCount(); ++page) {
-            const auto size = pdf_->document.pagePointSize(page);
-            pageSizes_.append(size);
+        for (const auto &size : pageSizes_) {
             pageHeights_.append(pageHeights_.last() + size.height());
             maxPageWidth_ = std::max(maxPageWidth_, size.width());
         }
@@ -656,6 +700,10 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
         return {};
     }
 
+    // Measure every page before extracting the outline: PDFium resolves each
+    // outline destination through its page list, which stays incomplete until
+    // the page dictionaries have been parsed.
+    auto sizes = measurePageSizes(pdf);
     QVector<QString> labels;
     for (int i = 0; i < pdf.document.pageCount(); ++i)
         labels.append(pdf.document.pageLabel(i));
@@ -675,8 +723,8 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
             };
             const int page = data(QPdfBookmarkModel::Role::Page).toInt();
             std::optional<Destination> destination;
-            if (page >= 0 && page < pdf.document.pageCount()) {
-                const auto size = pdf.document.pagePointSize(page);
+            if (page >= 0 && page < sizes.size()) {
+                const auto size = sizes[page];
                 const auto location =
                     data(QPdfBookmarkModel::Role::Location).toPointF();
                 destination = Destination{{page,
@@ -696,8 +744,12 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
         return nodes;
     };
 
-    return std::make_shared<const PdfDocument>(
-        revision, std::move(bytes), std::move(labels), extract(extract, {}, 0));
+    auto outline = extract(extract, {}, 0);
+    auto prepared = std::make_shared<const PdfDocument>(
+        revision, std::move(bytes), std::move(labels), std::move(outline));
+    preparedPageSizes = PreparedPageSizes{prepared, std::move(sizes)};
+
+    return prepared;
 }
 
 std::unique_ptr<PdfView> createPdfView() {

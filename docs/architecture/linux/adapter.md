@@ -17,9 +17,10 @@ application.
 
 Each revision is parsed from an immutable in-memory snapshot, and the Qt PDF
 document keeps its backing buffer alive for its lifetime. Metadata extraction
-includes page labels and a nested bookmark outline. A replacement is parsed and
-validated before it is attached, so failed attachments and invalid reloads
-preserve the previous revision. No PDF bytes are written back to disk.
+includes page labels, page sizes, and a nested bookmark outline. A replacement
+is parsed and validated before it is attached, so failed attachments and
+invalid reloads preserve the previous revision. No PDF bytes are written back
+to disk.
 
 ## Viewport and rendering
 
@@ -88,8 +89,61 @@ colored content, and an internal link. Tests exercise metadata, rendered pixels,
 selection and clipboard, normalized restoration and resizing, latest-request
 navigation, invalid revisions, and shell reload recovery. Resize regressions
 compare the refined page image with a freshly rendered view and check anchor
-preservation across mixed portrait/landscape pages in all zoom modes. The shared
-storage and navigation suites also run on Linux; no macOS SDK is needed.
+preservation across mixed portrait/landscape pages in all zoom modes.
+`preparedGeometryHandoff` checks that the page sizes measured while preparing a
+revision are reused for its views and never leak into another revision. The
+shared storage and navigation suites also run on Linux; no macOS SDK is needed.
+
+## Large-document opening
+
+Measuring every page and reading the outline both need each page dictionary,
+and PDFium has no bulk API for either. Two costs made large documents slow to
+open:
+
+- `QPdfBookmarkModel::setDocument` resolves each destination by page object
+  number. PDFium searches its page list for that number, and the list only fills
+  in as page dictionaries are parsed, so an unmeasured document re-walked the
+  whole page tree once per outline entry. On the ARM manual that was 14.5 s of
+  the 18.5 s open.
+- Metadata preparation and `attachRevision` each parsed the revision and
+  measured every page, so the page dictionaries were prepared twice.
+
+Metadata preparation now measures the pages before extracting the outline, and
+the view attaching that revision reuses the measurements instead of measuring
+again. The handoff is keyed by the prepared revision object, holds nothing but
+page sizes, and is never used for another revision; the view measures its pages
+itself when no prepared entry matches. Outline destinations also reuse the
+measured sizes instead of querying each destination page again.
+
+On the 16,825-page, 155 MiB ARM manual with the byte cache warm, Arch Linux
+RelWithDebInfo, Qt 6.12.0, offscreen platform, and a session saved at page 3131:
+
+| Opening | Before | After |
+| --- | ---: | ---: |
+| Fresh tab (`openFile`) | 18.4–18.6 s | 4.5–4.6 s |
+| Restored session | 18.6–18.7 s | 4.3–4.6 s |
+
+After the change the remaining time is 3.2 s of first-touch page-dictionary
+parses, 0.7 s of parsing the snapshot twice, 0.3 s of outline extraction, 0.3 s
+of releasing the prepared document, and about 20 ms of byte reading. Sharing
+that document with the attaching view would save the second parse and the
+release, about 0.6 s, but it would keep a native document alive across
+revisions; it is left out until that lifetime cost is acceptable.
+
+The opt-in benchmark reports opening time from `openFile` (or a restored
+session) to adapter readiness and first paint:
+
+```sh
+QT_QPA_PLATFORM=offscreen \
+  MYPDFVIEWER_BENCHMARK_PDF=/path/to/large.pdf \
+  MYPDFVIEWER_BENCHMARK_STATE=/path/to/state-directory-copy \
+  ./build-arch/linux_adapter_test largeDocumentOpenBenchmark
+```
+
+It is skipped unless `MYPDFVIEWER_BENCHMARK_PDF` is set, and the restored
+session round runs only when a state directory is supplied. That directory is
+copied into a temporary location first, so a live session directory is only
+read.
 
 ## Large-document resize benchmark
 

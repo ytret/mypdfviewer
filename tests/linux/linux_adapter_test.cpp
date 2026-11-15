@@ -9,6 +9,7 @@
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QSplitter>
@@ -70,6 +71,20 @@ bool writePdf(const QString &path, const QByteArray &bytes) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
 }
+bool copyTree(const QString &from, const QString &to) {
+    QDir source(from);
+    if (!source.exists() || !QDir().mkpath(to)) return false;
+    for (const auto &entry : source.entryInfoList(QDir::Dirs | QDir::Files |
+                                                  QDir::NoDotAndDotDot)) {
+        const auto target = to + '/' + entry.fileName();
+        if (entry.isDir()) {
+            if (!copyTree(entry.filePath(), target)) return false;
+        } else if (!QFile::copy(entry.filePath(), target)) {
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 class LinuxAdapterTest : public QObject {
@@ -106,6 +121,51 @@ class LinuxAdapterTest : public QObject {
 
         QVERIFY(!view->navigate({{3, {}}, {}}));
         QVERIFY(!view->navigate({{-1, {}}, {}}));
+    }
+    void preparedGeometryHandoff() {
+        QString error;
+        // Mixed sizes: page two is landscape. Its measurements are handed to
+        // the view that attaches this revision.
+        const auto mixed = preparePdfDocumentBytes(fixture(true), 60, error);
+        QVERIFY2(mixed, qPrintable(error));
+
+        auto prepared = createPdfView();
+        prepared->resize(640, 480);
+        QVERIFY(prepared->attachRevision(mixed, error));
+        prepared->show();
+        auto *preparedArea = prepared->findChild<QAbstractScrollArea *>();
+        QVERIFY(preparedArea);
+        QTest::qWait(20);
+        const int mixedHeight = preparedArea->verticalScrollBar()->maximum();
+        const int mixedWidth = preparedArea->horizontalScrollBar()->maximum();
+        QVERIFY(mixedHeight > 0);
+
+        // A portrait revision attached without being prepared must measure
+        // its own pages rather than inherit the prepared landscape geometry.
+        const auto portrait = std::make_shared<const PdfDocument>(
+            61, fixture(), QVector<QString>{"1", "2", "3"},
+            QVector<OutlineNode>{});
+        auto measured = createPdfView();
+        measured->resize(640, 480);
+        QVERIFY(measured->attachRevision(portrait, error));
+        measured->show();
+        auto *measuredArea = measured->findChild<QAbstractScrollArea *>();
+        QVERIFY(measuredArea);
+        QTest::qWait(20);
+        QVERIFY(measuredArea->verticalScrollBar()->maximum() != mixedHeight ||
+                measuredArea->horizontalScrollBar()->maximum() != mixedWidth);
+
+        // Restoring the prepared revision still reuses the same measurements,
+        // including for a second view of the same revision.
+        auto again = createPdfView();
+        again->resize(640, 480);
+        QVERIFY(again->attachRevision(mixed, error));
+        again->show();
+        auto *againArea = again->findChild<QAbstractScrollArea *>();
+        QVERIFY(againArea);
+        QTest::qWait(20);
+        QCOMPARE(againArea->verticalScrollBar()->maximum(), mixedHeight);
+        QCOMPARE(againArea->horizontalScrollBar()->maximum(), mixedWidth);
     }
     void readingAndRendering() {
         QString error;
@@ -337,6 +397,58 @@ class LinuxAdapterTest : public QObject {
                      std::min(5000, view->pageCount() - 1));
             QVERIFY(std::abs(view->captureState().anchor.position.y() - .2) <
                     .01);
+        }
+    }
+    void largeDocumentOpenBenchmark() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_PDF");
+
+        if (path.isEmpty())
+            QSKIP("Set MYPDFVIEWER_BENCHMARK_PDF for the optional "
+                  "real-document opening benchmark.");
+
+        const auto stateSource =
+            qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_STATE");
+        for (const bool restore : {false, true}) {
+            if (restore && stateSource.isEmpty()) continue;
+
+            QTemporaryDir temp;
+            QVERIFY(temp.isValid());
+            const auto state = temp.filePath("state");
+            if (restore) QVERIFY(copyTree(stateSource, state));
+
+            QElapsedTimer timer;
+            timer.start();
+            ApplicationController app;
+            app.startPersistence(state);
+            TabController *tab = nullptr;
+            qint64 opened = -1;
+            if (!restore) {
+                tab = app.openFile(path);
+                opened = timer.elapsed();
+            } else {
+                const auto expected = QFileInfo(path).canonicalFilePath();
+                for (auto *window : app.windows())
+                    for (auto *candidate : window->tabs())
+                        if (candidate->isLoaded() &&
+                            candidate->document()->path == expected)
+                            tab = candidate;
+            }
+            QVERIFY(tab);
+            QVERIFY2(tab->isLoaded(), qPrintable(tab->error()));
+            const qint64 ready = timer.elapsed();
+            MainWindow *window = app.windowFor(tab);
+            if (!window) window = app.windows().value(0);
+            QVERIFY(window);
+            window->show();
+            auto *view = tab->findChild<PdfView *>();
+            QVERIFY(view);
+            view->grab();
+            const qint64 painted = timer.elapsed();
+            qInfo() << (restore ? "restored session" : "fresh open") << "pages"
+                    << view->pageCount() << "open ms" << opened << "ready ms"
+                    << ready << "first paint ms" << painted;
+            window->hide();
+            QCoreApplication::processEvents();
         }
     }
     void reloadAndShell() {
