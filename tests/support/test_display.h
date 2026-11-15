@@ -32,7 +32,7 @@ QPoint qtPointFromScreenPoint(double x, double y);
 
 // Presentation hook installed through window_preparation. It is deliberately
 // lenient about a window's initial production size; the test-specific helpers
-// below report an unsuitable display for required fixture geometry.
+// below skip a fixture that cannot fit the selected display.
 void prepareTestWindowForShow(QWidget *window);
 
 // Place a required fixture before its first presentation or after a move back

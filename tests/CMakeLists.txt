@@ -82,6 +82,9 @@ if(APPLE)
     # sources include the shared headers by bare name.
     target_include_directories(adapter_test PRIVATE ${TEST_SUPPORT_DIR})
     target_compile_options(adapter_test PRIVATE -fobjc-arc -Wall -Wextra)
+    # Fixture helpers skip tests from nested helpers, where QSKIP would only
+    # return to its caller. Throwing instead abandons the test function.
+    target_compile_definitions(adapter_test PRIVATE QTEST_THROW_ON_SKIP)
     target_link_libraries(adapter_test PRIVATE reader_shell Qt6::Test
         "-framework ScreenCaptureKit" "-framework CoreMedia"
         "-framework CoreVideo")

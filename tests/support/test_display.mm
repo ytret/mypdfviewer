@@ -21,7 +21,6 @@ namespace adapter_test {
 namespace {
 constexpr int placementMargin = 32;
 constexpr auto placedProperty = "_mypdfviewer_test_window_placed";
-constexpr auto unsuitableProperty = "_mypdfviewer_unsuitable_display_reported";
 
 struct DisplayInfo {
     NSScreen *native = nil;
@@ -138,13 +137,14 @@ void noteDisplayRemoval() {
                  __FILE__, __LINE__);
 }
 
-void reportUnsuitable(QWidget *window, QSize required, const QRect &available) {
-    if (window->property(unsuitableProperty).toBool()) return;
-
-    window->setProperty(unsuitableProperty, true);
+// Abandon a test whose fixture cannot fit the selected display. QSKIP alone
+// would only return to its caller, so the adapter test target enables
+// QTEST_THROW_ON_SKIP and the skip unwinds the whole test function.
+void skipUnsuitable(QWidget *window, QSize required, const QRect &available) {
     const QString message =
         QStringLiteral("%1 requires %2x%3 but the selected display %4 only "
-                       "has %5x%6 available")
+                       "has %5x%6 available; use a larger display or "
+                       "MYPDFVIEWER_TEST_SCREEN")
             .arg(window->windowTitle().isEmpty()
                      ? QString::fromLatin1(window->metaObject()->className())
                      : window->windowTitle())
@@ -154,7 +154,7 @@ void reportUnsuitable(QWidget *window, QSize required, const QRect &available) {
             .arg(available.width())
             .arg(available.height());
 
-    QTest::qFail(qPrintable(message), __FILE__, __LINE__);
+    QSKIP(qPrintable(message));
 }
 
 void moveFrameTo(QWidget *window, QPoint frameTopLeft) {
@@ -184,7 +184,7 @@ void placeWindow(QWidget *window, bool strict, bool center) {
     const bool fitsDisplay = frame.width() <= available.width() &&
                              frame.height() <= available.height();
     if (!fitsDisplay && strict) {
-        reportUnsuitable(window, frame, available);
+        skipUnsuitable(window, frame, available);
         return;
     }
     const bool fitsMargin =

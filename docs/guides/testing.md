@@ -142,9 +142,11 @@ An explicitly selected display that is unavailable or ambiguous fails before
 test windows open; the harness never silently substitutes another display. It
 also fails if the selected display is disconnected during a run rather than
 continuing on another monitor. Fixture sizes are retained where they fit. A
-fixture whose required geometry does not fit the selected display is reported as
-an unsuitable display; run cases that request large fixtures on the external
-display when the built-in display's available geometry is smaller.
+fixture whose required geometry does not fit the selected display is skipped
+with the required and available sizes in its message, so run cases that request
+large fixtures on the external display when the built-in display's available
+geometry is smaller. A skipped case does not hide a regression: the same test
+runs the fixture at its full size on a display that fits it.
 
 The harness centers each window inside the selected display's available area so
 windows and pointer targets stay away from screen corners. Application windows,
