@@ -1,10 +1,10 @@
 #include "navigation/outline_model.h"
 #include "outline_tree.h"
+#include "pdf_file_dialog.h"
 #include "pdf_view.h"
 #include "tab_controller.h"
 #include <QApplication>
 #include <QCheckBox>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -643,8 +643,8 @@ void TabController::applyAppearance() {
          qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark));
 }
 void TabController::locate() {
-    const auto path = QFileDialog::getOpenFileName(
-        this, "Locate PDF", document_->path, "PDF files (*.pdf)");
+    const auto path =
+        pdf_dialogs::choosePdf(this, "Locate PDF", document_->path);
 
     if (!path.isEmpty()) registry_.relocate(document_, path);
 }

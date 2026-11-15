@@ -2,6 +2,7 @@
 #include "main_window.h"
 #include "pdf_view.h"
 #include "platform/application_events.h"
+#include "ui/pdf_file_dialog.h"
 #include "ui/tab_controller.h"
 
 #include <QAction>
@@ -10,7 +11,6 @@
 #include <QCloseEvent>
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
@@ -420,8 +420,7 @@ void MainWindow::openDroppedFiles(const QStringList &paths) {
 }
 
 void MainWindow::openDialog() {
-    const auto paths = QFileDialog::getOpenFileNames(this, "Open PDFs", {},
-                                                     "PDF files (*.pdf)");
+    const auto paths = pdf_dialogs::choosePdfs(this, "Open PDFs");
     for (const auto &path : paths)
         openFile(path);
 }

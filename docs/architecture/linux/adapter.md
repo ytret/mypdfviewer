@@ -55,6 +55,10 @@ adapter's inversion flag.
 - External URL links are ignored. Forms and annotations have no editing UI.
 - Linux uses the desktop's Qt font and application menus. Per-document reading
   state remains available when a PDF is reopened later.
+- The Open dialogs and Locate use a `QFileDialog` instance through
+  `src/ui/pdf_file_dialog.h`. Qt's `getOpenFile*` convenience functions restrict
+  the platform dialog to the local file scheme, which makes KDE's dialog drop
+  the Trash, Network, and Recent places and enlarge every Places icon.
 
 The installed desktop entry accepts multiple local PDF paths and advertises
 `application/pdf`; it does not override the user's default PDF application.

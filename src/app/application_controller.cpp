@@ -2,11 +2,11 @@
 #include "build_info.h"
 #include "main_window.h"
 #include "platform/application_events.h"
+#include "ui/pdf_file_dialog.h"
 #include "ui/settings_window.h"
 #include "ui/tab_controller.h"
 #include "window_preparation.h"
 #include <QApplication>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QMenuBar>
@@ -298,8 +298,7 @@ void ApplicationController::reopen() {
 }
 
 void ApplicationController::openDialog() {
-    const auto paths = QFileDialog::getOpenFileNames(
-        preferredWindow(), "Open PDFs", {}, "PDF files (*.pdf)");
+    const auto paths = pdf_dialogs::choosePdfs(preferredWindow(), "Open PDFs");
     for (const auto &path : paths)
         openFile(path);
 }
