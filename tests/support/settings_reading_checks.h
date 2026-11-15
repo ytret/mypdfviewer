@@ -34,6 +34,9 @@ inline void checkSettingsReading(const QByteArray &pdf) {
             QTRY_COMPARE(source->captureState().anchor.page, 1);
             const auto sourceId = source->id();
             auto *window = app->windowFor(source);
+            // Keep the saved geometry inside the offscreen platform's 800x800
+            // screen so restoring it is not clamped to a different size.
+            window->resize(700, 480);
             const auto windowId = window->id();
             const auto geometry = window->geometry();
             AppSettings settings;

@@ -448,7 +448,7 @@ class SettingsTest : public QObject {
                     ++count;
                     QCOMPARE(action->menuRole(), QAction::PreferencesRole);
                     QCOMPARE(action->shortcut(),
-                             QKeySequence(QKeySequence::Preferences));
+                             ApplicationController::settingsShortcut());
                     action->trigger();
                     QVERIFY(settingsWindow()->isVisible());
                 }
@@ -461,7 +461,7 @@ class SettingsTest : public QObject {
         settingsWindow()->close();
         window->activateWindow();
         QTRY_VERIFY(window->isActiveWindow());
-        QTest::keySequence(window, QKeySequence(QKeySequence::Preferences));
+        QTest::keySequence(window, ApplicationController::settingsShortcut());
         QTRY_VERIFY(settingsWindow()->isVisible());
 #endif
     }

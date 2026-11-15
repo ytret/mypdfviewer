@@ -481,10 +481,20 @@ void ApplicationController::startPersistence(const QString &directory) {
     stateChanged();
 }
 
+QKeySequence ApplicationController::settingsShortcut() {
+#ifdef Q_OS_MACOS
+    return QKeySequence(QKeySequence::Preferences);
+#else
+    const auto preferences = QKeySequence(QKeySequence::Preferences);
+    return preferences.isEmpty() ? QKeySequence(Qt::CTRL | Qt::Key_Comma)
+                                 : preferences;
+#endif
+}
+
 void ApplicationController::addSettingsAction(QMenu *menu) {
     auto *action = menu->addAction("Settings…");
     action->setMenuRole(QAction::PreferencesRole);
-    action->setShortcut(QKeySequence::Preferences);
+    action->setShortcut(settingsShortcut());
     connect(action, &QAction::triggered, this,
             &ApplicationController::showSettings);
 }

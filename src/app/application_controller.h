@@ -4,6 +4,7 @@
 #include "state/settings_store.h"
 #include "state/state_store.h"
 #include <QHash>
+#include <QKeySequence>
 #include <QObject>
 #include <QTimer>
 #include <memory>
@@ -43,6 +44,9 @@ class ApplicationController final : public QObject {
     void showSettings();
     bool closeSettingsIfActive();
     void addSettingsAction(QMenu *menu);
+    // Platform Preferences key, with the conventional Ctrl+, fallback for
+    // desktops (and the offscreen platform) that define no binding.
+    static QKeySequence settingsShortcut();
     QString settingsWarning() const { return settingsWarning_; }
     bool canSaveSettings() const;
     QString persistenceWarning() const { return persistenceWarning_; }
