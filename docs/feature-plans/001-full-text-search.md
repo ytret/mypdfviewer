@@ -1,7 +1,8 @@
 # Full-text search
 
-Status: proposed. Linux implementation only; macOS is accounted for in the
-interface but is not implemented by this plan.
+Status: implemented on Linux; automated suites pass. Manual Wayland/X11, mixed
+DPI, and large-manual checks remain. macOS is accounted for in the interface but
+has no native implementation; Cmd+F remains the Contents fallback.
 
 ## Scope
 

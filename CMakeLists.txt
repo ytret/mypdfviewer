@@ -51,6 +51,7 @@ add_library(pdf_adapter STATIC
     src/pdf_view.h
     src/documents/file_snapshot.cpp src/documents/file_snapshot.h
     src/documents/pdf_document.h
+    src/documents/search.h
     ${PLATFORM_SOURCES}
 )
 target_include_directories(pdf_adapter PUBLIC src)
@@ -79,11 +80,13 @@ add_library(reader_shell STATIC
     src/app/application_controller.cpp src/app/application_controller.h
     src/documents/document_registry.cpp src/documents/document_registry.h
     src/navigation/outline_model.cpp src/navigation/outline_model.h
+    src/navigation/search_session.cpp src/navigation/search_session.h
     src/state/state_store.cpp src/state/state_store.h
     src/state/app_settings.h src/state/settings_store.cpp src/state/settings_store.h
     src/ui/settings_window.cpp src/ui/settings_window.h
     src/ui/pdf_file_dialog.cpp src/ui/pdf_file_dialog.h
     src/ui/outline_tree.cpp src/ui/outline_tree.h
+    src/ui/find_bar.cpp src/ui/find_bar.h
     src/ui/tab_controller.cpp src/ui/tab_controller.h
     src/main_window.cpp src/main_window.h
     src/app/window_preparation.cpp src/app/window_preparation.h

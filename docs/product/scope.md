@@ -99,8 +99,34 @@ personal bookmarks are out of scope.
   scrolled into view. Following the reading position is per tab; highlighting the
   current section is a global setting.
 - Deeply nested entries scroll horizontally.
-- There is no full-document text search. Cmd+F reveals Contents search, and a
-  search over page text is out of scope.
+- On macOS, Cmd+F reveals Contents search. Until the native adapter implements
+  full-text search, macOS keeps that temporary shortcut; Linux uses Ctrl+F for
+  the full-text find bar.
+
+## Full-text search
+
+Full-text search is implemented for Linux/Qt PDF and is not yet available on
+macOS. macOS keeps Cmd+F for Contents as a temporary fallback rather than
+showing an inert feature.
+
+- Ctrl+F opens or focuses a find bar for the active tab. Escape closes it,
+  clears highlights, and retains the query.
+- Matching is literal and per page over text extracted by Qt PDF. A phrase that
+  crosses a page boundary or a newline in the extracted text is not matched.
+  Match case is a find-bar toggle.
+- The search starts from the reading page and wraps, so results near the reader
+  are found first. Results auto-jump once to the first qualifying match; Find
+  Next and Find Previous wrap over known results.
+- Matches are highlighted in the page, with the current match distinct. Search
+  jumps record the first departure in navigation history for the find session.
+- At most 1000 results are stored. The status distinguishes an exact 1000 from
+  `1000+` by continuing a text-only scan after the cap.
+- Search state is per tab and transient. Duplicate and transferred tabs start
+  with no active search. Successful revision changes clear search; a failed
+  attachment preserves the displayed revision and search.
+- The Linux worker uses its own Qt PDF document and is canceled and joined
+  before a replacement search or revision attachment. Background searches in
+  inactive tabs are allowed.
 
 ## Links and navigation history
 
@@ -162,8 +188,9 @@ Automatically reload an open PDF when it changes:
 ## Keyboard and commands
 
 Standard platform conventions, discoverable through application menus. Vim-style
-bindings are out of scope. Cmd+F focuses Contents search because full-text search
-is not part of the application. Current shortcuts are listed in
+bindings are out of scope. On Linux, Ctrl+F opens full-text search and F3 /
+Shift+F3 move between results; on macOS, Cmd+F still focuses Contents search
+until native full-text search is implemented. Current shortcuts are listed in
 [shell](../architecture/shell.md) and [navigation](../architecture/navigation.md).
 
 ## Delivery
@@ -196,7 +223,8 @@ These are settled and drive the documents under `architecture/`:
 ## Out of scope
 
 - Editing, saving, annotating, filling forms, or writing to source PDFs.
-- Full-document text search, page thumbnails, personal bookmarks.
+- Full-text search on macOS until the native PDFKit adapter implements it.
+- Page thumbnails and personal bookmarks.
 - Password-protected documents.
 - Single-page or two-page layouts.
 - External-file links; Linux external URLs.
@@ -211,7 +239,9 @@ Platform limits and open gaps are kept with the design they belong to:
 - macOS scroll and rendering gaps: [scrolling](../architecture/macos/scrolling.md),
   [rendering](../architecture/macos/rendering.md),
   [opening](../architecture/macos/opening.md).
-- Linux rendering, selection, and platform limits:
+- Linux rendering, selection, full-text search, and platform limits:
   [Linux adapter](../architecture/linux/adapter.md).
+- macOS full-text search remains unavailable; Cmd+F continues to open Contents
+  search.
 - Physical input, momentum, and visual comparisons with Preview remain manual
   checks.

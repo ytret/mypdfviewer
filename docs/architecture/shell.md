@@ -52,7 +52,8 @@ captured state, then the source view is removed; a failed attachment leaves the
 source intact. Fit modes recompute for the destination viewport, the tab
 activates next to the target window's current tab, and an emptied source window
 closes. Native views are never reparented between windows. Freeform drag
-detachment is not offered.
+detachment is not offered. Search is transient and is not copied by duplicate or
+transfer; the new tab starts with its find bar hidden and no active search.
 
 ## Commands
 
@@ -70,6 +71,9 @@ detachment is not offered.
 | Move Tab to Window | Window menu |
 | Select another window | Window menu |
 | Retry a failed open | Retry button or File > Retry Opening PDF |
+| Find | Linux: Ctrl+F; opens or focuses the find bar |
+| Find Next / Previous | Linux: F3 / Shift+F3 |
+| Find in Contents | macOS: Cmd+F; temporary fallback until native search |
 | About | Help > About My PDF Viewer |
 | Settings… | Cmd+,; Edit menu |
 | Quit | Cmd+Q |
@@ -86,6 +90,12 @@ and Quit stay reachable with no windows open. After the last reader host is
 destroyed the controller reinstalls that menu on a queued callback, avoiding a
 stale empty menu from the closed window. Dock or desktop reopening creates an
 empty window when none remain.
+
+Full-text Find, Find Next, and Find Previous actions are installed only when the
+active adapter supports text search. On macOS they are absent, so Cmd+F is owned
+only by the Contents fallback; installing a disabled duplicate shortcut could
+make the key ambiguous. On Linux the Contents action and its shortcut are
+removed while `focusOutlineSearch()` remains callable for tests.
 
 Which menu bar AppKit shows is decided by Qt, not by the controller: Qt installs
 a window's menu bar only for the window it considers focused, and its Cocoa
@@ -129,5 +139,8 @@ The shared shell is covered by:
 - `settingsMenu`, `fileDropOverPdfPane`, and `aboutDialog` (interactive).
 - `settings` (offscreen): preference storage, startup policy, and control
   binding.
+- `search_shell` (Linux, offscreen): find-action enablement, find-bar lifecycle,
+  active-tab gating, background state across tab switches, and dropping search
+  from duplicate and transferred tabs.
 
 Manual checks for menus, focus, and display sizing remain manual.

@@ -13,11 +13,17 @@ set(TEST_LINUX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux")
 
 # Keep test binaries next to the application binary so documented commands keep
 # working from the build root.
-set(TEST_TARGETS scroll_session_test state_test navigation_test outline_tree_test settings_test)
+set(TEST_TARGETS
+    scroll_session_test
+    state_test
+    navigation_test
+    outline_tree_test
+    settings_test
+    search_session_test)
 if(APPLE)
     list(APPEND TEST_TARGETS adapter_test)
 else()
-    list(APPEND TEST_TARGETS linux_adapter_test)
+    list(APPEND TEST_TARGETS linux_adapter_test search_shell_test)
 endif()
 
 qt_add_executable(scroll_session_test
@@ -35,6 +41,11 @@ add_test(NAME state_storage COMMAND state_test)
 qt_add_executable(navigation_test ${TEST_UNIT_DIR}/navigation_test.cpp)
 target_link_libraries(navigation_test PRIVATE reader_shell Qt6::Test)
 add_test(NAME navigation_logic COMMAND navigation_test)
+
+qt_add_executable(search_session_test ${TEST_UNIT_DIR}/search_session_test.cpp)
+target_link_libraries(search_session_test PRIVATE reader_shell Qt6::Test)
+add_test(NAME search_session COMMAND search_session_test)
+set_tests_properties(search_session PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Exercise widget layout without activating native windows or using PDFKit.
 qt_add_executable(outline_tree_test ${TEST_UNIT_DIR}/outline_tree_test.cpp)
@@ -102,6 +113,12 @@ else()
     target_link_libraries(linux_adapter_test PRIVATE reader_shell Qt6::Test)
     add_test(NAME linux_adapter COMMAND linux_adapter_test)
     set_tests_properties(linux_adapter PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+    qt_add_executable(search_shell_test
+        ${TEST_LINUX_DIR}/search_shell_test.cpp)
+    target_link_libraries(search_shell_test PRIVATE reader_shell Qt6::Test)
+    add_test(NAME search_shell COMMAND search_shell_test)
+    set_tests_properties(search_shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 endif()
 
 set_target_properties(${TEST_TARGETS} PROPERTIES

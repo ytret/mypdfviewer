@@ -14,12 +14,22 @@ Noninteractive, safe to run while working:
 | `preview_state_machine` | macOS scroll session coordinates, anchors, state machine, and sync lifecycle (portable C++, runs everywhere). |
 | `state_storage` | Session checkpoint encoding, atomic replacement, corrupt and future state. |
 | `navigation_logic` | Labels, filtering, outline model proxies, and history. |
+| `search_session` | GUI-free result ordering, auto-jump, wrapping, truncation, failure, and status text. |
 | `outline_restoration` | Contents expansion layout using Qt's offscreen platform. |
 | `settings` | Preference storage, startup policy, and control binding, using unavailable documents so no native PDF window opens. |
 
 On Linux, `linux_adapter` runs offscreen through CTest. It covers metadata,
 rendered pixels, selection and clipboard, restoration and resize, invalid
-revisions, and reload recovery.
+revisions, reload recovery, and full-text search: literal and case-mode results,
+context, non-ASCII and per-page matching, the 1000-result cap, highlight pixels,
+reveal, cancellation/join, and the optional large-document benchmark.
+
+`search_shell` runs offscreen on Linux and covers the shared shell behavior:
+lazy find-bar creation, action enablement, debounce and status, origin-page
+navigation, revision reset versus failed-attach preservation, background search
+state across tab switches, and dropping search from duplicate and transferred
+tabs. macOS has no search suite because `MacPdfView` intentionally reports text
+search as unsupported.
 
 On macOS, `adapter_test` holds the native PDFKit suite. Its CTest groups activate
 application windows, move the physical pointer, and exercise native menus and

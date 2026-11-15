@@ -19,6 +19,13 @@ plans, specifications, and acceptance records are preserved in git history.
 - Text selection made while previews are visible is mirrored on the preview
   surface and handed to PDFKit when the view synchronizes. See
   [scrolling](architecture/macos/scrolling.md).
+- Full-text search on Linux: Ctrl+F, match case, highlighted matches, Find
+  Next/Previous (F3/Shift+F3), reading-page origin with wrapping, and a
+  1000-result cap with exact `1000+` detection. Search runs in a background
+  worker and is canceled and joined when replaced or when the revision changes.
+  macOS keeps Cmd+F for Contents until native search exists. See
+  [navigation](architecture/navigation.md) and the
+  [Linux adapter](architecture/linux/adapter.md).
 
 ### Changed
 
@@ -33,6 +40,9 @@ plans, specifications, and acceptance records are preserved in git history.
   [linux adapter](architecture/linux/adapter.md).
 - Smoother and sharper zooming: interactive wheel zoom, zoom previews, and
   preview-to-native handoffs. See [rendering](architecture/macos/rendering.md).
+- On Linux, Ctrl+F now opens full-text search instead of the Contents
+  filter; the Contents filter remains click-only there. See
+  [navigation](architecture/navigation.md).
 
 ### Fixed
 

@@ -20,9 +20,7 @@
 #include <ctime>
 
 namespace {
-QByteArray fixture(bool mixedSizes = false) {
-    const QByteArray stream = "BT /F1 20 Tf 30 550 Td (Hello Arch Linux) Tj "
-                              "ET\n1 0 0 rg 30 450 100 50 re f\n";
+QByteArray fixture(const QList<QByteArray> &streams, bool mixedSizes = false) {
     QList<QByteArray> objects = {
         "<< /Type /Catalog /Pages 2 0 R /Outlines 11 0 R /PageLabels 13 0 R >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
@@ -32,13 +30,14 @@ QByteArray fixture(bool mixedSizes = false) {
         "/Font << /F1 6 0 R >> >> /Contents 8 0 R >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Resources << "
         "/Font << /F1 6 0 R >> >> /Contents 9 0 R >>",
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        "<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" +
-            stream + "endstream",
-        "<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" +
-            stream + "endstream",
-        "<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" +
-            stream + "endstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding "
+        "/WinAnsiEncoding >>",
+        "<< /Length " + QByteArray::number(streams[0].size()) +
+            " >>\nstream\n" + streams[0] + "endstream",
+        "<< /Length " + QByteArray::number(streams[1].size()) +
+            " >>\nstream\n" + streams[1] + "endstream",
+        "<< /Length " + QByteArray::number(streams[2].size()) +
+            " >>\nstream\n" + streams[2] + "endstream",
         "<< /Type /Annot /Subtype /Link /Rect [30 350 130 400] /Dest [5 0 R "
         "/XYZ 0 450 0] >>",
         "<< /Type /Outlines /First 12 0 R /Last 12 0 R /Count 1 >>",
@@ -68,6 +67,18 @@ QByteArray fixture(bool mixedSizes = false) {
              "\n%%EOF\n";
 
     return bytes;
+}
+
+QByteArray fixture(bool mixedSizes = false) {
+    const QByteArray stream = "BT /F1 20 Tf 30 550 Td (Hello Arch Linux) Tj "
+                              "ET\n1 0 0 rg 30 450 100 50 re f\n";
+    return fixture({stream, stream, stream}, mixedSizes);
+}
+
+QByteArray textStream(const QByteArray &text, bool decorate = true) {
+    QByteArray stream = "BT /F1 20 Tf 30 550 Td (" + text + ") Tj ET\n";
+    if (decorate) stream += "1 0 0 rg 30 450 100 50 re f\n";
+    return stream;
 }
 bool writePdf(const QString &path, const QByteArray &bytes) {
     QFile file(path);
@@ -123,6 +134,201 @@ class LinuxAdapterTest : public QObject {
 
         QVERIFY(!view->navigate({{3, {}}, {}}));
         QVERIFY(!view->navigate({{-1, {}}, {}}));
+    }
+    void textSearch() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("search.pdf");
+        const auto bytes = fixture({textStream("Hello hello HELLO"),
+                                    textStream("Hello hello HELLO"),
+                                    textStream("Hello hello HELLO")});
+        QVERIFY(writePdf(path, bytes));
+
+        QString error;
+        auto revision = preparePdfDocumentBytes(bytes, 70, error);
+        QVERIFY2(revision, qPrintable(error));
+        auto view = createPdfView();
+        QVERIFY(view->supportsTextSearch());
+        QVERIFY(view->attachRevision(revision, error));
+
+        QVector<SearchResult> results;
+        bool finished = false;
+        bool truncated = false;
+        QString failure;
+        connect(view.get(), &PdfView::searchResultsAdded, this,
+                [&](const QVector<SearchResult> &batch) { results += batch; });
+        connect(view.get(), &PdfView::searchFinished, this, [&](bool value) {
+            finished = true;
+            truncated = value;
+        });
+        connect(view.get(), &PdfView::searchFailed, this,
+                [&](const QString &message) { failure = message; });
+
+        SearchRequest request;
+        request.pattern = "Hello";
+        request.matchCase = true;
+        request.originPage = 0;
+        view->startSearch(request);
+        QTRY_VERIFY(finished || !failure.isEmpty());
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(results.size(), 3);
+        QCOMPARE(results[0].page, 0);
+        QCOMPARE(results[0].indexOnPage, 0);
+        QVERIFY(results[0].contextBefore.isEmpty());
+        QVERIFY(results[0].contextAfter.contains("hello"));
+        QVERIFY(!truncated);
+
+        results.clear();
+        finished = false;
+        request.matchCase = false;
+        view->startSearch(request);
+        QTRY_VERIFY(finished || !failure.isEmpty());
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(results.size(), 9);
+        for (int page = 0; page < 3; ++page) {
+            QCOMPARE(results[page * 3 + 0].indexOnPage, 0);
+            QCOMPARE(results[page * 3 + 1].indexOnPage, 1);
+            QCOMPARE(results[page * 3 + 2].indexOnPage, 2);
+        }
+
+        // Text extraction uses the PDF's character mapping; a WinAnsi octal
+        // escape and a phrase split across a line break exercise the per-page
+        // limits of the literal matcher.
+        const auto unicodeBytes =
+            fixture({textStream("Caf\351"), textStream("line one\nline two"),
+                     textStream("")});
+        const auto unicodeRevision =
+            preparePdfDocumentBytes(unicodeBytes, 72, error);
+        QVERIFY2(unicodeRevision, qPrintable(error));
+        auto unicodeView = createPdfView();
+        QVERIFY(unicodeView->attachRevision(unicodeRevision, error));
+        QVector<SearchResult> unicodeResults;
+        bool unicodeFinished = false;
+        QString unicodeFailure;
+        connect(unicodeView.get(), &PdfView::searchResultsAdded, this,
+                [&](const QVector<SearchResult> &batch) {
+                    unicodeResults += batch;
+                });
+        connect(unicodeView.get(), &PdfView::searchFinished, this,
+                [&](bool) { unicodeFinished = true; });
+        connect(unicodeView.get(), &PdfView::searchFailed, this,
+                [&](const QString &message) { unicodeFailure = message; });
+
+        SearchRequest unicodeRequest;
+        unicodeRequest.pattern = QStringLiteral("Café");
+        unicodeRequest.matchCase = true;
+        unicodeView->startSearch(unicodeRequest);
+        QTRY_VERIFY(unicodeFinished || !unicodeFailure.isEmpty());
+        QVERIFY2(unicodeFailure.isEmpty(), qPrintable(unicodeFailure));
+        QCOMPARE(unicodeResults.size(), 1);
+        QCOMPARE(unicodeResults[0].page, 0);
+
+        unicodeResults.clear();
+        unicodeFinished = false;
+        unicodeRequest.pattern = "one line";
+        unicodeRequest.matchCase = false;
+        unicodeView->startSearch(unicodeRequest);
+        QTRY_VERIFY(unicodeFinished || !unicodeFailure.isEmpty());
+        QVERIFY2(unicodeFailure.isEmpty(), qPrintable(unicodeFailure));
+        QVERIFY(unicodeResults.isEmpty());
+
+        results.clear();
+        finished = false;
+        request.pattern.clear();
+        view->startSearch(request);
+        QTRY_VERIFY(finished);
+        QVERIFY(results.isEmpty());
+
+        // A new search cancels and joins the previous worker before starting.
+        results.clear();
+        finished = false;
+        request.pattern = "x";
+        request.maxResults = 1000;
+        request.matchCase = true;
+        view->startSearch(request);
+        request.pattern = "Hello";
+        view->startSearch(request);
+        QTRY_VERIFY(finished || !failure.isEmpty());
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(results.size(), 3);
+    }
+    void searchHighlightAndReveal() {
+        QTemporaryDir temp;
+        const auto bytes = fixture();
+        QString error;
+        const auto revision = preparePdfDocumentBytes(bytes, 73, error);
+        QVERIFY2(revision, qPrintable(error));
+        auto view = createPdfView();
+        view->resize(640, 480);
+        QVERIFY(view->attachRevision(revision, error));
+        view->show();
+        auto *area = view->findChild<QAbstractScrollArea *>();
+        QVERIFY(area);
+        view->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        QTest::qWait(30);
+
+        QVector<SearchResult> results;
+        bool finished = false;
+        connect(view.get(), &PdfView::searchResultsAdded, this,
+                [&](const QVector<SearchResult> &batch) { results += batch; });
+        connect(view.get(), &PdfView::searchFinished, this,
+                [&](bool) { finished = true; });
+        SearchRequest request;
+        request.pattern = "Hello";
+        view->startSearch(request);
+        QTRY_VERIFY(finished);
+        QCOMPARE(results.size(), 3);
+
+        view->setCurrentSearchResult(results[2].id, true);
+        QTRY_COMPARE(view->captureState().anchor.page, 2);
+
+        view->setCurrentSearchResult(results[0].id, true);
+        QTRY_COMPARE(view->captureState().anchor.page, 0);
+        area->viewport()->repaint();
+        const auto highlighted = area->viewport()->grab().toImage();
+
+        // Clearing search removes highlights without disturbing selection.
+        view->clearSearch();
+        area->viewport()->repaint();
+        QTRY_VERIFY(area->viewport()->grab().toImage() != highlighted);
+    }
+    void searchCap() {
+        QString error;
+        QVector<SearchResult> results;
+        bool finished = false;
+        bool truncated = false;
+        const auto run = [&](const QByteArray &text, int cap) {
+            const auto revision = preparePdfDocumentBytes(
+                fixture({textStream(text), textStream(""), textStream("")}), 71,
+                error);
+            QVERIFY2(revision, qPrintable(error));
+            auto view = createPdfView();
+            QVERIFY(view->attachRevision(revision, error));
+            results.clear();
+            finished = false;
+            truncated = false;
+            connect(
+                view.get(), &PdfView::searchResultsAdded, this,
+                [&](const QVector<SearchResult> &batch) { results += batch; });
+            connect(view.get(), &PdfView::searchFinished, this,
+                    [&](bool value) {
+                        finished = true;
+                        truncated = value;
+                    });
+            SearchRequest request;
+            request.pattern = "x";
+            request.maxResults = cap;
+            view->startSearch(request);
+            QTRY_VERIFY(finished);
+        };
+
+        run(QByteArray(1000, 'x'), 1000);
+        QCOMPARE(results.size(), 1000);
+        QVERIFY(!truncated);
+
+        run(QByteArray(1001, 'x'), 1000);
+        QCOMPARE(results.size(), 1000);
+        QVERIFY(truncated);
     }
     void outlineFilterDebounce() {
         QTemporaryDir temp;
@@ -371,6 +577,62 @@ class LinuxAdapterTest : public QObject {
                     QVERIFY(std::abs(y - .15) < .01);
             }
         }
+    }
+    void largeDocumentSearchBenchmark() {
+        const auto path = qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_PDF");
+        if (path.isEmpty())
+            QSKIP("Set MYPDFVIEWER_BENCHMARK_PDF for the optional "
+                  "search benchmark.");
+
+        QString error;
+        const auto revision = preparePdfDocument(path, 1, error);
+        QVERIFY2(revision, qPrintable(error));
+        auto view = createPdfView();
+        QVERIFY(view->attachRevision(revision, error));
+        view->show();
+
+        QVector<SearchResult> results;
+        bool finished = false;
+        QString failure;
+        qint64 firstResult = -1;
+        QElapsedTimer timer;
+        timer.start();
+        connect(view.get(), &PdfView::searchResultsAdded, this,
+                [&](const QVector<SearchResult> &batch) {
+                    if (firstResult < 0 && !batch.isEmpty())
+                        firstResult = timer.elapsed();
+                    results += batch;
+                });
+        connect(view.get(), &PdfView::searchFinished, this,
+                [&](bool) { finished = true; });
+        connect(view.get(), &PdfView::searchFailed, this,
+                [&](const QString &message) { failure = message; });
+
+        SearchRequest request;
+        request.pattern =
+            qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_SEARCH", "the");
+        request.originPage = 0;
+        view->startSearch(request);
+        qint64 worstStall = 0;
+        while (!finished && failure.isEmpty()) {
+            QElapsedTimer step;
+            step.start();
+            QCoreApplication::processEvents();
+            view->grab();
+            worstStall = std::max(worstStall, step.elapsed());
+        }
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QVERIFY(finished);
+        qInfo() << "search pages" << view->pageCount() << "matches"
+                << results.size() << "first result ms" << firstResult
+                << "finish ms" << timer.elapsed() << "worst stall ms"
+                << worstStall;
+
+        QElapsedTimer cancel;
+        cancel.start();
+        view->startSearch(request);
+        view->cancelSearch();
+        qInfo() << "search cancellation/join ms" << cancel.elapsed();
     }
     void largeDocumentResizeBenchmark() {
         const auto path = qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_PDF");

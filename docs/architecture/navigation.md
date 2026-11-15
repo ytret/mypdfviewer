@@ -37,6 +37,44 @@ column width instead of measuring every title after each insertion. Entries that
 are deeply nested scroll horizontally, and the context menu offers **Collapse
 parent** in addition to the open actions below.
 
+On Linux, Contents has no Find shortcut or menu action; the filter is available
+by clicking the field. `focusOutlineSearch()` remains as a programmatic entry
+point for existing platform tests. macOS keeps Cmd+F for Contents until native
+full-text search exists.
+
+## Full-text search
+
+Full-text search is implemented by the Linux/Qt adapter. macOS exposes the
+shared adapter contract but `MacPdfView` reports `supportsTextSearch() == false`,
+so macOS installs no full-text Find actions and keeps the Contents fallback.
+
+- Ctrl+F opens a find bar for the active tab or focuses it if already open.
+  Opening from hidden captures the current reading page as the search origin;
+  reopening after Escape starts a fresh search from the new reading page.
+- Matching is literal and per page over the text returned by Qt PDF. Page
+  boundaries and newlines in the extracted text break a match. Match case is a
+  find-bar toggle.
+- Typing is debounced by about 200 ms. Enter starts immediately when a restart
+  is pending, otherwise it selects the next known result; Shift+Enter selects
+  the previous one. Escape closes the bar, clears highlights, and retains the
+  query.
+- Results stream from the reading page forward and wrap. The shell sorts them by
+  page and page-local match ordinal. It auto-jumps once to the first qualifying
+  result, then Find Next and Find Previous wrap over known results.
+- The adapter stores at most 1000 matches. After the cap it scans the remaining
+  text without building results so the status can distinguish exactly 1000 from
+  `1000+`.
+- The first reveal in a find session records a navigation-history departure;
+  later result jumps do not. Closing the find bar resets that rule.
+- Search state is per tab and transient. Duplicate and transferred tabs start
+  with no active search. A successful revision attach cancels and clears search;
+  a failed attach preserves the displayed revision and its search.
+- Linux uses a background worker with its own Qt PDF document. It is
+  cooperatively canceled and joined before a replacement search or revision
+  attach, and stale generation updates are dropped. Background searches in
+  inactive tabs are allowed and contend with rendering through Qt PDF's PDFium
+  lock.
+
 ## Page entry and labels
 
 Each revision builds a label-to-pages lookup once. Page entry first matches an
@@ -83,10 +121,12 @@ requested state wins and is applied only once native geometry is valid.
 
 | Command | Shortcut / interaction |
 | --- | --- |
-| Find in Contents | Cmd+F; reveals the sidebar |
+| Find in Contents | macOS: Cmd+F; reveals the sidebar |
+| Find | Linux: Ctrl+F; opens or focuses the find bar |
+| Find Next / Previous | Linux: F3 / Shift+F3; find-bar buttons |
 | Select Contents results | Up/Down; from search, transfers focus to results |
 | Activate Contents selection | Enter; clicking an entry also navigates |
-| Clear Contents filter | Escape in search/results |
+| Clear Contents filter or close Find | Escape in the focused field/bar |
 | Show/hide Contents | Cmd+Shift+L or View menu |
 | Follow Reading in Contents | Cmd+Shift+F or View menu |
 | Go to Page | Cmd+L; enter a label or #N, then Enter |
@@ -105,6 +145,13 @@ Cmd+Shift+[/] tab selection.
   input, recursive literal filtering, ancestor context, empty outlines,
   current-section selection, and history branching with within-page restoration.
   Qt's model tester checks source and proxy model invariants.
+- `search_session` (offscreen): result ordering, duplicate rejection, auto-jump,
+  manual-selection suppression, wrapping, truncation status, failure, and empty
+  results.
+- `search_shell` (Linux, offscreen): lazy find-bar creation, action enablement,
+  debounce and status, origin-page navigation, revision reset/failure behavior,
+  background state across tab switches, and dropping search from duplicate and
+  transferred tabs.
 - `outline_restoration` (offscreen): expansion restoration, batch title
   measurement, and final column sizing for large sibling branches.
 - `reading_navigation` (interactive, macOS): real native link and history
@@ -114,6 +161,8 @@ Cmd+Shift+[/] tab selection.
   following and highlighting, middle click, context menus, large-outline
   expansion, and metadata extraction.
 - `linux_adapter`: bookmarks, page entry, internal links, filtering debounce,
-  and selection behavior through the Qt PDF adapter.
+  selection behavior, literal search results and context, case handling,
+  non-ASCII extraction, per-page matching, the 1000-result cap, highlight
+  painting, and reveal through the Qt PDF adapter.
 
 Manual reading, cross-reference, and large-manual checks remain manual.

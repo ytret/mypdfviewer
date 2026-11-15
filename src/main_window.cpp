@@ -328,7 +328,10 @@ MainWindow::MainWindow(ApplicationController &application)
     }
     viewMenu->addAction(invert_);
 
+#ifdef Q_OS_MACOS
+    // Keep the Contents shortcut until the native adapter implements search.
     searchOutline_ = editMenu->addAction("Find in Contents…");
+    searchOutline_->setObjectName("findContentsAction");
     searchOutline_->setShortcut(QKeySequence::Find);
     connect(searchOutline_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab()) {
@@ -336,6 +339,28 @@ MainWindow::MainWindow(ApplicationController &application)
             refreshControls();
         }
     });
+#else
+    find_ = editMenu->addAction("Find…");
+    find_->setObjectName("findAction");
+    find_->setShortcut(QKeySequence::Find);
+    connect(find_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->showFind();
+    });
+
+    findNext_ = editMenu->addAction("Find Next");
+    findNext_->setObjectName("findNextAction");
+    findNext_->setShortcut(QKeySequence("F3"));
+    connect(findNext_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->findNext();
+    });
+
+    findPrevious_ = editMenu->addAction("Find Previous");
+    findPrevious_->setObjectName("findPreviousAction");
+    findPrevious_->setShortcut(QKeySequence("Shift+F3"));
+    connect(findPrevious_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->findPrevious();
+    });
+#endif
 
     auto *go = menuBar()->addMenu("Go");
     back_ = go->addAction("Back");
@@ -545,11 +570,14 @@ void MainWindow::refreshControls() {
 
     previous_->setEnabled(current > 1);
     next_->setEnabled(loaded && current < count);
-    for (auto *action :
-         {fitWidth_, fitPage_, actualSize_, invert_, copy_, zoomIn_, zoomOut_,
-          duplicate_, searchOutline_, sidebar_, followReading_, goToPage_,
-          browse_, selectText_})
+    for (auto *action : {fitWidth_, fitPage_, actualSize_, invert_, copy_,
+                         zoomIn_, zoomOut_, duplicate_, sidebar_,
+                         followReading_, goToPage_, browse_, selectText_})
         action->setEnabled(loaded);
+    if (searchOutline_) searchOutline_->setEnabled(loaded);
+    if (find_) find_->setEnabled(loaded && tab && tab->supportsTextSearch());
+    if (findNext_) findNext_->setEnabled(tab && tab->canFindNext());
+    if (findPrevious_) findPrevious_->setEnabled(tab && tab->canFindPrevious());
 
     const auto mode = state.appearance;
     invert_->setChecked(mode == AppearanceMode::Inverted);

@@ -84,6 +84,17 @@ bar stays installed and Close Tab/Close Window lose their items and shortcuts.
 a window from the Dock and configures the application font from the native system
 size.
 
+## Full-text search
+
+macOS does not implement text search yet. `MacPdfView` inherits
+`PdfView::supportsTextSearch() == false` and the default no-op search methods, so
+the shell installs no full-text Find actions and never creates a find bar. Cmd+F
+remains bound to the Edit-menu **Find in Contents…** action until a native
+PDFKit implementation lands. A future implementation can use native
+`PDFSelection` results with the same `SearchRequest` / `SearchResult` contract,
+including stable IDs, context, current-result reveal, and cap handling, without
+changing `SearchSession`, `FindBar`, or the shared menu gating.
+
 ## Interaction
 
 - Link mouse gestures are consumed before PDFKit navigation. Ordinary and Command
@@ -117,7 +128,9 @@ a dependency.
   and capability probes.
 - `application_shell` (interactive): transfers, reused records, native shortcuts,
   and application menu behavior.
-- `linux_adapter` covers the equivalent document/view contract on Linux.
+- `linux_adapter` covers the equivalent document/view contract on Linux,
+  including full-text search. macOS has no search suite because the capability is
+  intentionally unsupported.
 
 Native tests need a logged-in graphical macOS session; see
 [testing](../../guides/testing.md).

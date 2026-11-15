@@ -57,6 +57,8 @@ includes platform headers. `src/pdf_view.h` is the only abstract interface, and
 | PdfDocument / PdfRevision | `src/documents/pdf_document.h` | Immutable PDF bytes plus revision-local page labels and outline; `PdfRevision` is a shared `const` pointer. |
 | OutlineModel | `src/navigation/outline_model.*` | One outline tree per revision, indexed for display and lookup. |
 | OutlineTree | `src/ui/outline_tree.*` | Per-tab filtered, selectable, expandable presentation of the shared outline. |
+| SearchSession | `src/navigation/search_session.*` | Per-tab result accumulation, current result, auto-jump, wrapping, status text, and truncation state. GUI-free. |
+| FindBar | `src/ui/find_bar.*` | Lazy per-tab query, match-case, Previous/Next, status, and close controls. |
 | NavigationHistory | `src/navigation/navigation_history.h` | Per-tab Back/Forward entries that capture within-page anchors and zoom. |
 | StateStore | `src/state/state_store.*` | Atomic session and resume checkpoint (`state-v1.json`). |
 | SettingsStore | `src/state/settings_store.*` | Application preferences (`settings-v1.json`). |
@@ -88,6 +90,12 @@ serialized.
   titles instead.
 - `DocumentId`: registry record identity, stable across reloads and renames of
   the same file.
+- `SearchRequest` / `SearchResult`: a literal request, plus public result data
+  with a stable per-search ID, page, page-local match ordinal, matched text, and
+  64-code-unit context. Native highlight geometry stays in the adapter.
+- `SearchSession::State`: Idle, Searching, Finished, or Failed. Results are
+  sorted by page and page-local ordinal; current-result and auto-jump rules live
+  in the session, not in either platform adapter.
 
 All geometry is expressed in points until a platform raster or layer needs
 device pixels. Page labels are resolved by `PdfDocument::resolvePage`, so both
@@ -105,11 +113,17 @@ adapters share the same label and `#N` rules.
   native document, hand focus back to a Qt control, copy the native selection,
   report readiness, and emit coalesced state changes, navigation requests, and
   dropped files.
+- **Search work**: declare `supportsTextSearch()`, start or cancel a literal
+  search, set the current result and optionally reveal it, clear highlights, and
+  emit result batches plus one terminal Finished or Failed signal. Platforms
+  without search keep the default unsupported implementation and never expose a
+  find bar.
 
-A failed `attachRevision` preserves the current revision and view. Restore
-requests are deferred until native geometry is valid and the latest request
-wins. Adapters report unsupported documents (for example password protection) as
-errors rather than partial state.
+A failed `attachRevision` preserves the current revision, view, and native
+search. A successful attachment of a different revision clears native search.
+Restore requests are deferred until native geometry is valid and the latest
+request wins. Adapters report unsupported documents (for example password
+protection) as errors rather than partial state.
 
 ## Threading and ownership
 
@@ -117,6 +131,10 @@ errors rather than partial state.
 - PDF bytes may be read and page rasters rendered on worker threads. Workers
   hold weak or `const` references and return results through
   generation-checked or receiver-bound callbacks.
+- The Linux search worker owns a separate Qt PDF document built from the
+  immutable revision bytes. Cancellation is cooperative, but individual Qt PDF
+  calls are not interruptible; replacing a search or attaching a revision waits
+  for the current call to return before joining the worker.
 - The registry holds weak document records: closing the last tab releases the
   record and the bytes it owns.
 - Native callbacks are disconnected before a view is destroyed, and Qt foreign

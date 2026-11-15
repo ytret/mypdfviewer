@@ -1,6 +1,7 @@
 #pragma once
 
 #include "documents/document_registry.h"
+#include "documents/search.h"
 #include "navigation/navigation_history.h"
 #include "state/app_settings.h"
 #include "state/state_store.h"
@@ -11,6 +12,8 @@
 #include <QWidget>
 
 class PdfView;
+class FindBar;
+class SearchSession;
 class QLabel;
 class QSplitter;
 class QTreeView;
@@ -18,6 +21,8 @@ class QLineEdit;
 class OutlineFilter;
 class QStackedLayout;
 class QCheckBox;
+class QVBoxLayout;
+class QShortcut;
 using TabId = QUuid;
 
 class TabController final : public QWidget {
@@ -50,6 +55,14 @@ class TabController final : public QWidget {
     bool canBack() const { return history_.canBack(); }
     bool canForward() const { return history_.canForward(); }
     void focusOutlineSearch();
+    bool supportsTextSearch() const;
+    bool findVisible() const;
+    void showFind();
+    void closeFind();
+    void findNext();
+    void findPrevious();
+    bool canFindNext() const;
+    bool canFindPrevious() const;
     void toggleSidebar();
     bool sidebarVisible() const;
     bool outlineFollowsReading() const;
@@ -67,14 +80,28 @@ class TabController final : public QWidget {
 
   protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
   private:
     void bindDocument();
+    void ensureFindBar();
+    void resetFindState();
+    void startFindSearch();
+    void updateFindUi();
+    void showSearchResult(SearchResultId id, bool reveal);
     void updateOutline(bool force = false);
     void activateOutline();
     void flushOutlineFilter();
     void filterOutline(const QString &text);
     QSplitter *splitter_;
+    QVBoxLayout *readerLayout_ = nullptr;
+    FindBar *findBar_ = nullptr;
+    SearchSession *findSession_ = nullptr;
+    QTimer findTimer_;
+    bool findRestartPending_ = false;
+    bool findRevealed_ = false;
+    int findOriginPage_ = 0;
+    QShortcut *findEscape_ = nullptr;
     QWidget *sidebar_;
     QLineEdit *search_;
     QTreeView *tree_;

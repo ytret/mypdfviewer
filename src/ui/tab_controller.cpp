@@ -1,4 +1,6 @@
+#include "find_bar.h"
 #include "navigation/outline_model.h"
+#include "navigation/search_session.h"
 #include "outline_tree.h"
 #include "pdf_file_dialog.h"
 #include "pdf_view.h"
@@ -17,6 +19,8 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QShortcut>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QStackedLayout>
 #include <QStyleHints>
@@ -31,6 +35,18 @@ TabController::TabController(DocumentHandle document,
                              bool highlightCurrentSection)
     : id_(id), document_(std::move(document)), registry_(registry),
       highlightCurrentSection_(highlightCurrentSection) {
+    findSession_ = new SearchSession(this);
+    findTimer_.setSingleShot(true);
+    findTimer_.setInterval(200);
+    connect(&findTimer_, &QTimer::timeout, this,
+            &TabController::startFindSearch);
+    connect(findSession_, &SearchSession::changed, this, [this] {
+        updateFindUi();
+        emit changed();
+    });
+    connect(findSession_, &SearchSession::currentChanged, this,
+            &TabController::showSearchResult);
+
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
 
@@ -129,7 +145,12 @@ TabController::TabController(DocumentHandle document,
     splitter_->setStretchFactor(1, 1);
     splitter_->setSizes({260, 840});
 
-    layout_ = new QStackedLayout(reader);
+    readerLayout_ = new QVBoxLayout(reader);
+    readerLayout_->setContentsMargins(0, 0, 0, 0);
+    readerLayout_->setSpacing(0);
+    auto *readerStack = new QWidget(reader);
+    readerLayout_->addWidget(readerStack, 1);
+    layout_ = new QStackedLayout(readerStack);
     layout_->setContentsMargins(0, 0, 0, 0);
     failure_ = new QWidget(this);
     auto *failureLayout = new QVBoxLayout(failure_);
@@ -169,6 +190,8 @@ TabController::TabController(DocumentHandle document,
             stagedReading_ = captureReading();
             if (!view_->attachRevision(candidate, attachError_))
                 accepted = false;
+            else
+                resetFindState();
         });
 
     connect(
@@ -243,11 +266,24 @@ void TabController::bindDocument() {
                            Qt::KeyboardModifiers modifiers) {
                         navigate(destination, modifiers);
                     });
+            connect(view_, &PdfView::searchResultsAdded, findSession_,
+                    &SearchSession::addResults);
+            connect(view_, &PdfView::searchFinished, findSession_,
+                    &SearchSession::finish);
+            connect(view_, &PdfView::searchFailed, findSession_,
+                    &SearchSession::fail);
+            findEscape_ = new QShortcut(QKeySequence(Qt::Key_Escape), view_);
+            findEscape_->setContext(Qt::WidgetWithChildrenShortcut);
+            findEscape_->setEnabled(false);
+            connect(findEscape_, &QShortcut::activated, this, [this] {
+                if (findVisible()) closeFind();
+            });
         }
 
         if (view_->revision() != document_->revision) {
             if (view_->revision()) state_ = view_->captureState();
             if (view_->attachRevision(document_->revision, attachError_)) {
+                resetFindState();
                 filter_->setSourceModel(document_->outline.get());
                 filterOutline(search_->text());
                 view_->restoreState(state_);
@@ -321,6 +357,7 @@ bool TabController::navigate(const Destination &destination,
     const auto departure = captureState();
     if (!view_->navigate(destination)) return false;
 
+    findSession_->markAutoJumpComplete();
     history_.record(departure);
     emit changed();
     return true;
@@ -335,6 +372,7 @@ void TabController::back() {
 
     const auto current = captureState();
     if (auto state = history_.back(current)) {
+        findSession_->markAutoJumpComplete();
         state->appearance = current.appearance;
         restoreState(*state);
     }
@@ -345,6 +383,7 @@ void TabController::forward() {
 
     const auto current = captureState();
     if (auto state = history_.forward(current)) {
+        findSession_->markAutoJumpComplete();
         state->appearance = current.appearance;
         restoreState(*state);
     }
@@ -360,6 +399,168 @@ void TabController::focusOutlineSearch() {
     search_->selectAll();
     emit changed();
 }
+
+bool TabController::supportsTextSearch() const {
+    return view_ && view_->supportsTextSearch();
+}
+
+bool TabController::findVisible() const {
+    return findBar_ && findBar_->isVisible();
+}
+
+void TabController::ensureFindBar() {
+    if (findBar_) return;
+
+    findBar_ = new FindBar(this);
+    findBar_->hide();
+    readerLayout_->insertWidget(0, findBar_);
+    connect(findBar_, &FindBar::queryChanged, this, [this] {
+        findTimer_.stop();
+        findRestartPending_ = false;
+        if (view_) view_->clearSearch();
+        findSession_->clear();
+        if (!findBar_->query().isEmpty()) {
+            findRestartPending_ = true;
+            findTimer_.start();
+        }
+        updateFindUi();
+        emit changed();
+    });
+    connect(findBar_, &FindBar::matchCaseChanged, this, [this] {
+        if (findBar_->query().isEmpty()) return;
+
+        findTimer_.stop();
+        findRestartPending_ = false;
+        if (view_) view_->clearSearch();
+        findSession_->clear();
+        findRestartPending_ = true;
+        findTimer_.start();
+        updateFindUi();
+        emit changed();
+    });
+    connect(findBar_, &FindBar::nextRequested, this, [this] {
+        if (findRestartPending_)
+            startFindSearch();
+        else
+            findNext();
+    });
+    connect(findBar_, &FindBar::previousRequested, this, [this] {
+        if (findRestartPending_)
+            startFindSearch();
+        else
+            findPrevious();
+    });
+    connect(findBar_, &FindBar::closeRequested, this,
+            &TabController::closeFind);
+}
+
+void TabController::showFind() {
+    if (!supportsTextSearch() || !isLoaded()) return;
+
+    ensureFindBar();
+    const bool wasHidden = !findBar_->isVisible();
+    if (wasHidden) {
+        findOriginPage_ = captureState().anchor.page;
+        findRevealed_ = false;
+        findBar_->show();
+        if (!findBar_->query().isEmpty()) startFindSearch();
+    }
+    if (findEscape_) findEscape_->setEnabled(true);
+
+    findBar_->focusQuery();
+    updateFindUi();
+    emit changed();
+}
+
+void TabController::closeFind() {
+    if (!findBar_) return;
+
+    resetFindState();
+    findBar_->hide();
+    if (findEscape_) findEscape_->setEnabled(false);
+    findRevealed_ = false;
+    if (isLoaded())
+        view_->focusDocument();
+    else
+        setFocus();
+    updateFindUi();
+    emit changed();
+}
+
+void TabController::findNext() {
+    if (!canFindNext()) return;
+
+    findSession_->next();
+}
+
+void TabController::findPrevious() {
+    if (!canFindPrevious()) return;
+
+    findSession_->previous();
+}
+
+bool TabController::canFindNext() const {
+    return supportsTextSearch() && findVisible() && !findRestartPending_ &&
+           findBar_ && !findBar_->query().isEmpty() && findSession_->canNext();
+}
+
+bool TabController::canFindPrevious() const {
+    return supportsTextSearch() && findVisible() && !findRestartPending_ &&
+           findBar_ && !findBar_->query().isEmpty() &&
+           findSession_->canPrevious();
+}
+
+void TabController::resetFindState() {
+    findTimer_.stop();
+    findRestartPending_ = false;
+    if (findSession_) findSession_->clear();
+    if (view_ && view_->supportsTextSearch()) view_->clearSearch();
+    updateFindUi();
+}
+
+void TabController::startFindSearch() {
+    findTimer_.stop();
+    findRestartPending_ = false;
+    if (!findBar_ || findBar_->query().isEmpty() || !supportsTextSearch() ||
+        !isLoaded())
+        return;
+
+    SearchRequest request;
+    request.pattern = findBar_->query();
+    request.matchCase = findBar_->matchCase();
+    request.originPage = findOriginPage_;
+    request.maxResults = 1000;
+    findSession_->start(request);
+    view_->startSearch(request);
+    updateFindUi();
+    emit changed();
+}
+
+void TabController::updateFindUi() {
+    if (!findBar_) return;
+
+    findBar_->setStatus(findSession_->statusText());
+    const bool enabled = canFindNext();
+    findBar_->setNavigationEnabled(enabled, enabled);
+}
+
+void TabController::showSearchResult(SearchResultId id, bool reveal) {
+    if (!view_ || !id) return;
+
+    if (reveal && !findRevealed_) {
+        history_.record(captureState());
+        findRevealed_ = true;
+    }
+    view_->setCurrentSearchResult(id, reveal);
+    updateFindUi();
+    emit changed();
+}
+
+void TabController::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    updateFindUi();
+}
+
 void TabController::toggleSidebar() {
     if (sidebarVisible() && splitter_->sizes().value(0) > 0)
         sidebarWidth_ = splitter_->sizes()[0];

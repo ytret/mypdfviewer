@@ -2,9 +2,13 @@
 #include "pdf_view.h"
 #include <QAbstractScrollArea>
 #include <QApplication>
+#include <QAtomicInt>
 #include <QBuffer>
 #include <QCache>
 #include <QClipboard>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPdfBookmarkModel>
@@ -12,6 +16,7 @@
 #include <QPdfLinkModel>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -84,6 +89,34 @@ struct RenderedPage {
     QSize pixels;
 };
 
+struct SearchUpdate {
+    QVector<SearchResult> results;
+    // Parallel to results; page-space bounds for each result's highlight.
+    QVector<QList<QPolygonF>> bounds;
+    bool finished = false;
+    bool truncated = false;
+    QString error;
+};
+
+class LinuxPdfView;
+
+class SearchWorker final : public QThread {
+  public:
+    SearchWorker(LinuxPdfView *owner, QByteArray bytes, SearchRequest request,
+                 quint64 generation);
+    void requestCancel() { cancelled_.storeRelease(1); }
+
+  protected:
+    void run() override;
+
+  private:
+    LinuxPdfView *owner_;
+    QByteArray bytes_;
+    SearchRequest request_;
+    quint64 generation_;
+    QAtomicInt cancelled_{0};
+};
+
 class LinuxPdfView final : public PdfView {
   public:
     LinuxPdfView() : area_(new QAbstractScrollArea(this)), images_(64 * 1024) {
@@ -117,6 +150,8 @@ class LinuxPdfView final : public PdfView {
                 [this] { finishGestureZoom(); });
     }
 
+    ~LinuxPdfView() override { cancelSearch(); }
+
     bool attachRevision(PdfRevision revision, QString &error) override {
         error.clear();
         if (!revision) {
@@ -139,6 +174,7 @@ class LinuxPdfView final : public PdfView {
             return false;
         }
 
+        clearSearch();
         revision_ = std::move(revision);
         pdf_ = std::move(candidate);
         clearGestureZoom();
@@ -171,6 +207,71 @@ class LinuxPdfView final : public PdfView {
     PdfRevision revision() const override { return revision_; }
 
     bool isReady() const override { return bool(pdf_); }
+
+    bool supportsTextSearch() const override { return true; }
+
+    void startSearch(const SearchRequest &request) override {
+        cancelSearch();
+        clearSearchState();
+        if (!pdf_ || request.pattern.isEmpty() || request.maxResults <= 0) {
+            emit searchFinished(false);
+            return;
+        }
+
+        searchWorker_ = new SearchWorker(this, revision_->bytes(), request,
+                                         searchGeneration_);
+        searchWorker_->start();
+    }
+
+    void cancelSearch() override {
+        ++searchGeneration_;
+        if (searchWorker_) {
+            searchWorker_->requestCancel();
+            searchWorker_->wait();
+            delete searchWorker_;
+            searchWorker_ = nullptr;
+        }
+    }
+
+    void setCurrentSearchResult(SearchResultId id, bool reveal) override {
+        currentSearchResult_ = id;
+        if (reveal) revealSearchResult(id);
+        area_->viewport()->update();
+    }
+
+    void clearSearch() override {
+        cancelSearch();
+        clearSearchState();
+    }
+
+    // Called by the worker through a queued invocation on the GUI thread.
+    void receiveSearchUpdate(quint64 generation, SearchUpdate update) {
+        if (generation != searchGeneration_) return;
+
+        if (!update.error.isEmpty()) {
+            if (terminalGeneration_ == generation) return;
+            terminalGeneration_ = generation;
+            emit searchFailed(update.error);
+            return;
+        }
+
+        if (!update.results.isEmpty()) {
+            for (int i = 0; i < update.results.size(); ++i) {
+                const auto &result = update.results[i];
+                searchResultPages_.insert(result.id, result.page);
+                searchResultBounds_.insert(result.id, update.bounds.value(i));
+                searchByPage_[result.page].append(result.id);
+            }
+            emit searchResultsAdded(update.results);
+            if (area_) area_->viewport()->update();
+        }
+
+        if (update.finished) {
+            if (terminalGeneration_ == generation) return;
+            terminalGeneration_ = generation;
+            emit searchFinished(update.truncated);
+        }
+    }
 
     ViewState captureState() const override {
         if (pending_) return *pending_;
@@ -494,6 +595,30 @@ class LinuxPdfView final : public PdfView {
         emit navigationRequested(destination, modifiers);
     }
 
+    void clearSearchState() {
+        searchResultPages_.clear();
+        searchResultBounds_.clear();
+        searchByPage_.clear();
+        currentSearchResult_ = 0;
+        if (area_) area_->viewport()->update();
+    }
+
+    void revealSearchResult(SearchResultId id) {
+        const auto page = searchResultPages_.constFind(id);
+        const auto bounds = searchResultBounds_.constFind(id);
+        if (page == searchResultPages_.cend() ||
+            bounds == searchResultBounds_.cend() || bounds->isEmpty())
+            return;
+
+        const auto rect = pageRect(page.value());
+        const auto target = bounds->first().boundingRect();
+        const int margin = 12;
+        area_->horizontalScrollBar()->setValue(
+            qRound(rect.x() + target.left() * scale_ - margin));
+        area_->verticalScrollBar()->setValue(
+            qRound(rect.y() + target.top() * scale_ - margin));
+    }
+
     static constexpr double pointsToPixels = 96.0 / 72.0;
     static constexpr double minZoom = 0.05;
     static constexpr double maxZoom = 16.0;
@@ -637,6 +762,26 @@ class LinuxPdfView final : public PdfView {
             }
 
             painter.drawImage(rect, image);
+            const auto highlights = searchByPage_.constFind(i);
+            if (highlights != searchByPage_.cend()) {
+                painter.save();
+                painter.translate(rect.topLeft());
+                painter.scale(scale_, scale_);
+                painter.setPen(Qt::NoPen);
+                for (auto id : highlights.value()) {
+                    const auto bounds = searchResultBounds_.constFind(id);
+                    if (bounds == searchResultBounds_.cend()) continue;
+
+                    QColor color = inverted_
+                                       ? QColor(255, 224, 64)
+                                       : palette().color(QPalette::Highlight);
+                    color.setAlpha(id == currentSearchResult_ ? 160 : 70);
+                    painter.setBrush(color);
+                    for (const auto &polygon : bounds.value())
+                        painter.drawPolygon(polygon);
+                }
+                painter.restore();
+            }
             if (selection_ && selectionPage_ == i) {
                 painter.save();
                 painter.translate(rect.topLeft());
@@ -653,6 +798,13 @@ class LinuxPdfView final : public PdfView {
     }
 
     QAbstractScrollArea *area_;
+    SearchWorker *searchWorker_ = nullptr;
+    quint64 searchGeneration_ = 0;
+    quint64 terminalGeneration_ = 0;
+    QHash<SearchResultId, int> searchResultPages_;
+    QHash<SearchResultId, QList<QPolygonF>> searchResultBounds_;
+    QHash<int, QVector<SearchResultId>> searchByPage_;
+    SearchResultId currentSearchResult_ = 0;
     PdfRevision revision_;
     std::unique_ptr<LoadedPdf> pdf_;
     ViewState state_;
@@ -675,6 +827,116 @@ class LinuxPdfView final : public PdfView {
     std::optional<GestureZoom> gestureZoom_;
     QTimer zoomFrame_, zoomIdle_;
 };
+
+SearchWorker::SearchWorker(LinuxPdfView *owner, QByteArray bytes,
+                           SearchRequest request, quint64 generation)
+    : owner_(owner), bytes_(std::move(bytes)), request_(std::move(request)),
+      generation_(generation) {}
+
+void SearchWorker::run() {
+    LoadedPdf pdf(bytes_);
+    if (cancelled_.loadAcquire()) return;
+
+    if (!pdf.ready() || pdf.document.pageCount() <= 0) {
+        SearchUpdate update;
+        update.error = pdf.document.pageCount() <= 0
+                           ? QStringLiteral("This PDF contains no pages.")
+                           : loadError(pdf);
+        QMetaObject::invokeMethod(
+            owner_,
+            [owner = owner_, generation = generation_,
+             update = std::move(update)]() mutable {
+                owner->receiveSearchUpdate(generation, std::move(update));
+            },
+            Qt::QueuedConnection);
+        return;
+    }
+
+    const int pageCount = pdf.document.pageCount();
+    const int origin = std::clamp(request_.originPage, 0, pageCount - 1);
+    const auto caseSensitivity =
+        request_.matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    const int maxResults = std::max(1, request_.maxResults);
+    QVector<SearchResult> pending;
+    QVector<QList<QPolygonF>> pendingBounds;
+    SearchResultId nextId = 1;
+    bool capped = false;
+    bool truncated = false;
+
+    auto post = [&](bool finished, bool truncatedNow) {
+        if (cancelled_.loadAcquire()) return;
+
+        SearchUpdate update;
+        update.results = std::move(pending);
+        update.bounds = std::move(pendingBounds);
+        update.finished = finished;
+        update.truncated = truncatedNow;
+        pending = {};
+        pendingBounds = {};
+        QMetaObject::invokeMethod(
+            owner_,
+            [owner = owner_, generation = generation_,
+             update = std::move(update)]() mutable {
+                owner->receiveSearchUpdate(generation, std::move(update));
+            },
+            Qt::QueuedConnection);
+    };
+
+    for (int offset = 0; offset < pageCount; ++offset) {
+        if (cancelled_.loadAcquire()) return;
+
+        const int page = (origin + offset) % pageCount;
+        const QString text = pdf.document.getAllText(page).text();
+        if (text.isEmpty()) continue;
+
+        int from = 0;
+        int ordinal = 0;
+        while (true) {
+            if (cancelled_.loadAcquire()) return;
+
+            const int start = static_cast<int>(
+                text.indexOf(request_.pattern, from, caseSensitivity));
+            if (start < 0) break;
+            if (capped) {
+                truncated = true;
+                break;
+            }
+
+            const auto selection = pdf.document.getSelectionAtIndex(
+                page, start, static_cast<int>(request_.pattern.size()));
+            if (!selection.isValid() ||
+                selection.text().compare(request_.pattern, caseSensitivity) !=
+                    0) {
+                from = start + 1;
+                continue;
+            }
+
+            const int matchedSize = static_cast<int>(
+                std::max<qsizetype>(1, selection.text().size()));
+            const int contextStart = std::max(0, start - 64);
+            SearchResult result;
+            result.id = nextId++;
+            result.page = page;
+            result.indexOnPage = ordinal++;
+            result.text = selection.text();
+            result.contextBefore = text.mid(contextStart, start - contextStart);
+            result.contextAfter = text.mid(start + matchedSize, 64);
+            pending.append(std::move(result));
+            pendingBounds.append(selection.bounds());
+
+            if (pending.size() >= 100) post(false, false);
+            if (nextId - 1 >= static_cast<SearchResultId>(maxResults))
+                capped = true;
+            from = start + matchedSize;
+        }
+
+        if (truncated) break;
+        if (!pending.isEmpty()) post(false, false);
+    }
+
+    if (cancelled_.loadAcquire()) return;
+    post(true, truncated);
+}
 } // namespace
 
 PdfRevision preparePdfDocument(const QString &path, RevisionId revision,

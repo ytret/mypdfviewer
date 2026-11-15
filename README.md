@@ -118,7 +118,9 @@ the Open dialog, or your desktop's Open With menu.
 - Drag tabs to reorder; use the **Window** menu to move tabs to another/new window.
 - **Cmd+N** creates a window; **Cmd+W** closes a tab; **Cmd+Shift+W** closes a window.
   Closing the last window keeps the app running; **Cmd+Q** quits.
-- **Cmd+F** focuses the live TOC filter. Arrow keys select; Enter navigates; Escape clears.
+- **Cmd+F** focuses the live TOC filter on macOS; **Ctrl+F** opens full-text
+  search on Linux. Arrow keys select TOC results; Enter navigates; Escape clears
+  the filter. **F3** / **Shift+F3** move between Linux search results, and
   **Ctrl+K** deletes from the cursor to the end of the filter.
 - **Cmd+L** focuses page entry: use a label (`iv`, `D1-123`) or `#38` for physical page 38.
   The toolbar shows the current label and physical position. **Previous** / **Next** step pages.

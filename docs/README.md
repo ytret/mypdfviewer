@@ -20,7 +20,7 @@ notes, and the guides use all of them.
 | [product/scope.md](product/scope.md) | Purpose, platforms, feature scope, settled design decisions, and out-of-scope work. |
 | [architecture/overview.md](architecture/overview.md) | Component map, data model, adapter boundary, and where each subsystem lives. |
 | [architecture/shell.md](architecture/shell.md) | Windows, tabs, commands, menus, document focus, and settings entry points. |
-| [architecture/navigation.md](architecture/navigation.md) | Contents filtering, page entry, links, history, zoom modes, and reading-position following. |
+| [architecture/navigation.md](architecture/navigation.md) | Contents filtering, full-text search, page entry, links, history, zoom modes, and reading-position following. |
 | [architecture/persistence.md](architecture/persistence.md) | Appearance modes, session checkpoints, resume records, settings, and restoration. |
 | [architecture/file-lifecycle.md](architecture/file-lifecycle.md) | File identity, watching, reload transactions, retries, and missing files. |
 | [architecture/macos/adapter.md](architecture/macos/adapter.md) | PDFKit document/view split, revisions, native state capture, focus, and transfer. |

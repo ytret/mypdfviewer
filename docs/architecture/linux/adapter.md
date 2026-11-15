@@ -64,12 +64,52 @@ adapter's inversion flag.
 The installed desktop entry accepts multiple local PDF paths and advertises
 `application/pdf`; it does not override the user's default PDF application.
 
+## Full-text search
+
+Linux implements the shared optional search contract. `supportsTextSearch()`
+returns true; macOS keeps the default unsupported implementation, so the shell
+installs no full-text actions there and Cmd+F remains the Contents fallback.
+
+- A `QThread` worker owns a separate `QPdfDocument` created from the revision's
+  immutable bytes. It scans pages from the requested origin forward, then wraps.
+- Each page is read with `QPdfDocument::getAllText`. Literal matching uses
+  `QString::indexOf` with the find bar's case mode. Each accepted match is
+  validated with `getSelectionAtIndex(page, start, pattern.size())`; the native
+  selection supplies page-space highlight polygons. Matches that do not validate
+  are skipped rather than painted at the wrong location.
+- Matching is non-overlapping and per page. Page boundaries and newlines in the
+  extracted text break a match; overlapping occurrences at the same start are
+  not produced. Context is the 64 code units before and after the match.
+- Results are batched to the GUI thread. The adapter stores bounds by result ID
+  and page, re-emits the public results, and paints all matches in
+  `paintEvent`. The current match gets a stronger color; inverted pages use a
+  yellow highlight so it stays visible.
+- The adapter stores at most `maxResults` (the shell uses 1000). After the cap,
+  the worker continues scanning text only. Finding one more match reports
+  `searchFinished(true)`; reaching the end without one reports false, so an exact
+  1000 is not mislabeled `1000+`.
+- Cancellation is an atomic flag checked between pages, matches, and text-only
+  cap checks. A new search, `clearSearch`, a successful revision attach, or view
+  destruction cancels and joins the previous worker before replacing it. Qt PDF
+  calls such as `getAllText` and `getSelectionAtIndex` cannot be interrupted.
+  Generation numbers drop queued batches from superseded workers.
+- Revealing a result scrolls the first highlight polygon near the viewport's
+  top-left. Painting and reveal never create navigation history; the shell
+  records the first departure in a find session.
+- Inactive-tab searches are allowed and use the same process-global PDFium
+  mutex as rendering, so a background search can briefly delay a page render.
+
 ## Current limits
 
 - Rendering runs on the GUI thread. Complex pages may briefly block interaction
   on their first render; cached pages avoid that work.
 - Very high zoom magnifies the bounded page image rather than rendering tiles.
 - Text selection stays within its starting page and does not auto-scroll.
+- Full-text search is literal and per page. It does not match across page
+  boundaries or newlines, and it has no regex, whole-word, diacritic-folding, or
+  cross-line mode. At most 1000 results are retained.
+- Full-text search is Linux-only. macOS exposes the adapter capability but has no
+  native search implementation yet.
 - External URLs are ignored; forms and annotations are read-only.
 - Password-protected PDFs remain unsupported, as on macOS.
 - Automated UI tests use the offscreen platform. Wayland/X11 behavior, desktop
@@ -91,8 +131,12 @@ navigation, invalid revisions, and shell reload recovery. Resize regressions
 compare the refined page image with a freshly rendered view and check anchor
 preservation across mixed portrait/landscape pages in all zoom modes.
 `preparedGeometryHandoff` checks that the page sizes measured while preparing a
-revision are reused for its views and never leak into another revision. The
-shared storage and navigation suites also run on Linux; no macOS SDK is needed.
+revision are reused for its views and never leak into another revision.
+`textSearch` covers literal results, context, case modes, non-ASCII extraction,
+line-break behavior, empty requests, and replacing a running worker. `searchCap`
+distinguishes exactly 1000 from more than 1000, and `searchHighlightAndReveal`
+checks highlight pixels and reveal. The shared storage, navigation, and
+search-session suites also run on Linux; no macOS SDK is needed.
 
 ## Large-document opening
 
@@ -173,3 +217,21 @@ Worst individual steps decreased from 115–116 ms to 12–22 ms. Final refineme
 used another 17 ms of CPU after the window drag and 5 ms after the Contents drag.
 These numbers come from a synthetic drag with a warmed page; interactive
 compositor performance and first-time page rendering can differ.
+
+## Large-document search benchmark
+
+The opt-in benchmark reports first-result latency, finish time, match count,
+worker cancellation/join time, and the worst GUI stall observed while the search
+is running. It is skipped unless a PDF is supplied. Set
+`MYPDFVIEWER_BENCHMARK_SEARCH` to override the default `the` pattern:
+
+```sh
+QT_QPA_PLATFORM=offscreen \
+  MYPDFVIEWER_BENCHMARK_PDF=/path/to/large.pdf \
+  MYPDFVIEWER_BENCHMARK_SEARCH=the \
+  ./build-arch/linux_adapter_test largeDocumentSearchBenchmark
+```
+
+The benchmark measures from `startSearch` while processing paint events, so it
+also exposes UI stalls caused by PDFium lock contention. Cancellation time
+includes waiting for the current Qt PDF call to return.

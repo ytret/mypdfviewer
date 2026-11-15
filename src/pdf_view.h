@@ -1,6 +1,7 @@
 #pragma once
 
 #include "documents/pdf_document.h"
+#include "documents/search.h"
 #include <QWidget>
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,14 @@ class PdfView : public QWidget {
     virtual void copySelection() = 0;
     virtual bool isReady() const = 0;
 
+    // Full-text search is optional. The default implementation keeps
+    // platforms without a native search implementation buildable and inert.
+    virtual bool supportsTextSearch() const { return false; }
+    virtual void startSearch(const SearchRequest &) {}
+    virtual void cancelSearch() {}
+    virtual void setCurrentSearchResult(SearchResultId, bool) {}
+    virtual void clearSearch() {}
+
     int pageCount() const { return revision() ? revision()->pageCount() : 0; }
     int currentPage() const {
         return pageCount() ? captureState().anchor.page + 1 : 0;
@@ -59,6 +68,9 @@ class PdfView : public QWidget {
     void filesDropped(const QStringList &paths);
     void navigationRequested(Destination destination,
                              Qt::KeyboardModifiers modifiers);
+    void searchResultsAdded(const QVector<SearchResult> &results);
+    void searchFinished(bool truncated);
+    void searchFailed(const QString &message);
 };
 
 std::unique_ptr<PdfView> createPdfView();
