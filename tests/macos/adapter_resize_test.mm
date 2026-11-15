@@ -1,7 +1,7 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
-#include "platform/macos/read_only_pdf_view.h"
-#include "platform/macos/resize_preview.h"
+#include "platform/macos/rendering/resize_preview.h"
+#include "platform/macos/view/read_only_pdf_view.h"
 
 #include <limits>
 

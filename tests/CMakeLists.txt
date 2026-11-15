@@ -28,9 +28,9 @@ endif()
 
 qt_add_executable(scroll_session_test
     ${TEST_UNIT_DIR}/scroll_session_test.cpp
-    "${PROJECT_SOURCE_DIR}/src/platform/macos/scroll_session.cpp")
+    "${PROJECT_SOURCE_DIR}/src/platform/macos/view/scroll_session.cpp")
 target_include_directories(scroll_session_test PRIVATE
-    "${PROJECT_SOURCE_DIR}/src/platform/macos")
+    "${PROJECT_SOURCE_DIR}/src/platform/macos/view")
 target_link_libraries(scroll_session_test PRIVATE Qt6::Test)
 add_test(NAME preview_state_machine COMMAND scroll_session_test)
 

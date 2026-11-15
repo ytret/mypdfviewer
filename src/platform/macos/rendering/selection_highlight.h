@@ -28,7 +28,6 @@ selectionHighlightRects(PDFView *view);
 - (void)updateInView:(PDFView *)view
             inverted:(BOOL)inverted
           appearance:(NSAppearance *)appearance;
-- (void)removeAll;
 @end
 
 // Paints every full-text search match above PDFKit's page layers. PDFKit's

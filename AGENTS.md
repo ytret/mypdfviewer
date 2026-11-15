@@ -5,7 +5,10 @@
 My PDF Viewer is a read-only PDF viewer using C++20 and Qt 6 Widgets.
 `src/pdf_view.h` defines the shared adapter interface. Platform implementations
 live in `src/platform/macos/` (Objective-C++ and PDFKit) and
-`src/platform/linux/` (Qt PDF). Keep platform-specific behavior there.
+`src/platform/linux/` (Qt PDF). The macOS adapter is grouped into `document/`
+(bytes to native objects and metadata), `rendering/` (page rasters and the
+surfaces that compose them), and `view/` (`PdfView` hosting, input, sync,
+search). Keep platform-specific behavior there.
 Shared application lifecycle, document loading, navigation, persistence, and UI
 live in `src/app/`, `src/documents/`, `src/navigation/`, `src/state/`, and
 `src/ui/`. Tests are in `tests/`: `unit/` holds the GUI-free Qt suites,

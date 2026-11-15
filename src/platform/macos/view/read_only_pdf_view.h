@@ -2,8 +2,8 @@
 
 #include "pdf_readiness.h"
 #include "pdf_view.h"
-#include "preview_host.h"
-#include "resize_preview.h"
+#include "platform/macos/rendering/preview_host.h"
+#include "platform/macos/rendering/resize_preview.h"
 
 #import <AppKit/AppKit.h>
 #import <PDFKit/PDFKit.h>

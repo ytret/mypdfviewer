@@ -1,7 +1,7 @@
-#include "page_raster.h"
 #include "pdf_support.h"
+#include "platform/macos/rendering/page_raster.h"
+#include "platform/macos/rendering/selection_highlight.h"
 #include "read_only_pdf_view.h"
-#include "selection_highlight.h"
 
 #include <algorithm>
 #include <cmath>

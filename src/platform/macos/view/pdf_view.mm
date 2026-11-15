@@ -1,12 +1,12 @@
 #include "mac_pdf_view.h"
 
-#include "device_color_spaces.h"
 #include "documents/file_snapshot.h"
-#include "outline_index.h"
-#include "page_labels.h"
-#include "page_raster.h"
 #include "pdf_support.h"
-#include "read_only_pdf_document.h"
+#include "platform/macos/document/device_color_spaces.h"
+#include "platform/macos/document/outline_index.h"
+#include "platform/macos/document/page_labels.h"
+#include "platform/macos/document/read_only_pdf_document.h"
+#include "platform/macos/rendering/page_raster.h"
 
 #include <QApplication>
 #include <QFileInfo>

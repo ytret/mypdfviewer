@@ -1,13 +1,13 @@
 #pragma once
 
 #include "documents/pdf_document.h"
-#include "page_raster_source.h"
 #include "pdf_pane_host.h"
 #include "pdf_readiness.h"
 #include "pdf_view.h"
-#include "preview_host.h"
+#include "platform/macos/rendering/page_raster_source.h"
+#include "platform/macos/rendering/preview_host.h"
+#include "platform/macos/rendering/resize_preview.h"
 #include "read_only_pdf_view.h"
-#include "resize_preview.h"
 #include "scroll_session.h"
 
 #include <QElapsedTimer>

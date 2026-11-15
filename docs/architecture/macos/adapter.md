@@ -7,25 +7,48 @@ handoffs are in [scrolling.md](scrolling.md); inversion and rendering quality in
 
 ## Source map
 
+`src/platform/macos/` holds `application_events.mm` only. Everything else is
+grouped by concern: `document/` opens bytes into native objects, `rendering/`
+turns pages into pixels, and `view/` is the `PdfView` implementation.
+
+### `src/platform/macos/document/` — opening and preparing a revision
+
 | File | Responsibility |
 | --- | --- |
-| `src/platform/macos/mac_pdf_view.{h,mm}` | `PdfView` implementation and adapter lifecycle. |
-| `src/platform/macos/pdf_view.mm` | Native view installation, state capture/restore, appearance, revision attach. |
-| `src/platform/macos/pdf_view_input.mm` | Mouse, wheel, keyboard, drag-drop, cursor and link handling. |
-| `src/platform/macos/pdf_view_preview.mm` | Preview/sync pipeline, overlay input routing, resize and zoom handoff. |
-| `src/platform/macos/pdf_view_search.mm` | `PdfView` search contract, result storage, reveal, and highlight synchronization. |
-| `src/platform/macos/pdf_search.{h,mm}` | Incremental PDFKit page-string search driver with stable IDs, context, and exact cap handling. |
-| `src/platform/macos/read_only_pdf_view.{h,mm}` | `PDFView` subclass: draw hook, inversion, selection highlight, pan/select tools, accessibility gating. |
-| `src/platform/macos/read_only_pdf_document.{h,mm}` | Document subclass that disables writing and keeps forms read-only. |
-| `src/platform/macos/pdf_pane_host.{h,mm}` | Overlay scroll surface, input router, file-drop container. |
-| `src/platform/macos/preview_host.{h,mm}` | Opaque preview surface above the native view. |
-| `src/platform/macos/page_raster*.{h,mm}` | Worker rasterization, bitmap/IOSurface layout, paper color. |
-| `src/platform/macos/scroll_session.{h,cpp}` | Platform-independent scroll state machine, geometry, anchors, sync controller. |
-| `src/platform/macos/resize_preview.{h,mm}` | Window/sidebar resize and interactive zoom previews. |
-| `src/platform/macos/selection_highlight.{h,mm}` | Selection highlights for inverted paper and previews, plus search rectangles. |
-| `src/platform/macos/pdf_readiness.{h,mm}` | Handoff readiness probes. |
-| `src/platform/macos/outline_index.*`, `page_labels.*` | Fast metadata extraction from PDF catalog structures. |
-| `src/platform/macos/application_events.mm` | Dock reopen, application font, AppKit bridge. |
+| `read_only_pdf_document.{h,mm}` | Document subclass that disables writing and keeps forms read-only; worker-owned raster documents. |
+| `device_color_spaces.{h,mm}` | In-memory image color-space rewrite applied before PDFKit sees the bytes. |
+| `outline_index.*`, `page_labels.*` | Fast metadata extraction from PDF catalog structures. |
+
+### `src/platform/macos/rendering/` — pixels
+
+| File | Responsibility |
+| --- | --- |
+| `page_raster*.{h,mm}` | Worker rasterization, bitmap/IOSurface layout, paper color. |
+| `preview_host.{h,mm}` | Opaque preview surface above the native view. |
+| `resize_preview.{h,mm}` | Window/sidebar resize and interactive zoom previews. |
+| `selection_highlight.{h,mm}` | Selection highlights for inverted paper and previews, plus search rectangles. |
+
+### `src/platform/macos/view/` — the adapter view
+
+| File | Responsibility |
+| --- | --- |
+| `mac_pdf_view.{h,mm}` | `PdfView` implementation and adapter lifecycle. |
+| `pdf_view.mm` | Native view installation, state capture/restore, appearance, revision attach. |
+| `pdf_view_input.mm` | Mouse, wheel, keyboard, drag-drop, cursor and link handling. |
+| `pdf_view_preview.mm` | Preview/sync pipeline, overlay input routing, resize and zoom handoff. |
+| `pdf_view_search.mm` | `PdfView` search contract, result storage, reveal, and highlight synchronization. |
+| `pdf_search.{h,mm}` | Incremental PDFKit page-string search driver with stable IDs, context, and exact cap handling. |
+| `read_only_pdf_view.{h,mm}` | `PDFView` subclass: draw hook, inversion, selection highlight, pan/select tools, accessibility gating. |
+| `pdf_pane_host.{h,mm}` | Overlay scroll surface, input router, file-drop container. |
+| `scroll_session.{h,cpp}` | Platform-independent scroll state machine, geometry, anchors, sync controller. |
+| `pdf_readiness.{h,mm}` | Handoff readiness probes. |
+| `pdf_support.h` | AppKit/PDFKit helpers shared by the files above. |
+
+### Top level
+
+| File | Responsibility |
+| --- | --- |
+| `application_events.mm` | Dock reopen, application font, AppKit bridge. |
 
 ## Document and view boundary
 

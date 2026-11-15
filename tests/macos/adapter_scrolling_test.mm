@@ -1,6 +1,6 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
-#include "platform/macos/selection_highlight.h"
+#include "platform/macos/rendering/selection_highlight.h"
 
 using namespace adapter_test;
 

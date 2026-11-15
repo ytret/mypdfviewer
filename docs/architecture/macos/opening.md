@@ -28,7 +28,7 @@ resolves thousands of outline destinations through a growing PDFKit page cache.
 Sampling showed repeated page-cache scans and ordered-set construction in
 `PDFDestination.page` and `PDFDocument.pageAtIndex:`.
 
-Current behavior (`page_labels.mm`, `outline_index.mm`):
+Current behavior (`document/page_labels.mm`, `document/outline_index.mm`):
 
 - Expands flat page-label ranges from the Core Graphics catalog without
   constructing PDFKit pages. Nested, malformed, or unsupported label trees keep

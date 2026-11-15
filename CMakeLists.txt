@@ -20,26 +20,49 @@ if(APPLE)
     enable_language(OBJCXX)
     set(CMAKE_OBJCXX_STANDARD 20)
     set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
-    set(PLATFORM_SOURCES src/platform/macos/page_raster.mm
-        src/platform/macos/page_raster.h
-        src/platform/macos/mac_pdf_view.h
-        src/platform/macos/pdf_view.mm
-        src/platform/macos/page_labels.mm src/platform/macos/page_labels.h
-        src/platform/macos/outline_index.mm src/platform/macos/outline_index.h
-        src/platform/macos/pdf_view_input.mm
-        src/platform/macos/device_color_spaces.mm src/platform/macos/device_color_spaces.h
-        src/platform/macos/pdf_view_preview.mm
-        src/platform/macos/pdf_view_search.mm
-        src/platform/macos/pdf_search.mm src/platform/macos/pdf_search.h
-        src/platform/macos/pdf_readiness.mm src/platform/macos/scroll_session.cpp
-        src/platform/macos/read_only_pdf_document.mm src/platform/macos/read_only_pdf_document.h
-        src/platform/macos/page_raster_source.mm src/platform/macos/page_raster_source.h
-        src/platform/macos/pdf_pane_host.mm src/platform/macos/pdf_pane_host.h
-        src/platform/macos/resize_preview.mm src/platform/macos/resize_preview.h
-        src/platform/macos/read_only_pdf_view.mm src/platform/macos/read_only_pdf_view.h
-        src/platform/macos/selection_highlight.mm src/platform/macos/selection_highlight.h
-        src/platform/macos/preview_host.mm src/platform/macos/preview_host.h
-        src/platform/macos/pdf_support.h)
+    # Opening and preparing a revision: native document objects, metadata
+    # extraction, and the in-memory image color-space rewrite.
+    set(MACOS_DOCUMENT_SOURCES
+        src/platform/macos/document/read_only_pdf_document.mm
+        src/platform/macos/document/read_only_pdf_document.h
+        src/platform/macos/document/device_color_spaces.mm
+        src/platform/macos/document/device_color_spaces.h
+        src/platform/macos/document/outline_index.mm
+        src/platform/macos/document/outline_index.h
+        src/platform/macos/document/page_labels.mm
+        src/platform/macos/document/page_labels.h)
+    # Pixels: page rasters and the surfaces that compose them over the view.
+    set(MACOS_RENDERING_SOURCES
+        src/platform/macos/rendering/page_raster.mm
+        src/platform/macos/rendering/page_raster.h
+        src/platform/macos/rendering/page_raster_source.mm
+        src/platform/macos/rendering/page_raster_source.h
+        src/platform/macos/rendering/preview_host.mm
+        src/platform/macos/rendering/preview_host.h
+        src/platform/macos/rendering/resize_preview.mm
+        src/platform/macos/rendering/resize_preview.h
+        src/platform/macos/rendering/selection_highlight.mm
+        src/platform/macos/rendering/selection_highlight.h)
+    # The adapter view: PDFKit hosting, input, sync, handoff, and search.
+    set(MACOS_VIEW_SOURCES
+        src/platform/macos/view/mac_pdf_view.h
+        src/platform/macos/view/pdf_view.mm
+        src/platform/macos/view/pdf_view_input.mm
+        src/platform/macos/view/pdf_view_preview.mm
+        src/platform/macos/view/pdf_view_search.mm
+        src/platform/macos/view/read_only_pdf_view.mm
+        src/platform/macos/view/read_only_pdf_view.h
+        src/platform/macos/view/pdf_pane_host.mm
+        src/platform/macos/view/pdf_pane_host.h
+        src/platform/macos/view/pdf_readiness.mm
+        src/platform/macos/view/pdf_readiness.h
+        src/platform/macos/view/pdf_search.mm
+        src/platform/macos/view/pdf_search.h
+        src/platform/macos/view/pdf_support.h
+        src/platform/macos/view/scroll_session.cpp
+        src/platform/macos/view/scroll_session.h)
+    set(PLATFORM_SOURCES ${MACOS_DOCUMENT_SOURCES} ${MACOS_RENDERING_SOURCES}
+        ${MACOS_VIEW_SOURCES})
     set(APPLICATION_EVENTS src/platform/macos/application_events.mm)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)

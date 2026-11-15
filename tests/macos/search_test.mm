@@ -1,5 +1,5 @@
-#include "platform/macos/pdf_search.h"
-#include "platform/macos/read_only_pdf_document.h"
+#include "platform/macos/document/read_only_pdf_document.h"
+#include "platform/macos/view/pdf_search.h"
 
 #include <QEventLoop>
 #include <QTest>

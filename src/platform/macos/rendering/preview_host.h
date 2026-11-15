@@ -1,6 +1,6 @@
 #pragma once
 #include "documents/pdf_document.h"
-#include "scroll_session.h"
+#include "platform/macos/view/scroll_session.h"
 #import <AppKit/AppKit.h>
 #import <PDFKit/PDFKit.h>
 

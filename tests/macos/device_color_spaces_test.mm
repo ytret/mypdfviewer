@@ -5,7 +5,7 @@
 // are in docs/architecture/macos/color-management.md. These tests pin the parts
 // a document may vary: where the cross-reference lives, encryption, object
 // streams, and malformed files, where the rewrite must leave the bytes alone.
-#include "platform/macos/device_color_spaces.h"
+#include "platform/macos/document/device_color_spaces.h"
 
 #include <QTest>
 

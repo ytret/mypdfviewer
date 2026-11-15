@@ -1,4 +1,4 @@
-#include "page_raster.h"
+#include "platform/macos/rendering/page_raster.h"
 #include "read_only_pdf_document.h"
 
 @implementation ReadOnlyPDFDocument

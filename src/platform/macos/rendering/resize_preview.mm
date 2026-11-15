@@ -1,7 +1,7 @@
 #include "page_raster.h"
 #include "page_raster_source.h"
-#include "pdf_support.h"
-#include "read_only_pdf_view.h"
+#include "platform/macos/view/pdf_support.h"
+#include "platform/macos/view/read_only_pdf_view.h"
 #include "resize_preview.h"
 
 #include <algorithm>

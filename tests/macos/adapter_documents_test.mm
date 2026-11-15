@@ -1,7 +1,7 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
-#include "platform/macos/page_labels.h"
-#include "platform/macos/read_only_pdf_document.h"
+#include "platform/macos/document/page_labels.h"
+#include "platform/macos/document/read_only_pdf_document.h"
 #include <QCheckBox>
 
 using namespace adapter_test;

@@ -13,7 +13,7 @@ agree. Inversion geometry and the preview pipeline are in
   `ReadOnlyPDFView`'s `drawPage:toBitmapContext:` calls `[super
   drawPage:toContext:]`, and the cropped tile rasters call
   `CGContextDrawPDFPage` on the page's `CGPDFPageRef`, both into a bitmap or an
-  `IOSurface` (`page_raster_source.mm`, `resize_preview.mm`).
+  `IOSurface` (`rendering/page_raster_source.mm`, `rendering/resize_preview.mm`).
 - The built-in display profile on the reference machine is a P3-class ICC
   profile ("Color LCD"). sRGB values are not identity values there: `(0,145,189)`
   becomes `(63,143,185)`.
@@ -145,8 +145,9 @@ them would add bytes and parser risk without moving a pixel.
 
 ### What shipped
 
-`promoteImageColorSpaces` in `src/platform/macos/device_color_spaces.mm`, called
-from `preparePdfDocumentBytes` in `pdf_view.mm` before the bytes reach PDFKit.
+`promoteImageColorSpaces` in `src/platform/macos/document/device_color_spaces.mm`,
+called from `preparePdfDocumentBytes` in `view/pdf_view.mm` before the bytes
+reach PDFKit.
 Every reader and raster document takes its bytes from that revision, so one call
 covers tiles, previews, and the worker rasters. The file on disk is never
 written. `MYPDFVIEWER_DISABLE_IMAGE_COLOR_PROMOTION` skips the rewrite, which is

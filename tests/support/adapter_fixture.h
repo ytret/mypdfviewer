@@ -7,9 +7,9 @@
 #include "ui/tab_controller.h"
 
 #include "navigation/outline_model.h"
-#include "platform/macos/pdf_readiness.h"
-#include "platform/macos/preview_host.h"
-#include "platform/macos/read_only_pdf_view.h"
+#include "platform/macos/rendering/preview_host.h"
+#include "platform/macos/view/pdf_readiness.h"
+#include "platform/macos/view/read_only_pdf_view.h"
 #include <QAction>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>

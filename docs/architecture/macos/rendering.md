@@ -53,7 +53,7 @@ zoom.
 PDFKit paints its selection with a multiply blend: paper takes the selection
 color and glyphs stay dark. Inverted paper is black with light glyphs, where
 multiply paints nothing. Both surfaces resolve the highlight in
-`selection_highlight.mm`:
+`rendering/selection_highlight.mm`:
 
 - On inverted paper, the selection color is held at white — the identity of the
   multiply blend — so PDFKit paints nothing, and a `SelectionHighlightOverlay`

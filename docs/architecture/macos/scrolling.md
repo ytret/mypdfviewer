@@ -45,13 +45,13 @@ flowchart TB
 
 | Component | Source | Responsibility |
 | --- | --- | --- |
-| `PdfPaneHost` | `pdf_pane_host.mm` | Window container carrying the native view, overlay scrollers, and file drops. |
-| `OverlayScrollView` / `ScrollDocument` | `pdf_pane_host.mm` | The only user-facing scroll surface; owns the logical offset. |
-| `PreviewHost` | `preview_host.mm` | Opaque sibling above the native view; positions and paints page rasters and selection. |
-| `ScrollSession`, `SyncController`, `Geometry` | `scroll_session.{h,cpp}` | Platform-independent coordinates, state machine, and sync lifecycle. |
-| `PageRasterSource` | `page_raster_source.mm` | Worker-owned PDF rendering into bitmaps or IOSurfaces. |
-| `ResizePreview` | `resize_preview.mm` | Window/sidebar resize and interactive zoom previews. |
-| `ReadOnlyPDFView` | `read_only_pdf_view.mm` | Native view: draw hook, interaction, hover hit tests. |
+| `PdfPaneHost` | `view/pdf_pane_host.mm` | Window container carrying the native view, overlay scrollers, and file drops. |
+| `OverlayScrollView` / `ScrollDocument` | `view/pdf_pane_host.mm` | The only user-facing scroll surface; owns the logical offset. |
+| `PreviewHost` | `rendering/preview_host.mm` | Opaque sibling above the native view; positions and paints page rasters and selection. |
+| `ScrollSession`, `SyncController`, `Geometry` | `view/scroll_session.{h,cpp}` | Platform-independent coordinates, state machine, and sync lifecycle. |
+| `PageRasterSource` | `rendering/page_raster_source.mm` | Worker-owned PDF rendering into bitmaps or IOSurfaces. |
+| `ResizePreview` | `rendering/resize_preview.mm` | Window/sidebar resize and interactive zoom previews. |
+| `ReadOnlyPDFView` | `view/read_only_pdf_view.mm` | Native view: draw hook, interaction, hover hit tests. |
 
 ## Frozen native view
 

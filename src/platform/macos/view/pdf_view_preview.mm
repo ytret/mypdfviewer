@@ -1,9 +1,9 @@
 #include "mac_pdf_view.h"
 
 #include "documents/file_snapshot.h"
-#include "page_raster.h"
 #include "pdf_support.h"
-#include "read_only_pdf_document.h"
+#include "platform/macos/document/read_only_pdf_document.h"
+#include "platform/macos/rendering/page_raster.h"
 
 #include <QApplication>
 #include <QFileInfo>

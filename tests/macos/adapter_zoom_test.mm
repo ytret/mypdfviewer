@@ -1,8 +1,8 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
-#include "platform/macos/page_raster.h"
-#include "platform/macos/pdf_support.h"
-#include "platform/macos/read_only_pdf_view.h"
+#include "platform/macos/rendering/page_raster.h"
+#include "platform/macos/view/pdf_support.h"
+#include "platform/macos/view/read_only_pdf_view.h"
 
 #include <algorithm>
 #include <cmath>

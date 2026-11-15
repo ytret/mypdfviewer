@@ -1,6 +1,6 @@
 #include "page_raster.h"
 #include "page_raster_source.h"
-#include "read_only_pdf_document.h"
+#include "platform/macos/document/read_only_pdf_document.h"
 
 #include <algorithm>
 #include <cmath>

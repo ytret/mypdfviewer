@@ -1,6 +1,6 @@
 #include "page_raster.h"
 #include "page_raster_source.h"
-#include "pdf_support.h"
+#include "platform/macos/view/pdf_support.h"
 #include "preview_host.h"
 #include "selection_highlight.h"
 
