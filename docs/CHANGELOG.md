@@ -4,6 +4,36 @@ Brief release history. Behavior is documented in the topic documents; entries
 below link to them instead of repeating design detail. Earlier per-release
 plans, specifications, and acceptance records are preserved in git history.
 
+## Unreleased version
+
+### Added
+
+- Full-text search on Linux and macOS: Ctrl+F/Cmd+F, match case, highlighted
+  matches with a distinct current match, Find Next/Previous (F3/Shift+F3 or
+  Cmd+G/Cmd+Shift+G), reading-page origin with wrapping, and a 1000-result cap
+  with exact `1000+` detection. Linux uses a background worker; macOS scans
+  PDFKit page strings incrementally and mirrors highlights into previews. A
+  successful revision change clears search. The Contents filter is click-only
+  on both platforms. See [navigation](architecture/navigation.md), the
+  [Linux adapter](architecture/linux/adapter.md), and the
+  [macOS adapter](architecture/macos/adapter.md).
+
+### Changed
+
+- Linux opens large PDFs about four times faster: page sizes measured during
+  metadata preparation are reused by the view, and the outline no longer
+  re-walks the page tree for every entry. See
+  [linux adapter](architecture/linux/adapter.md).
+- Find now opens full-text search on both platforms instead of the Contents
+  filter; the Contents filter is click-only. See
+  [navigation](architecture/navigation.md).
+
+### Fixed
+
+- In system dark appearance, preview selection highlights used the dark UI
+  color while PDFKit kept the light selection color on normal paper; both
+  surfaces now match.
+
 ## v3
 
 ### Added
@@ -19,15 +49,6 @@ plans, specifications, and acceptance records are preserved in git history.
 - Text selection made while previews are visible is mirrored on the preview
   surface and handed to PDFKit when the view synchronizes. See
   [scrolling](architecture/macos/scrolling.md).
-- Full-text search on Linux and macOS: Ctrl+F/Cmd+F, match case, highlighted
-  matches with a distinct current match, Find Next/Previous (F3/Shift+F3 or
-  Cmd+G/Cmd+Shift+G), reading-page origin with wrapping, and a 1000-result cap
-  with exact `1000+` detection. Linux uses a background worker; macOS scans
-  PDFKit page strings incrementally and mirrors highlights into previews. A
-  successful revision change clears search. The Contents filter is click-only
-  on both platforms. See [navigation](architecture/navigation.md), the
-  [Linux adapter](architecture/linux/adapter.md), and the
-  [macOS adapter](architecture/macos/adapter.md).
 
 ### Changed
 
@@ -36,23 +57,13 @@ plans, specifications, and acceptance records are preserved in git history.
 - Faster Contents expansion, collapse, and restoration; a saved expansion state
   no longer slows macOS document opening. See
   [opening](architecture/macos/opening.md).
-- Linux opens large PDFs about four times faster: page sizes measured during
-  metadata preparation are reused by the view, and the outline no longer
-  re-walks the page tree for every entry. See
-  [linux adapter](architecture/linux/adapter.md).
 - Smoother and sharper zooming: interactive wheel zoom, zoom previews, and
   preview-to-native handoffs. See [rendering](architecture/macos/rendering.md).
-- Find now opens full-text search on both platforms instead of the Contents
-  filter; the Contents filter is click-only. See
-  [navigation](architecture/navigation.md).
 
 ### Fixed
 
 - Selected text was invisible or wrongly colored on inverted paper and in
   previews.
-- In system dark appearance, preview selection highlights used the dark UI
-  color while PDFKit kept the light selection color on normal paper; both
-  surfaces now match.
 - Native menu items could disappear, and menu bar actions could be ignored after
   focus changes. See [shell](architecture/shell.md).
 - White lines and rectangles while zooming.
