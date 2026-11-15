@@ -108,6 +108,8 @@ class AdapterTest : public QObject {
     void fractionalZoomTextHandoff();
     void highZoomTextHandoff();
     void renderingPixels();
+    void imageColorSurfaces();
+    void documentColorSurfaces();
     void fileLifecycle();
     void reloadTransactions();
     void largeDocumentOpen();

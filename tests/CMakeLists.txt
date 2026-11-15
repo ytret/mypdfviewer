@@ -66,6 +66,14 @@ if(APPLE)
     add_test(NAME macos_text_search COMMAND macos_search_test)
     set_tests_properties(macos_text_search PROPERTIES TIMEOUT 60)
 
+    qt_add_executable(device_color_spaces_test
+        ${TEST_MACOS_DIR}/device_color_spaces_test.mm)
+    target_compile_options(device_color_spaces_test PRIVATE -fobjc-arc
+        -Wall -Wextra)
+    target_link_libraries(device_color_spaces_test PRIVATE pdf_adapter Qt6::Test)
+    add_test(NAME image_color_spaces COMMAND device_color_spaces_test)
+    set_tests_properties(image_color_spaces PROPERTIES TIMEOUT 60)
+
     option(MYPDFVIEWER_ENABLE_INTERACTIVE_TESTS
         "Register the native macOS adapter suite with CTest" OFF)
     qt_add_executable(adapter_test
@@ -77,6 +85,7 @@ if(APPLE)
         ${TEST_SUPPORT_DIR}/test_display.mm
         ${TEST_MACOS_DIR}/adapter_capture_test.mm
         ${TEST_MACOS_DIR}/adapter_cursor_test.mm
+        ${TEST_MACOS_DIR}/adapter_color_test.mm
         ${TEST_MACOS_DIR}/adapter_documents_test.mm
         ${TEST_MACOS_DIR}/adapter_handoff_test.mm
         ${TEST_MACOS_DIR}/adapter_lifecycle_test.mm
@@ -101,6 +110,8 @@ if(APPLE)
         add_test(NAME preview_surface COMMAND adapter_test siblingPreviewHost darkPageEdges selectionHighlightAfterScroll selectionHighlightMatchesAcrossRenderingModes selectTextStartsFromPreview selectTextDoubleClickFromPreview selectTextReplacesSelectionInBounds overlayScrollLifecycle pageNumberFollowsWheelScroll lowZoomNativeHandoff scrollingToMiddleZoom momentumScrollZoom commandWheelZoom interactiveZoomStaysSharp interactiveZoomAnchorAndEdges middleZoomPixelHandoff interactiveZoomKeepsCompletedDetail interactiveZoomReusesRasterWork)
         add_test(NAME text_search COMMAND adapter_test textSearchAdapter textSearchShell)
         set_tests_properties(text_search PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS interactive)
+        add_test(NAME page_color COMMAND adapter_test imageColorSurfaces)
+        set_tests_properties(page_color PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
         add_test(NAME preview_text_handoff COMMAND adapter_test viewportEdgeHandoff fractionalZoomTextHandoff highZoomTextHandoff endTextHandoff)
         set_tests_properties(preview_text_handoff PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
         add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor resizePixelHandoff liveResizeFitWidth liveResizeManualZoom liveResizeContentsDivider liveResizeFitPage liveResizeAfterScroll zoomedCropsStaySharp browsePanAfterZoom browseCursorAfterFill selectTextCursorAfterScroll browseLinkCursor browseLinkCursorZoomed scrollClipsToPane renderingPixels pageImageBudget lateThumbnail highZoomScrollPreviews pdfkitReadiness)

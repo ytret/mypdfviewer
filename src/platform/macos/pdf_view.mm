@@ -1,5 +1,6 @@
 #include "mac_pdf_view.h"
 
+#include "device_color_spaces.h"
 #include "documents/file_snapshot.h"
 #include "outline_index.h"
 #include "page_labels.h"
@@ -692,7 +693,22 @@ PdfRevision preparePdfDocumentBytes(QByteArray bytes, RevisionId revision,
                                     QString &error) {
     assertGuiThread();
     error.clear();
-    PDFDocument *document = makeDocument(bytes);
+    QByteArray declared;
+    if (qEnvironmentVariableIsEmpty(
+            "MYPDFVIEWER_DISABLE_IMAGE_COLOR_PROMOTION"))
+        declared = promoteImageColorSpaces(bytes);
+    // An unchanged result shares this buffer with `bytes`, so this is the cheap
+    // way to tell a rewritten document from a returned one.
+    if (declared.constData() == bytes.constData()) declared.clear();
+    PDFDocument *document = makeDocument(declared.isEmpty() ? bytes : declared);
+    // The rewrite fails open on anything it cannot read, but a document it
+    // produced and this renderer still rejects must not cost the open: retry
+    // with the bytes as they are, which is how the app renders them today.
+    if (!document && !declared.isEmpty()) {
+        document = makeDocument(bytes);
+    } else if (document && !declared.isEmpty()) {
+        bytes = declared; // the revision owns the bytes that were loaded
+    }
 
     if (!document) {
         error = "PDFKit could not load this file as a PDF.";

@@ -17,6 +17,7 @@ Noninteractive, safe to run while working:
 | `search_session` | GUI-free result ordering, auto-jump, wrapping, truncation, failure, and status text. |
 | `outline_restoration` | Contents expansion layout using Qt's offscreen platform. |
 | `settings` | Preference storage, startup policy, and control binding, using unavailable documents so no native PDF window opens. |
+| `image_color_spaces` | The in-memory image color space rewrite: classic and stream cross-references, object streams, `Indexed` bases, encryption, malformed files, and idempotence. |
 
 On Linux, `linux_adapter` runs offscreen through CTest. It covers metadata,
 rendered pixels, selection and clipboard, restoration and resize, invalid

@@ -27,6 +27,7 @@ if(APPLE)
         src/platform/macos/page_labels.mm src/platform/macos/page_labels.h
         src/platform/macos/outline_index.mm src/platform/macos/outline_index.h
         src/platform/macos/pdf_view_input.mm
+        src/platform/macos/device_color_spaces.mm src/platform/macos/device_color_spaces.h
         src/platform/macos/pdf_view_preview.mm
         src/platform/macos/pdf_view_search.mm
         src/platform/macos/pdf_search.mm src/platform/macos/pdf_search.h
@@ -61,7 +62,8 @@ target_compile_options(pdf_adapter PRIVATE -Wall -Wextra -Wpedantic
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 target_link_libraries(pdf_adapter PUBLIC Qt6::Widgets)
 if(APPLE)
-    target_link_libraries(pdf_adapter PUBLIC
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(pdf_adapter PUBLIC ZLIB::ZLIB
         "-framework AppKit" "-framework PDFKit" "-framework QuartzCore"
         "-framework IOSurface")
 else()

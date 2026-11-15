@@ -66,6 +66,18 @@ multiply paints nothing. Both surfaces resolve the highlight in
   while previews are up, so selection color and geometry cannot drift between
   the two surfaces.
 
+## Raster color space
+
+Preview rasters are drawn into the window profile, like PDFKit's tile context,
+so text, headings, and vector fills convert exactly once on both surfaces.
+Drawing them unmanaged on a wide-gamut display would instead match the one class
+of content the tiles leave unconverted, and break everything else.
+
+Image color spaces close that last class: a device-RGB image is declared as
+`ICCBased` in the revision's bytes, before PDFKit sees them, so the tiles convert
+it like the rasters already do. The measurements and that rewrite are in
+[color-management.md](color-management.md).
+
 ## Zoom and resize previews
 
 - Interactive zoom (pinch, middle drag, Cmd+wheel) holds one preview that
@@ -134,6 +146,12 @@ Preview comparison.
 
 ## Known limits
 
+- On a wide-gamut display the tiles and the previews disagree on one class of
+  image content: a `DeviceRGB` image drawn with at least one image pixel per
+  device pixel is blitted without color matching, while the raster converts it.
+  The tiles show the page values, the raster shows the display profile's
+  version, and the gap survives inversion. Managed content is unaffected.
+  Measurements are in [color-management.md](color-management.md).
 - The paper-sync helper and readiness probe depend on PDFKit's observed layer
   structure rather than a public guarantee about its hierarchy. Re-run the
   rendering and capture suites after macOS updates.
