@@ -228,6 +228,20 @@ shared per view so diagnostic callers cannot replace the production draw
 callback. The 250 ms budget is 10–60× the observed requirement on the measured
 hardware.
 
+`pdfkitReadiness` verifies the signal against presented frames: no captured frame
+displayed more than one presented frame after a fire may still show the previous
+surface. That one frame is physical, not slack. The probe observes a page as
+drawable when PDFKit sets the tile's contents, before the enclosing
+`CATransaction` commits; a composite already in flight when the commit lands
+still contains the previous surface, and it is the same single run-loop turn the
+handoff spends before hiding the preview. The oracle measures that frame against
+the cadence the display actually produced (the median captured frame spacing,
+never below the nominal maximum refresh) so a slower presentation rate cannot
+turn one in-flight composite into a false positive. A failing run prints the
+whole captured timeline — display time, page-color share, sample status, and
+whether the frame was drawn — because the verdict usually turns on one frame's
+phase.
+
 ## Rasters and cache
 
 `PageRasterSource` opens its own copy of the document on a worker queue and

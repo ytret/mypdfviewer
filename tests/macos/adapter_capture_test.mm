@@ -268,6 +268,8 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
     const double frameInterval =
         1.0 / std::max(1, int(pdf.window.screen.maximumFramesPerSecond));
     QVector<double> frameTimes;
+    QVector<double> frameShares;
+    QVector<long long> frameStatuses;
     QVector<bool> frameDrawn;
     {
         std::lock_guard lock(captured->mutex);
@@ -305,16 +307,48 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
                 }
             }
             frameTimes.append(time);
+            frameShares.append(worst);
+            frameStatuses.append(captured->statuses.size() > index
+                                     ? captured->statuses[index]
+                                     : -1);
             frameDrawn.append(drawn);
             if (drawn) run.worstShare = std::min(run.worstShare, worst);
         }
     }
     run.framesCaptured = int(captured->frames.size());
     run.framesAfterAction = frameTimes.size();
+    for (int index = 0; index < frameTimes.size(); ++index)
+        run.frames +=
+            QStringLiteral("%1 %2ms share=%3 status=%4 drawn=%5 | ")
+                .arg(index)
+                .arg((frameTimes[index] - actionTime) * 1000, 0, 'f', 1)
+                .arg(frameShares[index], 0, 'f', 2)
+                .arg(frameStatuses[index])
+                .arg(frameDrawn[index]);
     for (int index = 0; index < frameTimes.size(); ++index) {
         if (!frameDrawn[index]) continue;
         run.convergence = frameTimes[index] - actionTime;
         break;
+    }
+    // The probe observes a page as drawable when PDFKit sets the tile's
+    // contents, which happens before the enclosing CA transaction commits. A
+    // composite already in flight when that commit lands still shows the
+    // previous surface, so the first presented frame after a fire can lag the
+    // signal by one presented frame — the same single run-loop turn the
+    // handoff spends before it hides the preview. Judge that frame against the
+    // cadence the display actually produced rather than its nominal maximum,
+    // so a slower presentation rate cannot turn one in-flight composite into a
+    // false positive. Only later frames are evidence that the signal fired
+    // before the page was drawable.
+    double cadence = frameInterval;
+    {
+        QVector<double> gaps;
+        for (int index = 1; index < frameTimes.size(); ++index)
+            gaps.append(frameTimes[index] - frameTimes[index - 1]);
+        if (!gaps.isEmpty()) {
+            std::sort(gaps.begin(), gaps.end());
+            cadence = std::max(cadence, gaps[gaps.size() / 2]);
+        }
     }
     for (NSString *key in fires) {
         const double fire = [fires[key] doubleValue];
@@ -322,7 +356,7 @@ HandoffRun runHandoff(PDFView *pdf, PdfReadinessProbe *probe, NSUInteger page,
         run.fires[name] = fire - actionTime;
         int falsePositives = 0;
         for (int index = 0; index < frameTimes.size(); ++index) {
-            if (frameTimes[index] < fire + frameInterval * .5) continue;
+            if (frameTimes[index] <= fire + cadence) continue;
             if (!frameDrawn[index]) ++falsePositives;
         }
         run.falsePositives[name] = falsePositives;
@@ -356,17 +390,27 @@ QString describeHandoff(const HandoffRun &run) {
         falsePositives +=
             QStringLiteral("%1=%2 ").arg(it.key()).arg(it.value());
 
-    return QStringLiteral("handoff %1 pages=%2 frames=%3/%8 convergence=%4ms "
-                          "share=%5 fires[%6] falsePositives[%7]")
-               .arg(run.name)
-               .arg(run.pages.size())
-               .arg(run.framesAfterAction)
-               .arg(run.convergence * 1000, 0, 'f', 1)
-               .arg(run.worstShare, 0, 'f', 2)
-               .arg(fires, falsePositives)
-               .arg(run.framesCaptured) +
-           (run.convergence < 0 ? QStringLiteral(" [%1]").arg(run.details)
-                                : QString());
+    QString verdict =
+        QStringLiteral("handoff %1 pages=%2 frames=%3/%8 convergence=%4ms "
+                       "share=%5 fires[%6] falsePositives[%7]")
+            .arg(run.name)
+            .arg(run.pages.size())
+            .arg(run.framesAfterAction)
+            .arg(run.convergence * 1000, 0, 'f', 1)
+            .arg(run.worstShare, 0, 'f', 2)
+            .arg(fires, falsePositives)
+            .arg(run.framesCaptured);
+    if (run.convergence < 0)
+        verdict += QStringLiteral(" [%1]").arg(run.details);
+
+    // A failing run needs the presented timeline to be diagnosable, and the
+    // false positive it reports is often a phase question about one frame.
+    bool rejected = run.convergence < 0;
+    for (int count : run.falsePositives)
+        rejected |= count > 0;
+    if (rejected) verdict += QStringLiteral("\nframes: %1").arg(run.frames);
+
+    return verdict;
 }
 
 std::shared_ptr<CapturedFrames>

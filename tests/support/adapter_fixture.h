@@ -71,6 +71,9 @@ struct CapturedFrames {
     std::mutex mutex;
     std::vector<QImage> frames;
     std::vector<double> times;
+    // ScreenCaptureKit reports each sample's status (SCFrameStatus). Idle and
+    // blank samples repeat an older surface; only Complete carries a new one.
+    std::vector<long long> statuses;
 };
 
 @interface FrameCollector : NSObject <SCStreamOutput> {
@@ -193,8 +196,9 @@ struct HandoffRun {
     double worstShare = 1;       // lowest page-color share once drawn
     QMap<QString, double> fires; // signal -> seconds after the move
     QMap<QString, int>
-        falsePositives; // signal -> undrawn frames after it fired
+        falsePositives; // signal -> undrawn frames after the fire settled
     QString details;    // last frame, per page
+    QString frames;     // one entry per captured frame after the move
 };
 
 // Visible portion of a page as a fraction of its crop box, measured from the

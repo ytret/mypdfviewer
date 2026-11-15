@@ -38,6 +38,9 @@
                     ? CMClockMakeHostTimeFromSystemUnits(
                           displayTime.unsignedLongLongValue)
                     : CMSampleBufferGetPresentationTimeStamp(buffer)));
+            NSNumber *status =
+                [attachments.firstObject objectForKey:SCStreamFrameInfoStatus];
+            captured->statuses.push_back(status ? status.longLongValue : -1);
         }
     }
     CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
