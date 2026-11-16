@@ -20,7 +20,10 @@
 #include <algorithm>
 
 void TabController::focusOutlineSearch() {
-    sidebar_->show();
+    if (!sidebarVisible())
+        toggleSidebar();
+    else
+        sidebar_->show();
 
     if (view_)
         view_->focusControl(search_);
@@ -28,6 +31,12 @@ void TabController::focusOutlineSearch() {
         search_->setFocus();
     search_->selectAll();
     emit changed();
+}
+
+void TabController::setDocumentKeyBindings(
+    const QVector<DocumentKeyBinding> &keys) {
+    documentKeys_ = keys;
+    if (view_) view_->setDocumentKeyBindings(documentKeys_);
 }
 
 void TabController::toggleSidebar() {

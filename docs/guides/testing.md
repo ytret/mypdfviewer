@@ -16,22 +16,25 @@ Noninteractive, safe to run while working:
 | `navigation_logic` | Labels, filtering, outline model proxies, and history. |
 | `search_session` | GUI-free result ordering, auto-jump, wrapping, truncation, failure, and status text. |
 | `outline_restoration` | Contents expansion layout using Qt's offscreen platform. |
-| `settings` | Preference storage, startup policy, and control binding, using unavailable documents so no native PDF window opens. |
+| `key_bindings` | Command catalog defaults, validation and reserved keys, swap-aware conflict resolution, unknown/fixed IDs, and page-binding extraction. |
+| `settings` | Preference storage, startup policy, control binding, key-binding persistence/normalization, conflict and reset behavior, and the Shortcuts page, using unavailable documents so no native PDF window opens. |
 | `image_color_spaces` | The in-memory image color space rewrite: classic and stream cross-references, object streams, `Indexed` bases, encryption, malformed files, and idempotence. |
 
 On Linux, `linux_adapter` runs offscreen through CTest. It covers metadata,
 rendered pixels, selection and clipboard, restoration and resize, invalid
-revisions, reload recovery, and full-text search: literal and case-mode results,
-context, non-ASCII and per-page matching, the 1000-result cap, highlight pixels,
-reveal, cancellation/join, and the optional large-document benchmark.
+revisions, reload recovery, default/custom/unbound page keys, and full-text
+search: literal and case-mode results, context, non-ASCII and per-page matching,
+the 1000-result cap, highlight pixels, reveal, cancellation/join, and the
+optional large-document benchmark.
 
 `search_shell` runs offscreen on Linux and covers the shared shell behavior:
 lazy find-bar creation, action enablement, debounce and status, origin-page
 navigation, revision reset versus failed-attach preservation, background search
-state across tab switches, and dropping search from duplicate and transferred
-tabs. It does not run on macOS because the native container cannot start under
-the offscreen platform; the interactive `text_search` group covers the same
-shell flow with a real window.
+state across tab switches, rebound Find and Filter Contents shortcuts, page keys
+ignored by text fields, and dropping search from duplicate and transferred tabs.
+It does not run on macOS because the native container cannot start under the
+offscreen platform; the interactive `text_search` group covers the same shell
+flow with a real window.
 
 `macos_text_search` is a GUI-free PDFKit driver suite: literal results and
 context, case mode, origin and wrap, exact cap versus truncation, and
@@ -50,10 +53,10 @@ modal dialogs:
 | `pinch_zoom_metrics` | Trackpad pinch input, composed preview cadence, per-frame composition cost, content coverage, and commit latency on the large manual. |
 | `preview_text_handoff` | Text sharpness across handoff positions and zooms. |
 | `adapter_foundation` | Adapter contract, native state, resize, rendering, and readiness. |
-| `application_shell` | Opening routes, tabs, windows, menus, About, and file drops. |
+| `application_shell` | Opening routes, tabs, windows, menus, About, file drops, rebound native menu equivalents with PDFKit focus, and page keys. |
 | `reading_navigation` | Links, history, Contents following and highlighting, metadata. |
 | `appearance_persistence` | Native appearance, restoration, resume ownership, missing files. |
-| `settings_integration` | Reading defaults and Settings menu behavior. |
+| `settings_integration` | Reading defaults, Settings menu behavior, and the window-independent fallback Preferences equivalent. |
 | `file_lifecycle` | Reload transactions, watching, retries, missing files, banner layout. |
 
 The platform suites also cover reading defaults with real PDFs,
@@ -97,6 +100,14 @@ arguments, is an explicit interactive operation:
 
 ```sh
 ./build/adapter_test browseLinkCursor browseLinkCursorZoomed
+./build/adapter_test customMenuShortcutWithNativeFocus fallbackMenuShortcuts
+```
+
+For shortcut work, the focused shared checks are:
+
+```sh
+./build/key_bindings_test
+./build/settings_test
 ```
 
 ## Separate interactive build

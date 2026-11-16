@@ -48,7 +48,7 @@ turns pages into pixels, and `view/` is the `PdfView` implementation.
 
 | File | Responsibility |
 | --- | --- |
-| `application_events.mm` | Dock reopen, application font, AppKit bridge. |
+| `application_events.mm` | Dock reopen, application font, the native Settings-menu key equivalent, AppKit bridge. |
 
 ## Document and view boundary
 
@@ -112,6 +112,36 @@ bar stays installed and Close Tab/Close Window lose their items and shortcuts.
 `ApplicationEvents` also wraps Qt's application-delegate reopen callback to create
 a window from the Dock and configures the application font from the native system
 size.
+
+## Keyboard and page keys
+
+`MacPdfView::setDocumentKeyBindings()` receives the shell's resolved
+`DocumentKeyBinding` table. `documentKeyForEvent()` maps the physical key code:
+left/right/up/down (123–126), Page Up (116), Page Down (121), Home (115), End
+(119), Space (49), and F1–F12. Fn, caps-lock, and numeric-pad flags are ignored.
+Modifiers use Qt semantics: Command becomes `Qt::ControlModifier`, Control
+becomes `Qt::MetaModifier`, Option becomes Alt, and Shift stays Shift. A PDFKit
+first responder is required, so page keys are handled only while the page owns
+the keyboard; a Qt text field, page entry, Contents filter, or find bar keeps its
+own editing keys and cursor movement.
+
+A binding matches only when both the key and the complete modifier set match.
+Previously Command or Control key-downs were rejected wholesale so AppKit could
+handle menu shortcuts; that early rejection is gone. Instead, an unmatched key
+that is whitelisted is consumed unless the event carries Command or Control, so
+PDFKit's own page defaults cannot fire for an unbound or differently bound page
+key, while menu chords and system shortcuts still pass through. An exact binding
+is applied to the scroll session before PDFKit sees the event, using 40 points
+for arrows and 90% of the viewport for Page Up/Down.
+
+Rebinding a Qt action updates its native menu key equivalent automatically. The
+Preferences role is the exception: AppKit pins that item to Command+, even when
+the `QAction` changes. `updateNativeSettingsShortcut()` overwrites the
+`NSMenuItem` key equivalent and modifier mask in place, finds the item by tag,
+Qt's Preferences action, or title, and reapplies it when a window becomes key or
+a menu item is added. The title stays AppKit's localized Preferences title. This
+keeps the window-independent fallback menu and each reader window's menu in sync
+with the configured Settings binding.
 
 ## Full-text search
 

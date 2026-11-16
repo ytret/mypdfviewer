@@ -32,9 +32,11 @@
 
 TabController::TabController(DocumentHandle document,
                              DocumentRegistry &registry, TabId id,
-                             bool highlightCurrentSection)
+                             bool highlightCurrentSection,
+                             const QVector<DocumentKeyBinding> &documentKeys)
     : id_(id), document_(std::move(document)), registry_(registry),
-      highlightCurrentSection_(highlightCurrentSection) {
+      highlightCurrentSection_(highlightCurrentSection),
+      documentKeys_(documentKeys) {
     findSession_ = new SearchSession(this);
     findTimer_.setSingleShot(true);
     findTimer_.setInterval(200);
@@ -83,6 +85,7 @@ TabController::TabController(DocumentHandle document,
     sidebarLayout->addLayout(headingLayout);
 
     search_ = new QLineEdit(sidebar_);
+    search_->setObjectName("outlineFilter");
     search_->setPlaceholderText("Filter contents");
     search_->setAccessibleName("Search table of contents");
     search_->setClearButtonEnabled(true);
@@ -254,6 +257,7 @@ void TabController::bindDocument() {
     if (document_->revision) {
         if (!view_) {
             view_ = createPdfView().release();
+            view_->setDocumentKeyBindings(documentKeys_);
             layout_->addWidget(view_);
             connect(view_, &PdfView::filesDropped, this,
                     &TabController::filesDropped);

@@ -2,6 +2,7 @@
 
 #include "documents/pdf_document.h"
 #include "documents/search.h"
+#include "input/document_keys.h"
 #include <QWidget>
 #include <algorithm>
 #include <cmath>
@@ -24,6 +25,9 @@ class PdfView : public QWidget {
     virtual void setAppearanceMode(AppearanceMode mode) = 0;
     virtual void setInverted(bool inverted) = 0;
     virtual void setPointerTool(PointerTool tool) = 0;
+    // Page-surface keys. Empty means adapters consume whitelisted keys
+    // without scrolling, never falling back to framework defaults.
+    virtual void setDocumentKeyBindings(const QVector<DocumentKeyBinding> &) {}
     // The Contents divider resizes the viewport independently of the window.
     virtual void setPaneResizeActive(bool) {}
     virtual void focusDocument() = 0;

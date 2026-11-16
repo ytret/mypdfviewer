@@ -99,8 +99,9 @@ personal bookmarks are out of scope.
   scrolled into view. Following the reading position is per tab; highlighting the
   current section is a global setting.
 - Deeply nested entries scroll horizontally.
-- The Contents filter is click-only on both platforms; Ctrl+F (Linux) and
-  Cmd+F (macOS) open full-text search.
+- **Filter Contents** (Ctrl+Alt+F on Linux, Cmd+Option+F on macOS) shows the
+  sidebar and focuses/selects the filter field. Ctrl+F (Linux) and Cmd+F
+  (macOS) remain full-text search.
 
 ## Full-text search
 
@@ -162,9 +163,9 @@ document.
   and Close rather than being silently dropped.
 - A document's most recently active view supplies its reading state after its
   last tab closes, so reopening the PDF later restores it.
-- Startup preferences (reopen session, restore reading state) and defaults for
-  new documents (zoom, page colors, Contents visibility, following) live in a
-  Settings window and apply as documented in
+- Startup preferences (reopen session, restore reading state), defaults for new
+  documents (zoom, page colors, Contents visibility, following), and keyboard
+  shortcuts live in a Settings window and apply as documented in
   [persistence](../architecture/persistence.md).
 - All saved state belongs in local application settings. Invalid or unsupported
   state must not prevent startup and must not be overwritten.
@@ -185,11 +186,16 @@ Automatically reload an open PDF when it changes:
 
 ## Keyboard and commands
 
-Standard platform conventions, discoverable through application menus. Vim-style
-bindings are out of scope. Ctrl+F (Linux) or Cmd+F (macOS) opens full-text
-search; F3 / Shift+F3 or Cmd+G / Cmd+Shift+G move between results. Current
-shortcuts are listed in [shell](../architecture/shell.md) and
-[navigation](../architecture/navigation.md).
+Standard platform conventions are the defaults and remain discoverable through
+application menus. Every persistent menu and toolbar command except fixed
+tab selection and Quit, including page scrolling, can be rebound from
+**Settings > Shortcuts**; edits apply immediately and persist. Conflicts, reserved navigation/editing keys, and unsupported
+sequences are rejected with an explanation, and a command can be left unbound.
+Ctrl+F (Linux) or Cmd+F (macOS) opens full-text search; F3 / Shift+F3 or
+Cmd+G / Cmd+Shift+G move between results. Vim-style modal bindings,
+multi-chord sequences, per-document bindings, profiles, and import/export are
+out of scope. Current defaults are listed in
+[shell](../architecture/shell.md) and [navigation](../architecture/navigation.md).
 
 ## Delivery
 

@@ -578,6 +578,111 @@ class LinuxAdapterTest : public QObject {
             }
         }
     }
+
+    void documentKeys() {
+        QString error;
+        auto view = createPdfView();
+        view->resize(640, 480);
+        QVERIFY(view->attachRevision(
+            preparePdfDocumentBytes(fixture(), 1, error), error));
+        view->show();
+        view->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        auto *area = view->findChild<QAbstractScrollArea *>();
+        QVERIFY(area);
+        auto *vertical = area->verticalScrollBar();
+        auto *horizontal = area->horizontalScrollBar();
+        QTRY_VERIFY(vertical->maximum() > 1000);
+        QCOMPARE(vertical->singleStep(), 40);
+        QCOMPARE(horizontal->singleStep(), 40);
+
+        vertical->setValue(500);
+        QTest::keyClick(area, Qt::Key_Down);
+        QCOMPARE(vertical->value(), 540);
+        QTest::keyClick(area, Qt::Key_Up);
+        QCOMPARE(vertical->value(), 500);
+
+        horizontal->setValue(100);
+        QTest::keyClick(area, Qt::Key_Right);
+        QCOMPARE(horizontal->value(), 140);
+        QTest::keyClick(area, Qt::Key_Left);
+        QCOMPARE(horizontal->value(), 100);
+
+        vertical->setValue(500);
+        const int pageStep = vertical->pageStep();
+        QVERIFY(pageStep > 0);
+        QTest::keyClick(area, Qt::Key_PageDown);
+        QCOMPARE(vertical->value(), 500 + pageStep);
+        QTest::keyClick(area, Qt::Key_PageUp);
+        QCOMPARE(vertical->value(), 500);
+
+        QTest::keyClick(area, Qt::Key_Space);
+        QCOMPARE(vertical->value(), 500 + pageStep);
+        QTest::keyClick(area, Qt::Key_Space, Qt::ShiftModifier);
+        QCOMPARE(vertical->value(), 500);
+
+        QTest::keyClick(area, Qt::Key_Home);
+        QCOMPARE(vertical->value(), vertical->minimum());
+        QTest::keyClick(area, Qt::Key_End);
+        QCOMPARE(vertical->value(), vertical->maximum());
+    }
+
+    void customDocumentKeys() {
+        QString error;
+        auto view = createPdfView();
+        view->resize(640, 480);
+        QVERIFY(view->attachRevision(
+            preparePdfDocumentBytes(fixture(), 1, error), error));
+        view->show();
+        view->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        auto *area = view->findChild<QAbstractScrollArea *>();
+        QVERIFY(area);
+        auto *vertical = area->verticalScrollBar();
+        auto *horizontal = area->horizontalScrollBar();
+        QTRY_VERIFY(vertical->maximum() > 1000);
+
+        view->setDocumentKeyBindings({{Qt::Key_F5, Qt::KeyboardModifiers{},
+                                       DocumentCommand::ScrollDown}});
+        vertical->setValue(500);
+        horizontal->setValue(100);
+
+        // Down is whitelisted but unbound, so it is consumed rather than
+        // falling through to the scroll area.
+        QTest::keyClick(area, Qt::Key_Down);
+        QCOMPARE(vertical->value(), 500);
+        QTest::keyClick(area, Qt::Key_Right);
+        QCOMPARE(horizontal->value(), 100);
+        QTest::keyClick(area, Qt::Key_F5);
+        QCOMPARE(vertical->value(), 540);
+        horizontal->setValue(horizontal->maximum());
+        QTest::keyClick(area, Qt::Key_Right);
+        QCOMPARE(horizontal->value(), horizontal->maximum());
+    }
+
+    void unboundDocumentKeys() {
+        QString error;
+        auto view = createPdfView();
+        view->resize(640, 480);
+        QVERIFY(view->attachRevision(
+            preparePdfDocumentBytes(fixture(), 1, error), error));
+        view->show();
+        view->restoreState(
+            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+        auto *area = view->findChild<QAbstractScrollArea *>();
+        QVERIFY(area);
+        auto *vertical = area->verticalScrollBar();
+        QTRY_VERIFY(vertical->maximum() > 1000);
+
+        view->setDocumentKeyBindings({});
+        vertical->setValue(500);
+        for (const auto key :
+             {Qt::Key_Down, Qt::Key_Up, Qt::Key_PageDown, Qt::Key_PageUp,
+              Qt::Key_Home, Qt::Key_End, Qt::Key_Space, Qt::Key_F5})
+            QTest::keyClick(area, key);
+        QCOMPARE(vertical->value(), 500);
+    }
+
     void largeDocumentSearchBenchmark() {
         const auto path = qEnvironmentVariable("MYPDFVIEWER_BENCHMARK_PDF");
         if (path.isEmpty())

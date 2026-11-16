@@ -103,6 +103,26 @@ Settings window edits it and saves automatically:
 | Show Contents | Default Contents visibility for new documents. |
 | Follow reading in Contents | Default for new documents; each tab remembers its own value afterwards. |
 | Highlight the current section | Global; applies to every tab, independent of following. |
+| Keyboard shortcuts | Override-only map of command ID to a sequence; empty means unbound. |
+
+### Key bindings
+
+`keyBindings` is an additive schema-1 object mapping command IDs from
+`src/app/command_catalog.*` to one PortableText `QKeySequence` string. An absent
+object means no customizations. Only overrides are stored: a binding equal to
+the command's default is normalized away, while an empty string records an
+explicit unbinding. Unknown IDs produce a warning, fixed commands such as Quit
+are ignored, and both are dropped on the next save.
+
+On load, invalid sequences (unparseable text, truncated chords, more than one
+chord), reserved or unsupported keys, and non-configurable commands are rejected
+without changing the stored file. Conflicts are resolved in catalog order: the
+first command keeps the sequence, while a later command falls back to its
+defaults if they are free and otherwise becomes unbound. The resolver accepts a
+direct swap of two defaults. Duplicate keys in a hand-edited file therefore
+produce a deterministic result with a visible warning. Unknown properties and
+this object are additive, so older builds can still read a file that contains
+them; an older build may drop the binding data if it writes the file back.
 
 Invalid or unreadable settings start with defaults and a visible warning in the
 Settings window; write failures keep the previous file and offer Retry. Settings
@@ -113,8 +133,12 @@ never store PDF data or reading positions.
 - `state_storage` (offscreen): complete JSON round trips, lossless filesystem
   identity, atomic replacement, and byte-for-byte preservation of corrupt or
   future state.
-- `settings` (offscreen): preference storage, startup policy, and control
-  binding, using unavailable documents to avoid native windows.
+- `settings` (offscreen): preference storage, startup policy, control binding,
+  key-binding round trips, override normalization, reset/save failures, and the
+  Shortcuts page, using unavailable documents to avoid native windows.
+- `key_bindings` (offscreen): catalog defaults, conflict and swap resolution,
+  validation of reserved/editing/document keys, unknown and fixed IDs, and
+  document binding extraction.
 - `outline_restoration` (offscreen): Contents expansion restoration and title
   measurement bounds.
 - `appearance_persistence` (interactive, macOS): real appearance notifications

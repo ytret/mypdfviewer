@@ -80,6 +80,8 @@ class AdapterTest : public QObject {
     void aboutDialog();
     void nativeMenuActivation();
     void nativeMenuFollowsDocumentFocus();
+    void customMenuShortcutWithNativeFocus();
+    void fallbackMenuShortcuts();
     void scrollingPixels();
     void fastInvertedScrolling();
     void sustainedScrolling();

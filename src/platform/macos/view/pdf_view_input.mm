@@ -484,46 +484,57 @@ bool MacPdfView::routeInput(NSEvent *event) {
 
     if (type == NSEventTypeKeyDown) {
         NSResponder *responder = view_.window.firstResponder;
-
         if (![responder isKindOfClass:NSView.class] ||
-            ![(NSView *)responder isDescendantOf:host_] ||
-            (event.modifierFlags &
-             (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
+            ![(NSView *)responder isDescendantOf:host_])
             return false;
+
+        const Qt::Key key = documentKeyForEvent(event);
+        const auto eventModifiers = modifiers(event.modifierFlags);
+        const DocumentKeyBinding *binding = nullptr;
+        for (const auto &candidate : documentKeys_)
+            if (candidate.key == key && candidate.modifiers == eventModifiers) {
+                binding = &candidate;
+                break;
+            }
+
+        if (!binding) {
+            // Whitelisted page keys must not fall back to PDFKit's defaults,
+            // even when unbound. Command/Control chords stay available to the
+            // menu and the system.
+            const bool commandOrControl =
+                event.modifierFlags &
+                (NSEventModifierFlagCommand | NSEventModifierFlagControl);
+            if (isDocumentKey(key) && !commandOrControl) return true;
+            return false;
+        }
+
         auto p = session_.offset();
         const double page = viewport().height * .9;
-
-        switch (event.keyCode) {
-        case 126:
+        switch (binding->command) {
+        case DocumentCommand::ScrollUp:
             p.y -= 40;
             break;
-        case 125:
+        case DocumentCommand::ScrollDown:
             p.y += 40;
             break;
-        case 123:
+        case DocumentCommand::ScrollLeft:
             p.x -= 40;
             break;
-        case 124:
+        case DocumentCommand::ScrollRight:
             p.x += 40;
             break;
-        case 116:
+        case DocumentCommand::ScrollPageUp:
             p.y -= page;
             break;
-        case 121:
+        case DocumentCommand::ScrollPageDown:
             p.y += page;
             break;
-        case 115:
+        case DocumentCommand::ScrollTop:
             p.y = 0;
             break;
-        case 119:
+        case DocumentCommand::ScrollBottom:
             p.y = NSHeight(overlay_.documentView.bounds);
             break;
-        case 49:
-            p.y +=
-                event.modifierFlags & NSEventModifierFlagShift ? -page : page;
-            break;
-        default:
-            return false;
         }
         beginInput();
         setLogicalOffset(geometry_->clamp(p, viewport()));

@@ -56,6 +56,58 @@ inline std::optional<NSUInteger> firstPageAtTop(PDFView *view, double top) {
     return lower;
 }
 
+// Page-key virtual codes. Function/caps/numpad flags are ignored by the
+// modifier mapping above. Keys outside the page whitelist stay unmapped so
+// typing and editing chords are left to AppKit and PDFKit.
+inline Qt::Key documentKeyForEvent(NSEvent *event) {
+    switch (event.keyCode) {
+    case 123:
+        return Qt::Key_Left;
+    case 124:
+        return Qt::Key_Right;
+    case 125:
+        return Qt::Key_Down;
+    case 126:
+        return Qt::Key_Up;
+    case 116:
+        return Qt::Key_PageUp;
+    case 121:
+        return Qt::Key_PageDown;
+    case 115:
+        return Qt::Key_Home;
+    case 119:
+        return Qt::Key_End;
+    case 49:
+        return Qt::Key_Space;
+    case 122:
+        return Qt::Key_F1;
+    case 120:
+        return Qt::Key_F2;
+    case 99:
+        return Qt::Key_F3;
+    case 118:
+        return Qt::Key_F4;
+    case 96:
+        return Qt::Key_F5;
+    case 97:
+        return Qt::Key_F6;
+    case 98:
+        return Qt::Key_F7;
+    case 100:
+        return Qt::Key_F8;
+    case 101:
+        return Qt::Key_F9;
+    case 109:
+        return Qt::Key_F10;
+    case 103:
+        return Qt::Key_F11;
+    case 111:
+        return Qt::Key_F12;
+    default:
+        return Qt::Key_unknown;
+    }
+}
+
 inline Qt::KeyboardModifiers modifiers(NSEventModifierFlags flags) {
     Qt::KeyboardModifiers result;
 

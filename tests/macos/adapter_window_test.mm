@@ -27,6 +27,50 @@
 
 using namespace adapter_test;
 
+namespace {
+void sendChord(NSString *characters, unsigned short code,
+               NSEventModifierFlags flags, NSWindow *window) {
+    NSEvent *event =
+        [NSEvent keyEventWithType:NSEventTypeKeyDown
+                               location:NSZeroPoint
+                          modifierFlags:flags
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:window.windowNumber
+                                context:nil
+                             characters:characters
+            charactersIgnoringModifiers:characters
+                              isARepeat:NO
+                                keyCode:code];
+    [NSApp sendEvent:event];
+}
+
+NSMenuItem *nativeMenuItem(NSString *title) {
+    for (NSMenuItem *menuItem in NSApp.mainMenu.itemArray)
+        for (NSMenuItem *item in menuItem.submenu.itemArray)
+            if ([item.title isEqualToString:title]) return item;
+    return nil;
+}
+
+NSMenuItem *nativeSettingsItem() {
+    for (NSMenuItem *menuItem in NSApp.mainMenu.itemArray) {
+        if (!menuItem.submenu) continue;
+        for (NSMenuItem *item in menuItem.submenu.itemArray)
+            if (item.action == @selector(qt_itemFired:) &&
+                ([item.title containsString:@"Preferences"] ||
+                 [item.title containsString:@"Settings"]))
+                return item;
+    }
+    return nil;
+}
+
+SettingsWindow *findSettingsWindow() {
+    for (auto *widget : QApplication::topLevelWidgets())
+        if (auto *settings = qobject_cast<SettingsWindow *>(widget))
+            return settings;
+    return nullptr;
+}
+} // namespace
+
 void AdapterTest::aboutDialog() {
     const auto originalVersion = QApplication::applicationVersion();
     const auto restoreVersion = qScopeGuard(
@@ -372,6 +416,9 @@ void AdapterTest::applicationShell() {
     // Closing via Cmd-W removes the active tab, preserving its neighbors.
     window->selectTab(destination);
     QPointer<TabController> closed(destination);
+    QTRY_VERIFY([NSApp.mainMenu itemWithTitle:@"File"] != nil);
+    QTRY_VERIFY([[[NSApp.mainMenu itemWithTitle:@"File"] submenu]
+                    itemWithTitle:@"Close Tab"] != nil);
     sendKey(native(destination->view()), @"w", @"w", 13,
             NSEventModifierFlagCommand);
     QTRY_VERIFY(closed.isNull());
@@ -903,4 +950,105 @@ void AdapterTest::nativeMenuFollowsDocumentFocus() {
     sendKey(native(tab->view()), @"w", @"w", 13, NSEventModifierFlagCommand);
     QTRY_VERIFY(reader.isNull());
     background->close();
+}
+
+void AdapterTest::customMenuShortcutWithNativeFocus() {
+    application_->resetAllKeyBindings();
+    QTemporaryDir temp;
+    const auto path = temp.filePath("custom-menu.pdf");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(fixture());
+    file.close();
+    auto *first = application_->openFile(path);
+    QVERIFY(first);
+    auto *window = application_->windowFor(first);
+    QTRY_VERIFY(first->view()->isReady());
+    auto *second = application_->duplicateTab(first);
+    QVERIFY(second);
+    QCOMPARE(window->tabs().size(), 2);
+    activateNativeWindow(window);
+    QTRY_VERIFY(window->isActiveWindow());
+    window->selectTab(first);
+    first->focusDocument();
+    PDFView *pdf = native(first->view());
+    QVERIFY(pdf);
+
+    QVERIFY(
+        application_->setKeyBinding("edit.find", QKeySequence("Ctrl+Alt+J")));
+    QVERIFY(application_->setKeyBinding("file.closeTab",
+                                        QKeySequence("Ctrl+Alt+X")));
+
+    // The native File and Edit menus expose the rebound equivalents while the
+    // PDF page holds the first responder.
+    NSMenuItem *find = nil;
+    NSMenuItem *closeTab = nil;
+    QTRY_VERIFY((find = nativeMenuItem(@"Find…")) != nil);
+    QTRY_VERIFY((closeTab = nativeMenuItem(@"Close Tab")) != nil);
+    QTRY_COMPARE(QString::fromNSString(find.keyEquivalent), QString("j"));
+    QTRY_COMPARE(QString::fromNSString(closeTab.keyEquivalent), QString("x"));
+    const auto expectedFlags =
+        NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    QTRY_COMPARE(find.keyEquivalentModifierMask & expectedFlags, expectedFlags);
+    QTRY_COMPARE(closeTab.keyEquivalentModifierMask & expectedFlags,
+                 expectedFlags);
+
+    sendChord(@"j", 38, expectedFlags, pdf.window);
+    QTRY_VERIFY(first->findVisible());
+    first->closeFind();
+    QVERIFY(!first->findVisible());
+    QTest::qWait(100);
+    QVERIFY(!first->findVisible());
+
+    // The new Close Tab chord closes the active tab.
+    first->focusDocument();
+    sendChord(@"x", 7, expectedFlags, pdf.window);
+    QTRY_COMPARE(window->tabs().size(), 1);
+    QCOMPARE(window->activeTab(), second);
+
+    // The Preferences role still follows a customized Settings binding.
+    QVERIFY(application_->setKeyBinding("app.settings",
+                                        QKeySequence("Ctrl+Alt+P")));
+    NSMenuItem *settingsItem = nil;
+    QTRY_VERIFY((settingsItem = nativeSettingsItem()) != nil);
+    QTRY_COMPARE(QString::fromNSString(settingsItem.keyEquivalent),
+                 QString("p"));
+    QTRY_COMPARE(settingsItem.keyEquivalentModifierMask & expectedFlags,
+                 expectedFlags);
+    sendChord(@"p", 35, expectedFlags, pdf.window);
+    QTRY_VERIFY(findSettingsWindow() != nullptr);
+    auto *panel = findSettingsWindow();
+    QTRY_VERIFY(panel->isActiveWindow());
+    panel->close();
+    QTRY_VERIFY(!panel->isVisible());
+    QTRY_VERIFY((settingsItem = nativeSettingsItem()) != nil);
+    QTRY_COMPARE(QString::fromNSString(settingsItem.keyEquivalent),
+                 QString("p"));
+    sendChord(@",", 43, NSEventModifierFlagCommand, pdf.window);
+    QTest::qWait(100);
+    QVERIFY(!panel->isVisible());
+    application_->resetAllKeyBindings();
+}
+
+void AdapterTest::fallbackMenuShortcuts() {
+    application_->resetAllKeyBindings();
+    for (auto *window : application_->windows())
+        window->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(application_->windows().isEmpty());
+    QVERIFY(application_->setKeyBinding("app.settings",
+                                        QKeySequence("Ctrl+Alt+J")));
+    NSMenuItem *settings = nil;
+    QTRY_VERIFY((settings = nativeSettingsItem()) != nil);
+    QTRY_COMPARE(QString::fromNSString(settings.keyEquivalent), QString("j"));
+    const auto expectedFlags =
+        NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    QTRY_COMPARE(settings.keyEquivalentModifierMask & expectedFlags,
+                 expectedFlags);
+
+    // Without a key window AppKit cannot dispatch responder-chain menu items,
+    // so only the native key equivalent is checked here. The reader window
+    // test above covers dispatch through the same Preferences item.
+    QVERIFY(settings.isEnabled);
+    application_->resetAllKeyBindings();
 }

@@ -1,3 +1,4 @@
+#include "app/command_catalog.h"
 #include "application_controller.h"
 #include "build_info.h"
 #include "main_window.h"
@@ -6,6 +7,7 @@
 #include "ui/settings_window.h"
 #include "ui/tab_controller.h"
 #include "window_preparation.h"
+#include <QAction>
 #include <QApplication>
 #include <QFileInfo>
 #include <QFileOpenEvent>
@@ -19,6 +21,9 @@
 
 ApplicationController::ApplicationController(QObject *parent)
     : QObject(parent), defaultMenu_(new QMenuBar) {
+    // Defaults must exist before windows bind their actions; startPersistence
+    // re-resolves them once stored overrides are known.
+    keyBindings_ = KeyBindings::resolve({}, keyBindingWarnings_);
     configureApplicationUi();
 #ifdef Q_OS_MACOS
     qApp->setQuitOnLastWindowClosed(false);
@@ -29,11 +34,11 @@ ApplicationController::ApplicationController(QObject *parent)
 
     auto *file = defaultMenu_->addMenu("File");
     auto *newWindow = file->addAction("New Window");
-    newWindow->setShortcut(QKeySequence::New);
+    bindAction(newWindow, "app.newWindow");
     connect(newWindow, &QAction::triggered, this, [this] { createWindow(); });
 
     auto *open = file->addAction("Open…");
-    open->setShortcut(QKeySequence::Open);
+    bindAction(open, "app.open");
     connect(open, &QAction::triggered, this,
             &ApplicationController::openDialog);
 
@@ -100,6 +105,7 @@ MainWindow *ApplicationController::createWindow() {
                 defaultMenu_->addAction(action);
 #ifdef Q_OS_MACOS
             setNativeWindowMenu(defaultWindowMenu_);
+            updateSettingsMenuShortcut();
 #endif
         });
     });
@@ -117,9 +123,9 @@ MainWindow *ApplicationController::createWindow() {
 
 TabController *ApplicationController::createTab(DocumentHandle document,
                                                 const QUuid &id) {
-    return new TabController(document, registry_,
-                             id.isNull() ? QUuid::createUuid() : id,
-                             settings_.highlightReading);
+    return new TabController(
+        document, registry_, id.isNull() ? QUuid::createUuid() : id,
+        settings_.highlightReading, keyBindings_.documentBindings());
 }
 
 MainWindow *ApplicationController::preferredWindow() const {
@@ -402,6 +408,11 @@ void ApplicationController::startPersistence(const QString &directory) {
     settingsStore_ = std::make_unique<SettingsStore>(
         QFileInfo(store_->path()).absolutePath());
     settings_ = settingsStore_->read(settingsWarning_);
+    keyBindingWarnings_.clear();
+    keyBindings_ =
+        KeyBindings::resolve(settings_.keyBindings, keyBindingWarnings_);
+    settings_.keyBindings = keyBindings_.overrides();
+    applyKeyBindings();
     emit settingsChanged();
     auto state = store_->read(persistenceWarning_);
     if (!settingsWarning_.isEmpty()) {
@@ -497,21 +508,102 @@ void ApplicationController::startPersistence(const QString &directory) {
 }
 
 QKeySequence ApplicationController::settingsShortcut() {
-#ifdef Q_OS_MACOS
-    return QKeySequence(QKeySequence::Preferences);
-#else
-    const auto preferences = QKeySequence(QKeySequence::Preferences);
-    return preferences.isEmpty() ? QKeySequence(Qt::CTRL | Qt::Key_Comma)
-                                 : preferences;
-#endif
+    return defaultSettingsShortcut();
 }
 
 void ApplicationController::addSettingsAction(QMenu *menu) {
     auto *action = menu->addAction("Settings…");
     action->setMenuRole(QAction::PreferencesRole);
-    action->setShortcut(settingsShortcut());
+    bindAction(action, "app.settings");
     connect(action, &QAction::triggered, this,
             &ApplicationController::showSettings);
+}
+
+void ApplicationController::bindAction(QAction *action,
+                                       const QString &commandId) {
+    trackedActions_.insert(action, commandId);
+    connect(action, &QObject::destroyed, this,
+            [this, action] { trackedActions_.remove(action); });
+    action->setShortcuts(keyBindings_.sequences(commandId));
+    if (commandId == "app.settings") updateSettingsMenuShortcut();
+}
+
+void ApplicationController::updateSettingsMenuShortcut() {
+#ifdef Q_OS_MACOS
+    updateNativeSettingsShortcut(keyBindings_.primary("app.settings"));
+#endif
+}
+
+void ApplicationController::applyKeyBindings() {
+    for (auto it = trackedActions_.cbegin(); it != trackedActions_.cend(); ++it)
+        it.key()->setShortcuts(keyBindings_.sequences(it.value()));
+
+    updateSettingsMenuShortcut();
+
+    const auto documentKeys = keyBindings_.documentBindings();
+    for (auto *window : windows())
+        for (auto *tab : window->tabs())
+            tab->setDocumentKeyBindings(documentKeys);
+}
+
+bool ApplicationController::setKeyBinding(const QString &commandId,
+                                          const QKeySequence &sequence) {
+    const auto validation = keyBindings_.validate(commandId, sequence);
+    if (validation.check != BindingCheck::Accepted) return false;
+
+    auto overrides = keyBindings_.overrides();
+    if (sequence.isEmpty())
+        overrides.insert(commandId, QKeySequence());
+    else if (sequence == keyBindings_.defaultPrimary(commandId))
+        overrides.remove(commandId);
+    else
+        overrides.insert(commandId, sequence);
+
+    keyBindings_ = KeyBindings::resolve(overrides, keyBindingWarnings_);
+    settings_.keyBindings = keyBindings_.overrides();
+    applyKeyBindings();
+    saveSettings();
+    return true;
+}
+
+bool ApplicationController::clearKeyBinding(const QString &commandId) {
+    const auto *spec = commandSpec(commandId);
+    if (!spec || !spec->configurable) return false;
+    if (keyBindings_.sequences(commandId).isEmpty()) return false;
+
+    auto overrides = keyBindings_.overrides();
+    overrides.insert(commandId, QKeySequence());
+    keyBindings_ = KeyBindings::resolve(overrides, keyBindingWarnings_);
+    settings_.keyBindings = keyBindings_.overrides();
+    applyKeyBindings();
+    saveSettings();
+    return true;
+}
+
+bool ApplicationController::resetKeyBinding(const QString &commandId) {
+    auto overrides = keyBindings_.overrides();
+    if (!overrides.remove(commandId)) return false;
+
+    keyBindings_ = KeyBindings::resolve(overrides, keyBindingWarnings_);
+    settings_.keyBindings = keyBindings_.overrides();
+    applyKeyBindings();
+    saveSettings();
+    return true;
+}
+
+bool ApplicationController::resetAllKeyBindings() {
+    if (keyBindings_.overrides().isEmpty()) return false;
+
+    keyBindings_ = KeyBindings::resolve({}, keyBindingWarnings_);
+    settings_.keyBindings = keyBindings_.overrides();
+    applyKeyBindings();
+    saveSettings();
+    return true;
+}
+
+BindingValidation ApplicationController::keyBindingValidation(
+    const QString &commandId, const QKeySequence &sequence) const {
+    return keyBindings_.validate(commandId, sequence);
 }
 
 void ApplicationController::showSettings() {

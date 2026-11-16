@@ -77,6 +77,7 @@ endif()
 set(CMAKE_AUTOMOC ON)
 add_library(pdf_adapter STATIC
     src/pdf_view.h
+    src/input/document_keys.cpp src/input/document_keys.h
     src/documents/file_snapshot.cpp src/documents/file_snapshot.h
     src/documents/pdf_document.h
     src/documents/search.h
@@ -107,12 +108,15 @@ add_custom_target(build_info
 
 add_library(reader_shell STATIC
     src/app/application_controller.cpp src/app/application_controller.h
+    src/app/command_catalog.cpp src/app/command_catalog.h
     src/documents/document_registry.cpp src/documents/document_registry.h
     src/navigation/outline_model.cpp src/navigation/outline_model.h
     src/navigation/search_session.cpp src/navigation/search_session.h
     src/state/state_store.cpp src/state/state_store.h
     src/state/app_settings.h src/state/settings_store.cpp src/state/settings_store.h
+    src/state/key_bindings.cpp src/state/key_bindings.h
     src/ui/settings_window.cpp src/ui/settings_window.h
+    src/ui/key_binding_editor.cpp src/ui/key_binding_editor.h
     src/ui/pdf_file_dialog.cpp src/ui/pdf_file_dialog.h
     src/ui/outline_tree.cpp src/ui/outline_tree.h
     src/ui/find_bar.cpp src/ui/find_bar.h

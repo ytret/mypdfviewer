@@ -656,6 +656,52 @@ void AdapterTest::keyboard() {
     key(@"0", 29);
     QTRY_COMPARE(view->scaleFactor(), 1.0);
 
+    // Default page keys move the overlay by one step, a viewport page, or to
+    // the document edges.
+    NSScrollView *overlay = scrollSurface(pdf);
+    QVERIFY(overlay);
+    auto offset = [&] { return overlay.contentView.bounds.origin.y; };
+    view->restoreState(
+        {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+    QTRY_VERIFY(std::abs(offset()) < 100);
+    const double top = offset();
+    sendKey(pdf, @" ", @" ", 125, 0);
+    QCOMPARE(offset(), top + 40);
+    sendKey(pdf, @" ", @" ", 126, 0);
+    QVERIFY(offset() <= top + 1);
+    sendKey(pdf, @" ", @" ", 121, 0);
+    const double paged = offset();
+    QVERIFY(paged > top + 40);
+    sendKey(pdf, @" ", @" ", 116, 0);
+    QVERIFY(offset() <= top + 1);
+    sendKey(pdf, @" ", @" ", 49, 0);
+    QCOMPARE(offset(), paged);
+    sendKey(pdf, @" ", @" ", 49, NSEventModifierFlagShift);
+    QVERIFY(offset() <= top + 1);
+    sendKey(pdf, @" ", @" ", 119, 0);
+    QVERIFY(offset() > top + 40);
+    sendKey(pdf, @" ", @" ", 115, 0);
+    QVERIFY(offset() <= top + 1);
+    const double home = offset();
+
+    // A replaced table consumes unbound page keys instead of letting PDFKit
+    // interpret them, while unrelated chords still reach AppKit.
+    view->setDocumentKeyBindings(
+        {{Qt::Key_F5, Qt::KeyboardModifiers{}, DocumentCommand::ScrollDown}});
+    sendKey(pdf, @" ", @" ", 125, 0);
+    QCOMPARE(offset(), home);
+    sendKey(pdf, @" ", @" ", 124, 0);
+    QCOMPARE(offset(), home);
+    sendKey(pdf, @" ", @" ", 96, 0);
+    QCOMPARE(offset(), home + 40);
+    pdf.currentSelection =
+        [[pdf.document pageAtIndex:0] selectionForRange:NSMakeRange(0, 7)];
+    [[NSPasteboard generalPasteboard] clearContents];
+    sendKey(pdf, @"c", @"c", 8, NSEventModifierFlagCommand);
+    QTRY_COMPARE(QString::fromNSString([[NSPasteboard generalPasteboard]
+                     stringForType:NSPasteboardTypeString]),
+                 QString("Adapter"));
+
     auto *page = window.findChild<QLineEdit *>("pageEntry");
     page->setFocus();
     QTRY_VERIFY(page->hasFocus());

@@ -12,6 +12,7 @@ flowchart TB
         Window[MainWindow]
         Tab[TabController]
         Settings[SettingsWindow]
+        Commands[CommandCatalog and KeyBindings]
     end
     subgraph Services["Services (shared)"]
         Registry[DocumentRegistry]
@@ -29,6 +30,7 @@ flowchart TB
     end
 
     App --> Window
+    App --> Commands
     App --> Registry
     App --> State
     App --> AppSettings
@@ -52,7 +54,10 @@ includes platform headers. `src/pdf_view.h` is the only abstract interface, and
 | --- | --- | --- |
 | ApplicationController | `src/app/` | Own windows, route every open, duplicate and transfer tabs, remember resume owners, checkpoint and restore sessions, own the fallback menu, the Settings window, and application lifecycle events. |
 | MainWindow | `src/main_window.cpp` | Present tabs, menus, toolbar, and Contents for one window; bind controls only to the active tab. |
-| TabController | `src/ui/tab_controller.cpp`, `tab_find.cpp`, `tab_outline.cpp`, `tab_reading.cpp` | Own one reading state, its adapter view, history, appearance override, Contents filter and expansion, status messages, and reload banner. |
+| TabController | `src/ui/tab_controller.cpp`, `tab_find.cpp`, `tab_outline.cpp`, `tab_reading.cpp` | Own one reading state, its adapter view, history, appearance override, Contents filter and expansion, status messages, and reload banner; forward the resolved page keys to the adapter. |
+| CommandCatalog | `src/app/command_catalog.*` | One ordered list of command IDs, titles, categories, scopes, defaults, aliases, and configurability for menus, Settings, and conflict detection. |
+| KeyBindings | `src/state/key_bindings.*` | Resolve defaults plus stored overrides, validate edits, detect conflicts, expose effective sequences, and derive the adapter page-key table. |
+| DocumentKeys | `src/input/document_keys.*` | Shared page-command enum, default page bindings, whitelist, and sequence-to-page-binding conversion. |
 | DocumentRegistry | `src/documents/` | Identify files, own document records and immutable revisions, coordinate loads and reload transactions, watch files, retry failures. |
 | PdfDocument / PdfRevision | `src/documents/pdf_document.h` | Immutable PDF bytes plus revision-local page labels and outline; `PdfRevision` is a shared `const` pointer. |
 | OutlineModel | `src/navigation/outline_model.*` | One outline tree per revision, indexed for display and lookup. |
@@ -61,8 +66,8 @@ includes platform headers. `src/pdf_view.h` is the only abstract interface, and
 | FindBar | `src/ui/find_bar.*` | Lazy per-tab query, match-case, Previous/Next, status, and close controls. |
 | NavigationHistory | `src/navigation/navigation_history.h` | Per-tab Back/Forward entries that capture within-page anchors and zoom. |
 | StateStore | `src/state/state_store.*` | Atomic session and resume checkpoint (`state-v1.json`). |
-| SettingsStore | `src/state/settings_store.*` | Application preferences (`settings-v1.json`). |
-| PdfView | `src/pdf_view.h` | Platform adapter: attach revisions, capture/restore state, navigate, zoom, appearance, pointer tool, focus, copy. |
+| SettingsStore | `src/state/settings_store.*` | Application preferences (`settings-v1.json`), including override-only key bindings. |
+| PdfView | `src/pdf_view.h` | Platform adapter: attach revisions, capture/restore state, navigate, zoom, appearance, pointer tool, focus, copy, and accept the resolved page-key table. |
 
 See [shell](shell.md), [navigation](navigation.md), [persistence](persistence.md),
 and [file lifecycle](file-lifecycle.md) for behavior, and the platform documents
@@ -96,6 +101,9 @@ serialized.
 - `SearchSession::State`: Idle, Searching, Finished, or Failed. Results are
   sorted by page and page-local ordinal; current-result and auto-jump rules live
   in the session, not in either platform adapter.
+- `DocumentKeyBinding`: a page command plus one whitelisted `Qt::Key` and its
+  exact keyboard modifiers. Adapters match these directly; sequences never
+  cross into native input handling.
 
 All geometry is expressed in points until a platform raster or layer needs
 device pixels. Page labels are resolved by `PdfDocument::resolvePage`, so both
@@ -111,8 +119,9 @@ adapters share the same label and `#N` rules.
 - **View work**: attach a revision, capture and restore `ViewState`, navigate to
   a `Destination`, set zoom and appearance, set the pointer tool, focus the
   native document, hand focus back to a Qt control, copy the native selection,
-  report readiness, and emit coalesced state changes, navigation requests, and
-  dropped files.
+  accept the resolved `DocumentKeyBinding` table for page-focus keys, report
+  readiness, and emit coalesced state changes, navigation requests, and dropped
+  files.
 - **Search work**: declare `supportsTextSearch()`, start or cancel a literal
   search, set the current result and optionally reveal it, clear highlights, and
   emit result batches plus one terminal Finished or Failed signal. An adapter

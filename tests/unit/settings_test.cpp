@@ -6,16 +6,20 @@
 #include "ui/tab_controller.h"
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeySequenceEdit>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -446,6 +450,301 @@ class SettingsTest : public QObject {
         QVERIFY(app.checkpoint()); // A bad preference file cannot block
                                    // checkpoints.
         QVERIFY(QFile::exists(temp.filePath("state-v1.json")));
+    }
+
+    void keyBindingStorage() {
+        QTemporaryDir temp;
+        SettingsStore store(temp.path());
+        QString error;
+
+        AppSettings s;
+        s.keyBindings = {{"edit.find", QKeySequence("Ctrl+Alt+J")},
+                         {"app.newWindow", QKeySequence()},
+                         {"bogus.command", QKeySequence("Ctrl+Alt+K")}};
+        QVERIFY(store.write(s, error));
+        QCOMPARE(store.read(error), s);
+
+        QFile file(store.path());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto object = QJsonDocument::fromJson(file.readAll()).object();
+        const auto stored = object["keyBindings"].toObject();
+        QCOMPARE(stored["edit.find"].toString(), QString("Ctrl+Alt+J"));
+        QCOMPARE(stored["app.newWindow"].toString(), QString());
+        QCOMPARE(stored["bogus.command"].toString(), QString("Ctrl+Alt+K"));
+
+        // Settings written before bindings existed keep working with no
+        // overrides.
+        auto legacy = object;
+        legacy.remove("keyBindings");
+        const auto decoded =
+            SettingsStore::decode(QJsonDocument(legacy).toJson(), error);
+        QVERIFY(decoded);
+        QVERIFY(decoded->keyBindings.isEmpty());
+
+        for (const auto &value : QList<QJsonValue>{
+                 QJsonValue::Null, QJsonValue(1), QJsonValue(QString("Ctrl+J")),
+                 QJsonValue(QJsonArray{QString("Ctrl+J")})}) {
+            auto invalid = object;
+            invalid["keyBindings"] = value;
+            QVERIFY(
+                !SettingsStore::decode(QJsonDocument(invalid).toJson(), error));
+        }
+        for (const auto &entry : QList<QPair<QString, QJsonValue>>{
+                 {"edit.find", QJsonValue(1)},
+                 {"edit.find", QJsonValue::Null},
+                 {"edit.find", QJsonValue(QString("Ctrl+"))},
+                 {"edit.find", QJsonValue(QString("Ctrl+K, Ctrl+C"))}}) {
+            auto invalid = object;
+            auto bindings = stored;
+            bindings[entry.first] = entry.second;
+            invalid["keyBindings"] = bindings;
+            QVERIFY(
+                !SettingsStore::decode(QJsonDocument(invalid).toJson(), error));
+        }
+    }
+
+    void bindingNormalizationOnLoad() {
+        QTemporaryDir temp;
+        {
+            SettingsStore store(temp.path());
+            QString error;
+            AppSettings s;
+            s.keyBindings = {{"edit.find", QKeySequence(QKeySequence::Find)},
+                             {"bogus.command", QKeySequence("Ctrl+Alt+K")}};
+            QVERIFY(store.write(s, error));
+        }
+
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        QVERIFY(app.keyBindingWarnings().join('\n').contains("bogus.command"));
+        QVERIFY(!app.settings().keyBindings.contains("bogus.command"));
+        // An override equal to the default is normalized away.
+        QVERIFY(!app.settings().keyBindings.contains("edit.find"));
+
+        QVERIFY(app.saveSettings());
+        QString error;
+        SettingsStore store(temp.path());
+        QVERIFY(store.read(error).keyBindings.isEmpty());
+    }
+
+    void shortcutsPage() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        auto *window = app.windows().first();
+        app.showSettings();
+        auto *settings = settingsWindow();
+        QVERIFY(settings);
+
+        auto *tabs = settings->findChild<QTabWidget *>("settingsTabs");
+        QVERIFY(tabs);
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->tabText(1), QString("Shortcuts"));
+        tabs->setCurrentIndex(1);
+
+        auto *page = settings->findChild<QWidget *>("shortcutsPage");
+        QVERIFY(page && page->isVisible());
+
+        auto *findAction = window->findChild<QAction *>("findAction");
+        QVERIFY(findAction);
+        QCOMPARE(findAction->shortcuts(),
+                 QList<QKeySequence>{QKeySequence(QKeySequence::Find)});
+
+        auto *edit =
+            settings->findChild<QKeySequenceEdit *>("shortcut_edit.find");
+        QVERIFY(edit);
+        QCOMPARE(edit->keySequence(), QKeySequence(QKeySequence::Find));
+        QVERIFY(!settings->findChild<QPushButton *>("shortcutReset_edit.find")
+                     ->isEnabled());
+
+        edit->setKeySequence(QKeySequence("Ctrl+Alt+J"));
+        QMetaObject::invokeMethod(edit, "editingFinished");
+        QCOMPARE(findAction->shortcuts(),
+                 QList<QKeySequence>{QKeySequence("Ctrl+Alt+J")});
+        QCOMPARE(app.keyBindings().primary("edit.find"),
+                 QKeySequence("Ctrl+Alt+J"));
+        QCOMPARE(app.settings().keyBindings.value("edit.find"),
+                 QKeySequence("Ctrl+Alt+J"));
+        QVERIFY(settings->findChild<QPushButton *>("shortcutReset_edit.find")
+                    ->isEnabled());
+        const auto status =
+            settings->findChild<QLabel *>("shortcutError")->text();
+        QVERIFY(status.contains("Find"));
+        QVERIFY(status.contains("now"));
+
+        // The fallback application menu follows the same binding.
+        int fallbackCount = 0;
+        QList<QMenuBar *> bars;
+        for (auto *widget : QApplication::topLevelWidgets())
+            if (auto *bar = qobject_cast<QMenuBar *>(widget)) bars.append(bar);
+        bars.append(window->menuBar());
+        for (auto *bar : bars)
+            for (auto *menuAction : bar->actions())
+                if (auto *menu = menuAction->menu())
+                    for (auto *action : menu->actions())
+                        if (action->text() == "Find…") {
+                            ++fallbackCount;
+                            QCOMPARE(action->shortcuts(),
+                                     QList<QKeySequence>{
+                                         QKeySequence("Ctrl+Alt+J")});
+                        }
+        QVERIFY(fallbackCount >= 1);
+
+        // Filtering hides rows by title or category.
+        auto *filter = settings->findChild<QLineEdit *>("shortcutFilter");
+        QVERIFY(filter);
+        filter->setText("Find Next");
+        auto *findRow = settings->findChild<QWidget *>("row_edit.find");
+        auto *nextRow = settings->findChild<QWidget *>("row_edit.findNext");
+        QVERIFY(findRow && nextRow);
+        QVERIFY(!findRow->isVisible());
+        QVERIFY(nextRow->isVisible());
+        filter->clear();
+
+        // Restoring the default returns the action and removes the stored
+        // override.
+        settings->findChild<QPushButton *>("shortcutReset_edit.find")->click();
+        QCOMPARE(findAction->shortcuts(),
+                 QList<QKeySequence>{QKeySequence(QKeySequence::Find)});
+        QVERIFY(!app.settings().keyBindings.contains("edit.find"));
+        QCOMPARE(edit->keySequence(), QKeySequence(QKeySequence::Find));
+    }
+
+    void bindingConflict() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        auto *window = app.windows().first();
+        app.showSettings();
+        auto *settings = settingsWindow();
+        settings->findChild<QTabWidget *>("settingsTabs")->setCurrentIndex(1);
+        auto *edit =
+            settings->findChild<QKeySequenceEdit *>("shortcut_edit.findNext");
+        auto *findNextAction = window->findChild<QAction *>("findNextAction");
+        QVERIFY(edit && findNextAction);
+        const auto previous = findNextAction->shortcuts();
+
+        edit->setKeySequence(QKeySequence(QKeySequence::Find));
+        QMetaObject::invokeMethod(edit, "editingFinished");
+        auto *error = settings->findChild<QLabel *>("shortcutError");
+        QVERIFY(error->isVisible());
+        QVERIFY(error->text().contains("Find"));
+        QCOMPARE(findNextAction->shortcuts(), previous);
+        QCOMPARE(edit->keySequence(), QKeySequence(QKeySequence::FindNext));
+        QVERIFY(!app.settings().keyBindings.contains("edit.findNext"));
+
+        // Reserved editing chords are rejected the same way.
+        edit->setKeySequence(QKeySequence(QKeySequence::Copy));
+        QMetaObject::invokeMethod(edit, "editingFinished");
+        QVERIFY(error->text().contains("reserved for editing"));
+        QCOMPARE(findNextAction->shortcuts(), previous);
+        QVERIFY(!app.settings().keyBindings.contains("edit.findNext"));
+    }
+
+    void bindingReset() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        auto *window = app.windows().first();
+        app.showSettings();
+        auto *settings = settingsWindow();
+        settings->findChild<QTabWidget *>("settingsTabs")->setCurrentIndex(1);
+        auto *edit =
+            settings->findChild<QKeySequenceEdit *>("shortcut_view.zoomIn");
+        QAction *action = nullptr;
+        for (auto *candidate : window->findChildren<QAction *>())
+            if (candidate->text() == "Zoom in") action = candidate;
+        const auto defaults = app.keyBindings().sequences("view.zoomIn");
+        QCOMPARE(defaults.size(), 2);
+        QVERIFY(action);
+
+        edit->setKeySequence(QKeySequence("Ctrl+Alt+Z"));
+        QMetaObject::invokeMethod(edit, "editingFinished");
+        QCOMPARE(app.keyBindings().sequences("view.zoomIn"),
+                 QList<QKeySequence>{QKeySequence("Ctrl+Alt+Z")});
+        QVERIFY(!app.keyBindings()
+                     .sequences("view.zoomIn")
+                     .contains(QKeySequence("Ctrl+=")));
+
+        // Delete in the editor unbinds immediately.
+        QTest::keyClick(edit, Qt::Key_Delete);
+        QTRY_VERIFY(app.keyBindings().sequences("view.zoomIn").isEmpty());
+        QVERIFY(action->shortcuts().isEmpty());
+        QVERIFY(app.settings().keyBindings.contains("view.zoomIn"));
+        QVERIFY(app.settings().keyBindings.value("view.zoomIn").isEmpty());
+
+        settings->findChild<QPushButton *>("shortcutReset_view.zoomIn")
+            ->click();
+        QCOMPARE(app.keyBindings().sequences("view.zoomIn"), defaults);
+        QCOMPARE(action->shortcuts(), defaults);
+        QVERIFY(!app.settings().keyBindings.contains("view.zoomIn"));
+
+        // Reset All restores every override and alias.
+        app.setKeyBinding("edit.find", QKeySequence("Ctrl+Alt+J"));
+        app.setKeyBinding("go.nextPage", QKeySequence(Qt::Key_F5));
+        QVERIFY(!app.keyBindings().overrides().isEmpty());
+        settings->findChild<QPushButton *>("resetAllShortcuts")->click();
+        QVERIFY(app.keyBindings().overrides().isEmpty());
+        QCOMPARE(app.keyBindings().sequences("edit.find"),
+                 QList<QKeySequence>{QKeySequence(QKeySequence::Find)});
+        QCOMPARE(app.keyBindings().sequences("view.zoomIn"), defaults);
+        QVERIFY(app.settings().keyBindings.isEmpty());
+    }
+
+    void bindingSurvivesGeneralEdit() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        app.setKeyBinding("edit.find", QKeySequence("Ctrl+Alt+J"));
+
+        auto settings = app.settings();
+        settings.showContents = false;
+        app.updateSettings(settings);
+        QCOMPARE(app.settings().keyBindings.value("edit.find"),
+                 QKeySequence("Ctrl+Alt+J"));
+
+        QFile file(temp.filePath("settings-v1.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto object = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(object["keyBindings"].toObject()["edit.find"].toString(),
+                 QString("Ctrl+Alt+J"));
+        QVERIFY(!object["showContents"].toBool());
+    }
+
+    void bindingSaveError() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        app.startPersistence(temp.path());
+        app.showSettings();
+        auto *settings = settingsWindow();
+        settings->findChild<QTabWidget *>("settingsTabs")->setCurrentIndex(1);
+        const auto path = temp.filePath("settings-v1.json");
+        QVERIFY(QDir().mkpath(path));
+
+        auto *edit =
+            settings->findChild<QKeySequenceEdit *>("shortcut_edit.find");
+        QVERIFY(edit);
+        edit->setKeySequence(QKeySequence("Ctrl+Alt+J"));
+        QMetaObject::invokeMethod(edit, "editingFinished");
+
+        QCOMPARE(app.keyBindings().primary("edit.find"),
+                 QKeySequence("Ctrl+Alt+J"));
+        auto *error = settings->findChild<QLabel *>("settingsError");
+        QVERIFY(error->isVisible());
+        QVERIFY(error->text().contains("Could not save settings"));
+        QVERIFY(
+            settings->findChild<QPushButton *>("retrySettings")->isVisible());
+
+        QVERIFY(QDir(path).removeRecursively());
+        settings->findChild<QPushButton *>("retrySettings")->click();
+        QVERIFY(!error->isVisible());
+
+        QString errorText;
+        QCOMPARE(SettingsStore(temp.path())
+                     .read(errorText)
+                     .keyBindings.value("edit.find"),
+                 QKeySequence("Ctrl+Alt+J"));
+        QVERIFY(errorText.isEmpty());
     }
 
     void menuActions() {

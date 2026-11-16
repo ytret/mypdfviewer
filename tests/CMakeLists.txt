@@ -19,7 +19,8 @@ set(TEST_TARGETS
     navigation_test
     outline_tree_test
     settings_test
-    search_session_test)
+    search_session_test
+    key_bindings_test)
 if(APPLE)
     list(APPEND TEST_TARGETS adapter_test macos_search_test)
 else()
@@ -53,6 +54,11 @@ target_link_libraries(outline_tree_test PRIVATE reader_shell Qt6::Test)
 add_test(NAME outline_restoration COMMAND outline_tree_test)
 set_tests_properties(outline_restoration PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(key_bindings_test ${TEST_UNIT_DIR}/key_bindings_test.cpp)
+target_link_libraries(key_bindings_test PRIVATE reader_shell Qt6::Test)
+add_test(NAME key_bindings COMMAND key_bindings_test)
+set_tests_properties(key_bindings PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 qt_add_executable(settings_test ${TEST_UNIT_DIR}/settings_test.cpp)
 target_link_libraries(settings_test PRIVATE reader_shell Qt6::Test)
@@ -115,10 +121,10 @@ if(APPLE)
         add_test(NAME preview_text_handoff COMMAND adapter_test viewportEdgeHandoff fractionalZoomTextHandoff highZoomTextHandoff endTextHandoff)
         set_tests_properties(preview_text_handoff PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS interactive)
         add_test(NAME adapter_foundation COMMAND adapter_test keyboard foundation resizeReadingAnchor resizePixelHandoff liveResizeFitWidth liveResizeManualZoom liveResizeContentsDivider liveResizeFitPage liveResizeAfterScroll zoomedCropsStaySharp browsePanAfterZoom browseCursorAfterFill selectTextCursorAfterScroll browseLinkCursor browseLinkCursorZoomed scrollClipsToPane renderingPixels pageImageBudget lateThumbnail highZoomScrollPreviews pdfkitReadiness)
-        add_test(NAME application_shell COMMAND adapter_test applicationShell fileDropOverPdfPane failedOpenAndLifecycle nativeMenuActivation nativeMenuFollowsDocumentFocus aboutDialog)
+        add_test(NAME application_shell COMMAND adapter_test applicationShell fileDropOverPdfPane failedOpenAndLifecycle nativeMenuActivation nativeMenuFollowsDocumentFocus customMenuShortcutWithNativeFocus aboutDialog)
         add_test(NAME reading_navigation COMMAND adapter_test readingNavigation outlineFollowsReading toggleOutlineFollowing outlineHighlightSetting middleClickOutline outlineExpansionMenu largeOutlineExpansion pageLabelMetadata outlineMetadata nativeDocumentBackingLifetime)
         add_test(NAME appearance_persistence COMMAND adapter_test appearancePersistence restorationRecovery readingSnapshotLatency)
-        add_test(NAME settings_integration COMMAND adapter_test settingsReading settingsMenu)
+        add_test(NAME settings_integration COMMAND adapter_test settingsReading settingsMenu fallbackMenuShortcuts)
         set_tests_properties(settings_integration PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS interactive)
         add_test(NAME file_lifecycle COMMAND adapter_test fileLifecycle reloadTransactions reloadBannerLayout reloadVetoStopsWithItsSlot)
         set_tests_properties(file_lifecycle application_shell reading_navigation appearance_persistence PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS interactive)

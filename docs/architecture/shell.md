@@ -64,15 +64,23 @@ transfer; the new tab starts with its find bar hidden and no active search.
 
 ## Commands
 
-| Command | Shortcut or interaction |
+`src/app/command_catalog.*` is the single list of persistent commands: each
+entry has an ID, title, category, scope, default sequences, optional aliases,
+and whether it is configurable. Menus and toolbars bind their `QAction`s through
+`ApplicationController::bindAction()`, which applies the resolved shortcut and
+reapplies it when Settings changes. The table below lists default shortcuts;
+everything except Quit and Select Tab 1–9 can be rebound from
+**Settings > Shortcuts**.
+
+| Command | Default shortcut or interaction |
 | --- | --- |
 | New Window | Cmd+N |
 | Open… | Cmd+O; supports multiple selection |
 | Duplicate Tab | Cmd+Shift+D |
 | Close Tab | Cmd+W; closes the window when it was the last tab |
 | Close Window | Cmd+Shift+W |
-| Next / Previous Tab | Cmd+Shift+] / Cmd+Shift+[; also Control+Tab / Control+Shift+Tab |
-| Select Tab 1–9 | Cmd+1 through Cmd+9 |
+| Next / Previous Tab | Cmd+Shift+] / Cmd+Shift+[; Ctrl+Tab / Ctrl+Shift+Tab alias |
+| Select Tab 1–9 | Cmd+1 through Cmd+9; fixed |
 | Reorder tabs | Drag within the tab bar |
 | Move Tab to New Window | Window menu or tab context menu |
 | Move Tab to Window | Window menu |
@@ -80,12 +88,20 @@ transfer; the new tab starts with its find bar hidden and no active search.
 | Retry a failed open | Retry button or File > Retry Opening PDF |
 | Find | Ctrl+F (Linux) / Cmd+F (macOS); opens or focuses the find bar |
 | Find Next / Previous | F3 / Shift+F3 or Cmd+G / Cmd+Shift+G |
+| Filter Contents | Ctrl+Alt+F (Linux) / Cmd+Option+F (macOS) |
 | About | Help > About My PDF Viewer |
 | Settings… | Cmd+,; Edit menu |
-| Quit | Cmd+Q |
+| Quit | Cmd+Q; fixed |
+| Page scrolling | Configurable page keys; see [navigation](navigation.md) |
 
-On Linux, Ctrl replaces Cmd and Alt replaces Option. Reading, navigation, and
-Contents commands are listed in [navigation](navigation.md).
+On Linux, Ctrl replaces Cmd and Alt replaces Option; a configured Command chord
+on macOS maps to Qt's Control modifier. Shortcut normalization stores only
+overrides that differ from the defaults; an explicitly cleared command stays
+unbound. A sequence that cannot be validated (unsupported key, reserved key, or
+another command's binding) is rejected. A hand-edited settings file is resolved
+in catalog order: the first conflicting command keeps its binding, later ones
+fall back to their defaults when free and otherwise become unbound. See
+[persistence](persistence.md) for the stored form.
 
 ## Menus and document focus
 
@@ -98,11 +114,11 @@ stale empty menu from the closed window. Dock or desktop reopening creates an
 empty window when none remain.
 
 Full-text Find, Find Next, and Find Previous actions are installed only when the
-active adapter supports text search, which both adapters now do. The Contents
-Find action and its shortcut are removed on both platforms while
-`focusOutlineSearch()` remains callable for tests. Find is disabled for tabs
-without a loaded searchable document; Next and Previous follow the visible find
-bar and known results.
+active adapter supports text search, which both adapters now do. **Filter
+Contents** is a separate command: it shows the Contents sidebar, focuses its
+filter field, and selects the existing text. `focusOutlineSearch()` remains
+callable for tests. Find is disabled for tabs without a loaded searchable
+document; Next and Previous follow the visible find bar and known results.
 
 Which menu bar AppKit shows is decided by Qt, not by the controller: Qt installs
 a window's menu bar only for the window it considers focused, and its Cocoa
@@ -119,10 +135,14 @@ Close Tab and Close Window lose both their menu items and their shortcuts. See
 ## Settings
 
 **Settings…** opens a single auxiliary window (a tool window on macOS so it does
-not replace the reader's menu bar). It edits application preferences only:
-startup restoration, defaults for new documents, and the global current-section
-highlight. Changes save automatically; write failures are shown in the window
-with Retry. Preference semantics are in [persistence](persistence.md).
+not replace the reader's menu bar). The General page edits startup restoration,
+defaults for new documents, and the global current-section highlight. The
+Shortcuts page groups every configurable command by category, filters by title
+or key, and provides Clear, Reset, and Reset All. Edits validate before they are
+applied and show the conflicting or reserved key inline; valid edits apply to
+every open window and menu immediately and save automatically. Write failures
+are shown in the window with Retry. Preference semantics are in
+[persistence](persistence.md).
 
 ## Failed and missing documents
 
@@ -144,10 +164,17 @@ The shared shell is covered by:
   focused-window menu installation, Close Tab/Close Window items, Cmd+W
   routing, and the page-focus-to-window-key ordering.
 - `settingsMenu`, `fileDropOverPdfPane`, and `aboutDialog` (interactive).
-- `settings` (offscreen): preference storage, startup policy, and control
-  binding.
+- `settings` (offscreen): preference storage, startup policy, control binding,
+  key-binding persistence and normalization, conflict/reset behavior, and the
+  Shortcuts page.
+- `key_bindings` (offscreen): catalog defaults, swap-aware conflict resolution,
+  validation rules, unknown/fixed IDs, document whitelists, and sequence
+  ownership.
 - `search_shell` (Linux, offscreen): find-action enablement, find-bar lifecycle,
-  active-tab gating, background state across tab switches, and dropping search
-  from duplicate and transferred tabs.
+  active-tab gating, background state across tab switches, rebinding Find and
+  Filter Contents, and dropping search from duplicate and transferred tabs.
+- `customMenuShortcutWithNativeFocus` and `fallbackMenuShortcuts` (macOS,
+  interactive): rebound native menu equivalents with PDFKit focus and the
+  window-independent Preferences item.
 
 Manual checks for menus, focus, and display sizing remain manual.

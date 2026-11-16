@@ -1,14 +1,19 @@
 #include "app/application_controller.h"
+#include "app/command_catalog.h"
+#include "key_binding_editor.h"
 #include "settings_window.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 
 SettingsWindow::SettingsWindow(ApplicationController &application) {
     setWindowTitle("Settings");
@@ -19,24 +24,34 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
 #endif
     auto *closeShortcut = new QShortcut(QKeySequence::Close, this);
     connect(closeShortcut, &QShortcut::activated, this, &QWidget::close);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 24, 24, 24);
+
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(24, 24, 24, 24);
+    outer->setSpacing(12);
+    auto *tabs = new QTabWidget(this);
+    tabs->setObjectName("settingsTabs");
+    tabs->setDocumentMode(true);
+    outer->addWidget(tabs, 1);
+
+    auto *generalPage = new QWidget(tabs);
+    auto *layout = new QVBoxLayout(generalPage);
+    layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(0);
     auto heading = [&](const QString &text) {
-        auto *label = new QLabel(text, this);
+        auto *label = new QLabel(text, generalPage);
         auto font = label->font();
         font.setBold(true);
         label->setFont(font);
         layout->addWidget(label);
     };
     auto helper = [&](const QString &text) {
-        auto *label = new QLabel(text, this);
+        auto *label = new QLabel(text, generalPage);
         label->setWordWrap(true);
         layout->addSpacing(4);
         layout->addWidget(label);
     };
     auto check = [&](const QString &text, const char *name) {
-        auto *box = new QCheckBox(text, this);
+        auto *box = new QCheckBox(text, generalPage);
         box->setObjectName(name);
         layout->addWidget(box);
         return box;
@@ -57,16 +72,16 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     auto *form = new QFormLayout;
     form->setVerticalSpacing(14);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    auto *zoom = new QComboBox(this);
+    auto *zoom = new QComboBox(generalPage);
     zoom->setObjectName("zoom");
     zoom->addItems({"Fit width", "Fit page", "Custom"});
     form->addRow("&Zoom", zoom);
-    auto *percent = new QSpinBox(this);
+    auto *percent = new QSpinBox(generalPage);
     percent->setObjectName("customZoomPercent");
     percent->setRange(10, 1000);
     percent->setSuffix("%");
     form->addRow("Custom zoom &percentage", percent);
-    auto *colors = new QComboBox(this);
+    auto *colors = new QComboBox(generalPage);
     colors->setObjectName("pageColors");
     colors->addItems({"Follow System", "Normal", "Inverted"});
     form->addRow("Page &colors", colors);
@@ -88,8 +103,13 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     helper("Always select the section at the reading position, even when "
            "Follow reading is off. Turning this off leaves the Contents "
            "selection under your control.");
-    layout->addSpacing(24);
     layout->addStretch();
+    tabs->addTab(generalPage, "General");
+
+    auto *shortcuts = new KeyBindingEditor(tabs);
+    shortcuts->setObjectName("shortcutsPage");
+    tabs->addTab(shortcuts, "Shortcuts");
+
     auto *errorRow = new QHBoxLayout;
     auto *error = new QLabel(this);
     error->setObjectName("settingsError");
@@ -100,15 +120,14 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
     retry->setObjectName("retrySettings");
     errorRow->addWidget(error, 1);
     errorRow->addWidget(retry);
-    layout->addLayout(errorRow);
-    layout->addSpacing(12);
+    outer->addLayout(errorRow);
     auto *footer = new QHBoxLayout;
     footer->addWidget(new QLabel("Changes save automatically.", this));
     footer->addStretch();
     auto *close = new QPushButton("Close", this);
     connect(close, &QPushButton::clicked, this, &QWidget::close);
     footer->addWidget(close);
-    layout->addLayout(footer);
+    outer->addLayout(footer);
 
     auto refresh = [=, this, &application] {
         const auto &s = application.settings();
@@ -127,13 +146,27 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
         error->setVisible(!error->text().isEmpty());
         retry->setVisible(!error->text().isEmpty() &&
                           application.canSaveSettings());
+
+        shortcuts->setBindings(application.keyBindings(),
+                               application.keyBindingWarnings());
+
         layout->invalidate();
+        if (tabs->currentWidget() != generalPage) return;
+
         // Wrapped helper and error text must fit at the current window width.
+        const int available = std::max(360, width() - 96);
+        const int chrome =
+            48 + 2 * 12 + 3 * 12 + tabs->tabBar()->sizeHint().height() + 8 +
+            (error->isVisible() ? error->heightForWidth(available - 90) : 0) +
+            footer->sizeHint().height() + 12;
         resize(width(),
-               std::max(height(), layout->totalHeightForWidth(width())));
+               std::max({height(), 420,
+                         layout->totalHeightForWidth(available) + chrome}));
     };
     auto update = [=, &application] {
-        AppSettings s;
+        // Start from the current settings so shortcut overrides survive a
+        // general preference change.
+        AppSettings s = application.settings();
         s.reopenSession = reopen->isChecked();
         s.restoreReadingState = restore->isChecked();
         s.zoom = ZoomMode(zoom->currentIndex());
@@ -153,7 +186,44 @@ SettingsWindow::SettingsWindow(ApplicationController &application) {
             &ApplicationController::saveSettings);
     connect(&application, &ApplicationController::settingsChanged, this,
             refresh);
+
+    auto title = [](const QString &id) {
+        const auto *spec = commandSpec(id);
+        return spec ? spec->title : id;
+    };
+    connect(shortcuts, &KeyBindingEditor::bindingEdited, this,
+            [&application, shortcuts](const QString &id,
+                                      const QKeySequence &sequence) {
+                const auto validation =
+                    application.keyBindingValidation(id, sequence);
+                if (validation.check != BindingCheck::Accepted) {
+                    shortcuts->showValidation(id, validation);
+                    return;
+                }
+                if (!application.setKeyBinding(id, sequence)) return;
+                shortcuts->setStatus(validation.status);
+            });
+    connect(
+        shortcuts, &KeyBindingEditor::bindingCleared, this,
+        [&application, shortcuts](const QString &id) {
+            if (!application.clearKeyBinding(id)) return;
+            shortcuts->setStatus(
+                application.keyBindingValidation(id, QKeySequence()).status);
+        });
+    connect(shortcuts, &KeyBindingEditor::resetRequested, this,
+            [&application, shortcuts, title](const QString &id) {
+                if (!application.resetKeyBinding(id)) return;
+                shortcuts->setStatus(
+                    QString("\"%1\" was reset to its default.").arg(title(id)));
+            });
+    connect(shortcuts, &KeyBindingEditor::resetAllRequested, this,
+            [&application, shortcuts] {
+                if (!application.resetAllKeyBindings()) return;
+                shortcuts->setStatus("All shortcuts were reset.");
+            });
+
     refresh();
-    const int width = std::max(520, minimumSizeHint().width());
-    resize(width, std::max(420, layout->totalHeightForWidth(width)));
+    const int width = std::max(560, minimumSizeHint().width());
+    resize(width, 420);
+    refresh();
 }

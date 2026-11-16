@@ -7,6 +7,7 @@
 #include <QClipboard>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QKeyEvent>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
@@ -64,8 +65,12 @@ class LinuxPdfView final : public PdfView {
         layout->addWidget(area_);
         area_->setFocusPolicy(Qt::StrongFocus);
         area_->viewport()->setCursor(Qt::ClosedHandCursor);
-        area_->viewport()->installEventFilter(this);
         area_->installEventFilter(this);
+        area_->viewport()->installEventFilter(this);
+        // Page binds use a fixed 40-pixel line step, matching the horizontal
+        // and macOS behavior.
+        area_->verticalScrollBar()->setSingleStep(40);
+        area_->horizontalScrollBar()->setSingleStep(40);
         for (auto *bar :
              {area_->verticalScrollBar(), area_->horizontalScrollBar()})
             connect(bar, &QScrollBar::valueChanged, this, [this] {
@@ -286,6 +291,11 @@ class LinuxPdfView final : public PdfView {
                                          : Qt::IBeamCursor);
     }
 
+    void
+    setDocumentKeyBindings(const QVector<DocumentKeyBinding> &keys) override {
+        keyBindings_ = keys;
+    }
+
     void focusDocument() override { area_->setFocus(); }
 
     void focusControl(QWidget *control) override { control->setFocus(); }
@@ -296,6 +306,11 @@ class LinuxPdfView final : public PdfView {
 
   protected:
     bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == area_ && event->type() == QEvent::KeyPress) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (handleDocumentKey(*key)) return true;
+        }
+
         if (object == area_->viewport()) {
             if (event->type() == QEvent::Paint) {
                 paint();
@@ -352,6 +367,55 @@ class LinuxPdfView final : public PdfView {
     }
 
   private:
+    bool handleDocumentKey(QKeyEvent &event) {
+        if (!pdf_ || !isDocumentKey(static_cast<Qt::Key>(event.key())))
+            return false;
+
+        const auto modifiers = event.modifiers() & ~Qt::KeypadModifier;
+        const auto key = static_cast<Qt::Key>(event.key());
+        const DocumentCommand *command = nullptr;
+        for (const auto &binding : keyBindings_)
+            if (binding.key == key && binding.modifiers == modifiers) {
+                command = &binding.command;
+                break;
+            }
+
+        if (!command)
+            return true; // Whitelisted but unbound: never fall through.
+
+        auto *vertical = area_->verticalScrollBar();
+        auto *horizontal = area_->horizontalScrollBar();
+        switch (*command) {
+        case DocumentCommand::ScrollUp:
+            vertical->setValue(vertical->value() - vertical->singleStep());
+            break;
+        case DocumentCommand::ScrollDown:
+            vertical->setValue(vertical->value() + vertical->singleStep());
+            break;
+        case DocumentCommand::ScrollLeft:
+            horizontal->setValue(horizontal->value() -
+                                 horizontal->singleStep());
+            break;
+        case DocumentCommand::ScrollRight:
+            horizontal->setValue(horizontal->value() +
+                                 horizontal->singleStep());
+            break;
+        case DocumentCommand::ScrollPageUp:
+            vertical->setValue(vertical->value() - vertical->pageStep());
+            break;
+        case DocumentCommand::ScrollPageDown:
+            vertical->setValue(vertical->value() + vertical->pageStep());
+            break;
+        case DocumentCommand::ScrollTop:
+            vertical->setValue(vertical->minimum());
+            break;
+        case DocumentCommand::ScrollBottom:
+            vertical->setValue(vertical->maximum());
+            break;
+        }
+        return true;
+    }
+
     struct PointerPress {
         QPointF position;
         QPoint offset;
@@ -760,6 +824,7 @@ class LinuxPdfView final : public PdfView {
     std::optional<QPdfSelection> selection_;
     int selectionPage_ = -1;
     PointerTool tool_ = PointerTool::Browse;
+    QVector<DocumentKeyBinding> keyBindings_ = defaultDocumentBindings();
     std::optional<PointerPress> press_;
     std::optional<double> middleDragY_;
     QPointF middleDragStart_;

@@ -56,6 +56,17 @@ adapter's inversion flag.
 - External URL links are ignored. Forms and annotations have no editing UI.
 - Linux uses the desktop's Qt font and application menus. Per-document reading
   state remains available when a PDF is reopened later.
+- The scroll area installs an event filter for the resolved page-key table.
+  Arrow keys scroll 40 logical pixels, Page Up/Down use the scrollbar's page
+  step, Home/End jump to its bounds, and Space can be bound as a page-down
+  alias. Whitelisted keys that are unbound are consumed rather than falling
+  through to the scroll area. Matching requires the exact modifiers; window
+  `QAction` shortcuts are resolved by Qt before the scroll area, and text fields
+  keep their editing keys because the filter only sees keys while the PDF area
+  itself owns focus. Window managers can reserve
+  chords before they reach Qt, notably Ctrl+Alt+Left/Right for workspace
+  switching and sometimes Ctrl+Alt+F. The application cannot detect or override
+  a global grab; choose another binding when a desktop reserves one.
 - The Open dialogs and Locate use a `QFileDialog` instance through
   `src/ui/pdf_file_dialog.h`. Qt's `getOpenFile*` convenience functions restrict
   the platform dialog to the local file scheme, which makes KDE's dialog drop

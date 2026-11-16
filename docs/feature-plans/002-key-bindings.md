@@ -1,6 +1,7 @@
 # Configurable key bindings
 
-Status: proposed; no code has been written. This plan makes the reader's
+Status: implemented; shared and macOS checks pass. Linux runtime and the
+manual platform checks below remain pending. This plan makes the reader's
 shortcuts configurable, adds a Contents-filter shortcut, and moves page
 scrolling onto the same binding model. It supersedes the "Contents filter is
 click-only" decision in

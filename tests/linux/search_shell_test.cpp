@@ -2,13 +2,16 @@
 #include "main_window.h"
 #include "pdf_view.h"
 #include "ui/tab_controller.h"
+#include <QAbstractScrollArea>
 #include <QAction>
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTreeView>
 
 namespace {
 QByteArray pdf(const QList<QByteArray> &texts) {
@@ -123,6 +126,107 @@ class SearchShellTest : public QObject {
         QVERIFY(!nextAction->isEnabled());
         tab->closeFind();
         QVERIFY(!tab->findVisible());
+    }
+
+    void filterContentsShortcut() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("outline.pdf");
+        QVERIFY(writePdf(path, textPdf()));
+
+        ApplicationController app;
+        app.startPersistence(temp.filePath("state"));
+        auto *tab = app.openFile(path);
+        QVERIFY(tab && tab->isLoaded());
+        auto *window = app.windowFor(tab);
+        auto *filter = tab->findChild<QLineEdit *>("outlineFilter");
+        auto *tree = tab->findChild<QTreeView *>();
+        QVERIFY(window && filter && tree);
+
+        if (tab->sidebarVisible()) tab->toggleSidebar();
+        QVERIFY(!tab->sidebarVisible());
+        window->activateWindow();
+        QTRY_VERIFY(window->isActiveWindow());
+        QTest::keySequence(window, QKeySequence("Ctrl+Alt+F"));
+        QTRY_VERIFY(tab->sidebarVisible());
+        QVERIFY(filter->hasFocus());
+        QVERIFY(filter->selectedText().isEmpty());
+
+        QTest::keyClicks(filter, "zzz");
+        QTRY_COMPARE(tree->model()->rowCount(), 0);
+        // Reinvoking the command reveals the sidebar and selects the existing
+        // query instead of replacing it.
+        if (tab->sidebarVisible()) tab->toggleSidebar();
+        QTest::keySequence(window, QKeySequence("Ctrl+Alt+F"));
+        QTRY_VERIFY(filter->hasFocus());
+        QCOMPARE(filter->selectedText(), QString("zzz"));
+        QTest::keyClick(filter, Qt::Key_Escape);
+        QCOMPARE(filter->text(), QString());
+        QCOMPARE(tree->model()->rowCount(), 1);
+    }
+
+    void reboundFindShortcut() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("finding.pdf");
+        QVERIFY(writePdf(path, textPdf()));
+
+        ApplicationController app;
+        app.startPersistence(temp.filePath("state"));
+        auto *tab = app.openFile(path);
+        QVERIFY(tab && tab->isLoaded());
+        auto *window = app.windowFor(tab);
+        QVERIFY(window);
+        window->activateWindow();
+        QTRY_VERIFY(window->isActiveWindow());
+
+        QTest::keySequence(window, QKeySequence::Find);
+        QTRY_VERIFY(tab->findVisible());
+        QTest::keyClick(tab->findChild<QLineEdit *>("findQuery"),
+                        Qt::Key_Escape);
+        QVERIFY(!tab->findVisible());
+
+        QVERIFY(app.setKeyBinding("edit.find", QKeySequence("Ctrl+Alt+J")));
+        QTest::keySequence(window, QKeySequence::Find);
+        QVERIFY(!tab->findVisible());
+        QTest::keySequence(window, QKeySequence("Ctrl+Alt+J"));
+        QTRY_VERIFY(tab->findVisible());
+    }
+
+    void documentKeysIgnoreTextFields() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("keys.pdf");
+        QVERIFY(writePdf(path, textPdf()));
+
+        ApplicationController app;
+        app.startPersistence(temp.filePath("state"));
+        auto *tab = app.openFile(path);
+        QVERIFY(tab && tab->isLoaded());
+        auto *view = tab->view();
+        auto *area = tab->findChild<QAbstractScrollArea *>();
+        QVERIFY(view && area);
+        tab->setDocumentKeyBindings({{Qt::Key_F5, Qt::KeyboardModifiers{},
+                                      DocumentCommand::ScrollDown}});
+        auto *vertical = area->verticalScrollBar();
+        QTRY_VERIFY(vertical->maximum() > 1000);
+
+        area->setFocus();
+        vertical->setValue(500);
+        QTest::keyClick(area, Qt::Key_Home);
+        QCOMPARE(vertical->value(), 500);
+        QTest::keyClick(area, Qt::Key_F5);
+        QCOMPARE(vertical->value(), 540);
+
+        tab->showFind();
+        auto *query = tab->findChild<QLineEdit *>("findQuery");
+        QVERIFY(query);
+        query->setFocus();
+        query->setText("Hello");
+        query->setCursorPosition(query->text().size());
+        QTest::keyClick(query, Qt::Key_Home);
+        QCOMPARE(query->cursorPosition(), 0);
+        QCOMPARE(vertical->value(), 540);
+        QTest::keyClicks(query, "more");
+        QCOMPARE(query->text(), QString("moreHello"));
+        QCOMPARE(vertical->value(), 540);
     }
 
     void searchOriginAndNavigation() {

@@ -37,9 +37,11 @@ column width instead of measuring every title after each insertion. Entries that
 are deeply nested scroll horizontally, and the context menu offers **Collapse
 parent** in addition to the open actions below.
 
-Contents has no Find shortcut or menu action on either platform; the filter is
-available by clicking the field. `focusOutlineSearch()` remains as a
-programmatic entry point for existing platform tests.
+**Filter Contents** (Edit menu; default Cmd+Option+F on macOS, Ctrl+Alt+F on
+Linux) shows the sidebar, focuses the filter field, and selects its existing
+text. Like every persistent command it can be rebound in Settings. The filter
+also remains available by clicking the field, and `focusOutlineSearch()` stays as
+a programmatic entry point for existing platform tests.
 
 ## Full-text search
 
@@ -118,12 +120,42 @@ view and reported as manual zoom changes.
 Position restoration uses the adapter's deferred geometry-ready path: the latest
 requested state wins and is applied only once native geometry is valid.
 
+## Page keys
+
+Page keys are matched only while the document view owns keyboard focus. Their
+defaults are the same on both platforms, and each can be rebound to another
+whitelisted page key in **Settings > Shortcuts**:
+
+| Page command | Default keys |
+| --- | --- |
+| Scroll up / down | Up / Down; 40 logical pixels |
+| Scroll left / right | Left / Right; 40 logical pixels |
+| Scroll page up | Page Up; also Shift+Space |
+| Scroll page down | Page Down; also Space |
+| Scroll to top | Home |
+| Scroll to bottom | End |
+
+The whitelist also allows F1–F12 with modifiers, so a custom binding can avoid
+a desktop or window-manager grab. Text fields, the page entry, the Contents
+filter, and the find bar keep their normal editing keys; page keys are not
+captured while those controls have focus. An unbound whitelisted page key is
+consumed rather than falling through to a platform default. Linux uses the
+scroll area's page step for Page Up/Down and its bounds for Home/End; macOS uses
+90% of the viewport height for a page. On Linux, Qt resolves window `QAction`
+shortcuts before the scroll area receives the key; other whitelisted keys are
+consumed by the adapter. On macOS, unmatched Command/Control chords pass back to
+AppKit so menus and system shortcuts keep working.
+
 ## Commands
 
-| Command | Shortcut / interaction |
+The table lists default shortcuts; all persistent commands except fixed tab
+selection and Quit are configurable in Settings. Page keys are listed above.
+
+| Command | Default shortcut / interaction |
 | --- | --- |
 | Find | Ctrl+F (Linux) / Cmd+F (macOS); opens or focuses the find bar |
 | Find Next / Previous | F3 / Shift+F3 or Cmd+G / Cmd+Shift+G; find-bar buttons |
+| Filter Contents | Ctrl+Alt+F (Linux) / Cmd+Option+F (macOS) |
 | Select Contents results | Up/Down; from search, transfers focus to results |
 | Activate Contents selection | Enter; clicking an entry also navigates |
 | Clear Contents filter or close Find | Escape in the focused field/bar |
@@ -150,8 +182,9 @@ Cmd+Shift+[/] tab selection.
   results.
 - `search_shell` (Linux, offscreen): lazy find-bar creation, action enablement,
   debounce and status, origin-page navigation, revision reset/failure behavior,
-  background state across tab switches, and dropping search from duplicate and
-  transferred tabs.
+  background state across tab switches, rebound Find and Filter Contents
+  shortcuts, document keys ignored by text fields, and dropping search from
+  duplicate and transferred tabs.
 - `outline_restoration` (offscreen): expansion restoration, batch title
   measurement, and final column sizing for large sibling branches.
 - `reading_navigation` (interactive, macOS): real native link and history
@@ -163,6 +196,7 @@ Cmd+Shift+[/] tab selection.
 - `linux_adapter`: bookmarks, page entry, internal links, filtering debounce,
   selection behavior, literal search results and context, case handling,
   non-ASCII extraction, per-page matching, the 1000-result cap, highlight
-  painting, and reveal through the Qt PDF adapter.
+  painting, default/custom/unbound page keys, and reveal through the Qt PDF
+  adapter.
 
 Manual reading, cross-reference, and large-manual checks remain manual.

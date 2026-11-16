@@ -13,10 +13,19 @@ plans, specifications, and acceptance records are preserved in git history.
   Cmd+G/Cmd+Shift+G), reading-page origin with wrapping, and a 1000-result cap
   with exact `1000+` detection. Linux uses a background worker; macOS scans
   PDFKit page strings incrementally and mirrors highlights into previews. A
-  successful revision change clears search. The Contents filter is click-only
-  on both platforms. See [navigation](architecture/navigation.md), the
+  successful revision change clears search. See
+  [navigation](architecture/navigation.md), the
   [Linux adapter](architecture/linux/adapter.md), and the
   [macOS adapter](architecture/macos/adapter.md).
+- Configurable keyboard shortcuts. Every persistent menu and toolbar command,
+  plus page scrolling, now resolves through one command catalog. **Settings >
+  Shortcuts** filters commands, validates conflicts and reserved keys, and
+  supports Clear, Reset, and Reset All. Overrides apply immediately to every
+  window and persist in `settings-v1.json`; defaults preserve platform
+  conventions. **Filter Contents** (Ctrl+Alt+F / Cmd+Option+F) shows the
+  Contents sidebar and focuses its filter. See
+  [shell](architecture/shell.md), [navigation](architecture/navigation.md), and
+  [persistence](architecture/persistence.md).
 
 ### Changed
 
@@ -24,9 +33,13 @@ plans, specifications, and acceptance records are preserved in git history.
   metadata preparation are reused by the view, and the outline no longer
   re-walks the page tree for every entry. See
   [linux adapter](architecture/linux/adapter.md).
-- Find now opens full-text search on both platforms instead of the Contents
-  filter; the Contents filter is click-only. See
+- Find now opens full-text search on both platforms; the Contents filter has
+  its own configurable **Filter Contents** command. See
   [navigation](architecture/navigation.md).
+- Linux page keys now use the same 40-pixel arrow step as macOS, use the scroll
+  area's page step for Page Up/Down, map Home/End to the document bounds, and
+  consume unbound whitelisted page keys instead of falling through. See
+  [Linux adapter](architecture/linux/adapter.md).
 - Trackpad pinch zoom on macOS composes every frame inside a 120 Hz display
   interval: the whole-page fallback is drawn at display density into a shared
   surface instead of at the live zoom density, cutting the worst frame from

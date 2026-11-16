@@ -2,6 +2,7 @@
 
 #include "documents/document_registry.h"
 #include "documents/search.h"
+#include "input/document_keys.h"
 #include "navigation/navigation_history.h"
 #include "state/app_settings.h"
 #include "state/state_store.h"
@@ -30,7 +31,9 @@ class TabController final : public QWidget {
   public:
     TabController(DocumentHandle document, DocumentRegistry &registry,
                   TabId id = QUuid::createUuid(),
-                  bool highlightCurrentSection = true);
+                  bool highlightCurrentSection = true,
+                  const QVector<DocumentKeyBinding> &documentKeys =
+                      defaultDocumentBindings());
     const TabId &id() const { return id_; }
     DocumentHandle document() const { return document_; }
     PdfView *view() const { return view_; }
@@ -55,6 +58,7 @@ class TabController final : public QWidget {
     bool canBack() const { return history_.canBack(); }
     bool canForward() const { return history_.canForward(); }
     void focusOutlineSearch();
+    void setDocumentKeyBindings(const QVector<DocumentKeyBinding> &keys);
     bool supportsTextSearch() const;
     bool findVisible() const;
     void showFind();
@@ -126,6 +130,7 @@ class TabController final : public QWidget {
     DocumentRegistry &registry_;
     bool highlightCurrentSection_ = true;
     PdfView *view_ = nullptr;
+    QVector<DocumentKeyBinding> documentKeys_;
     QStackedLayout *layout_;
     QWidget *failure_;
     QLabel *error_;

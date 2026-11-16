@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QSaveFile>
 #include <cmath>
 
@@ -12,6 +13,16 @@ SettingsStore::SettingsStore(QString directory)
 QString SettingsStore::path() const {
     return QDir(directory_).filePath("settings-v1.json");
 }
+
+namespace {
+QJsonObject bindingsJson(const QMap<QString, QKeySequence> &bindings) {
+    QJsonObject object;
+    for (auto it = bindings.cbegin(); it != bindings.cend(); ++it)
+        object.insert(it.key(),
+                      it.value().toString(QKeySequence::PortableText));
+    return object;
+}
+} // namespace
 
 QByteArray SettingsStore::encode(const AppSettings &s) {
     return QJsonDocument(
@@ -23,7 +34,8 @@ QByteArray SettingsStore::encode(const AppSettings &s) {
                            {"pageColors", int(s.pageColors)},
                            {"showContents", s.showContents},
                            {"followReading", s.followReading},
-                           {"highlightReading", s.highlightReading}})
+                           {"highlightReading", s.highlightReading},
+                           {"keyBindings", bindingsJson(s.keyBindings)}})
         .toJson();
 }
 
@@ -61,6 +73,24 @@ std::optional<AppSettings> SettingsStore::decode(const QByteArray &bytes,
     s.followReading = o["followReading"].toBool();
     s.highlightReading =
         o.contains("highlightReading") ? o["highlightReading"].toBool() : true;
+    // Added after schema 1 shipped; absent means no customizations.
+    if (o.contains("keyBindings")) {
+        const auto value = o["keyBindings"];
+        if (!value.isObject()) return {};
+        const auto bindings = value.toObject();
+        for (auto it = bindings.cbegin(); it != bindings.cend(); ++it) {
+            if (!it.value().isString()) return {};
+            const auto sequence = QKeySequence::fromString(
+                it.value().toString(), QKeySequence::PortableText);
+            // Reject truncated chords and unparseable text instead of
+            // silently binding something else.
+            if (!it.value().toString().isEmpty() &&
+                (sequence.isEmpty() || sequence.count() != 1 ||
+                 sequence[0].key() == Qt::Key_unknown))
+                return {};
+            s.keyBindings.insert(it.key(), sequence);
+        }
+    }
     error.clear();
     return s;
 }

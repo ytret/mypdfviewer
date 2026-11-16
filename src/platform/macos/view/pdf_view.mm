@@ -652,6 +652,11 @@ void MacPdfView::setPointerTool(PointerTool tool) {
     [view_ setPointerTool:tool];
 }
 
+void MacPdfView::setDocumentKeyBindings(
+    const QVector<DocumentKeyBinding> &keys) {
+    documentKeys_ = keys;
+}
+
 void MacPdfView::setPaneResizeActive(bool active) {
     if (active) finishGestureZoom();
     [view_ setPaneResizeActive:active];

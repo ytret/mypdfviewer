@@ -106,21 +106,21 @@ MainWindow::MainWindow(ApplicationController &application)
 
     auto *fileMenu = menuBar()->addMenu("File");
     auto *newWindow = fileMenu->addAction("New Window");
-    newWindow->setShortcut(QKeySequence::New);
+    application_.bindAction(newWindow, "app.newWindow");
     connect(newWindow, &QAction::triggered, this,
             [this] { application_.createWindow(); });
 
     auto *open = fileMenu->addAction("Open…");
-    open->setShortcut(QKeySequence::Open);
+    application_.bindAction(open, "app.open");
     connect(open, &QAction::triggered, this, &MainWindow::openDialog);
 
     duplicate_ = fileMenu->addAction("Duplicate Tab");
-    duplicate_->setShortcut(QKeySequence("Ctrl+Shift+D"));
+    application_.bindAction(duplicate_, "file.duplicateTab");
     connect(duplicate_, &QAction::triggered, this,
             [this] { application_.duplicateTab(activeTab()); });
 
     closeTab_ = fileMenu->addAction("Close Tab");
-    closeTab_->setShortcut(QKeySequence::Close);
+    application_.bindAction(closeTab_, "file.closeTab");
     connect(closeTab_, &QAction::triggered, this, [this] {
         if (application_.closeSettingsIfActive()) return;
 
@@ -131,12 +131,13 @@ MainWindow::MainWindow(ApplicationController &application)
     });
 
     auto *closeWindow = fileMenu->addAction("Close Window");
-    closeWindow->setShortcut(QKeySequence("Ctrl+Shift+W"));
+    application_.bindAction(closeWindow, "file.closeWindow");
     connect(closeWindow, &QAction::triggered, this, [this] {
         if (!application_.closeSettingsIfActive()) close();
     });
 
     retry_ = fileMenu->addAction("Retry Opening PDF");
+    application_.bindAction(retry_, "file.retryOpen");
     connect(retry_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab()) tab->retry();
     });
@@ -213,19 +214,21 @@ MainWindow::MainWindow(ApplicationController &application)
     });
 
     actualSize_ = toolbar->addAction("100%");
-    actualSize_->setShortcut(QKeySequence("Ctrl+0"));
+    application_.bindAction(actualSize_, "view.actualSize");
     connect(actualSize_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab(); tab && tab->isLoaded())
             tab->view()->setScaleFactor(1);
     });
 
     fitWidth_ = toolbar->addAction("Fit width");
+    application_.bindAction(fitWidth_, "view.fitWidth");
     connect(fitWidth_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab(); tab && tab->isLoaded())
             tab->view()->fitWidth();
     });
 
     fitPage_ = toolbar->addAction("Fit page");
+    application_.bindAction(fitPage_, "view.fitPage");
     connect(fitPage_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab(); tab && tab->isLoaded())
             tab->view()->setZoom({ZoomMode::FitPage, 1});
@@ -234,7 +237,7 @@ MainWindow::MainWindow(ApplicationController &application)
     toolbar->addSeparator();
     invert_ = toolbar->addAction("Invert colors");
     invert_->setCheckable(true);
-    invert_->setShortcut(QKeySequence("Ctrl+I"));
+    application_.bindAction(invert_, "view.invertColors");
     connect(invert_, &QAction::triggered, this, [this](bool inverted) {
         if (auto *tab = activeTab())
             tab->setAppearance(inverted ? AppearanceMode::Inverted
@@ -243,7 +246,7 @@ MainWindow::MainWindow(ApplicationController &application)
 
     auto *editMenu = menuBar()->addMenu("Edit");
     copy_ = editMenu->addAction("Copy");
-    copy_->setShortcut(QKeySequence::Copy);
+    application_.bindAction(copy_, "edit.copy");
     connect(copy_, &QAction::triggered, this, [this] {
         if (page_->hasFocus())
             page_->copy();
@@ -256,6 +259,36 @@ MainWindow::MainWindow(ApplicationController &application)
             tab->view()->copySelection();
     });
 
+    // Find and the Contents filter live here so their shortcuts are part of
+    // the configurable catalog rather than per-platform literals.
+    find_ = editMenu->addAction("Find…");
+    find_->setObjectName("findAction");
+    application_.bindAction(find_, "edit.find");
+    connect(find_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->showFind();
+    });
+
+    findNext_ = editMenu->addAction("Find Next");
+    findNext_->setObjectName("findNextAction");
+    application_.bindAction(findNext_, "edit.findNext");
+    connect(findNext_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->findNext();
+    });
+
+    findPrevious_ = editMenu->addAction("Find Previous");
+    findPrevious_->setObjectName("findPreviousAction");
+    application_.bindAction(findPrevious_, "edit.findPrevious");
+    connect(findPrevious_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->findPrevious();
+    });
+
+    filterContents_ = editMenu->addAction("Filter Contents");
+    filterContents_->setObjectName("filterContentsAction");
+    application_.bindAction(filterContents_, "edit.filterContents");
+    connect(filterContents_, &QAction::triggered, this, [this] {
+        if (auto *tab = activeTab()) tab->focusOutlineSearch();
+    });
+
     editMenu->addSeparator();
     application_.addSettingsAction(editMenu);
 
@@ -263,6 +296,8 @@ MainWindow::MainWindow(ApplicationController &application)
     auto *tools = new QActionGroup(this);
     browse_ = tools->addAction("Browse");
     selectText_ = tools->addAction("Select Text");
+    application_.bindAction(browse_, "view.browseTool");
+    application_.bindAction(selectText_, "view.selectTextTool");
     browse_->setObjectName("browseTool");
     selectText_->setObjectName("selectTextTool");
     for (auto *action : tools->actions()) {
@@ -279,14 +314,14 @@ MainWindow::MainWindow(ApplicationController &application)
             &MainWindow::refreshControls);
 
     zoomIn_ = viewMenu->addAction("Zoom in");
-    zoomIn_->setShortcuts({QKeySequence::ZoomIn, QKeySequence("Ctrl+=")});
+    application_.bindAction(zoomIn_, "view.zoomIn");
     connect(zoomIn_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab(); tab && tab->isLoaded())
             tab->view()->setScaleFactor(tab->view()->scaleFactor() * 1.2);
     });
 
     zoomOut_ = viewMenu->addAction("Zoom out");
-    zoomOut_->setShortcut(QKeySequence::ZoomOut);
+    application_.bindAction(zoomOut_, "view.zoomOut");
     connect(zoomOut_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab(); tab && tab->isLoaded())
             tab->view()->setScaleFactor(tab->view()->scaleFactor() / 1.2);
@@ -298,7 +333,7 @@ MainWindow::MainWindow(ApplicationController &application)
 
     sidebar_ = viewMenu->addAction("Show Contents");
     sidebar_->setCheckable(true);
-    sidebar_->setShortcut(QKeySequence("Ctrl+Shift+L"));
+    application_.bindAction(sidebar_, "view.toggleContents");
     connect(sidebar_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab()) {
             tab->toggleSidebar();
@@ -308,7 +343,7 @@ MainWindow::MainWindow(ApplicationController &application)
 
     followReading_ = viewMenu->addAction("Follow Reading in Contents");
     followReading_->setCheckable(true);
-    followReading_->setShortcut(QKeySequence("Ctrl+Shift+F"));
+    application_.bindAction(followReading_, "view.followReading");
     connect(followReading_, &QAction::triggered, this, [this](bool follow) {
         if (auto *tab = activeTab()) tab->setOutlineFollowsReading(follow);
     });
@@ -321,6 +356,10 @@ MainWindow::MainWindow(ApplicationController &application)
         group->addAction(action);
         int mode = appearance_.size();
         appearance_.append(action);
+        application_.bindAction(
+            action,
+            QString("view.colors%1")
+                .arg(QStringList{"System", "Normal", "Inverted"}[mode]));
         connect(action, &QAction::triggered, this, [this, mode] {
             if (auto *tab = activeTab())
                 tab->setAppearance(AppearanceMode(mode));
@@ -328,61 +367,15 @@ MainWindow::MainWindow(ApplicationController &application)
     }
     viewMenu->addAction(invert_);
 
-#ifdef Q_OS_MACOS
-    // Cmd+F, Cmd+G, and Cmd+Shift+G. The native menu bar installs these while
-    // PDFKit owns the responder, so they work without returning focus to Qt.
-    find_ = editMenu->addAction("Find…");
-    find_->setObjectName("findAction");
-    find_->setShortcut(QKeySequence::Find);
-    connect(find_, &QAction::triggered, this, [this] {
-        if (auto *tab = activeTab()) tab->showFind();
-    });
-
-    findNext_ = editMenu->addAction("Find Next");
-    findNext_->setObjectName("findNextAction");
-    findNext_->setShortcut(QKeySequence::FindNext);
-    connect(findNext_, &QAction::triggered, this, [this] {
-        if (auto *tab = activeTab()) tab->findNext();
-    });
-
-    findPrevious_ = editMenu->addAction("Find Previous");
-    findPrevious_->setObjectName("findPreviousAction");
-    findPrevious_->setShortcut(QKeySequence::FindPrevious);
-    connect(findPrevious_, &QAction::triggered, this, [this] {
-        if (auto *tab = activeTab()) tab->findPrevious();
-    });
-#else
-    find_ = editMenu->addAction("Find…");
-    find_->setObjectName("findAction");
-    find_->setShortcut(QKeySequence::Find);
-    connect(find_, &QAction::triggered, this, [this] {
-        if (auto *tab = activeTab()) tab->showFind();
-    });
-
-    findNext_ = editMenu->addAction("Find Next");
-    findNext_->setObjectName("findNextAction");
-    findNext_->setShortcut(QKeySequence("F3"));
-    connect(findNext_, &QAction::triggered, this, [this] {
-        if (auto *tab = activeTab()) tab->findNext();
-    });
-
-    findPrevious_ = editMenu->addAction("Find Previous");
-    findPrevious_->setObjectName("findPreviousAction");
-    findPrevious_->setShortcut(QKeySequence("Shift+F3"));
-    connect(findPrevious_, &QAction::triggered, this, [this] {
-        if (auto *tab = activeTab()) tab->findPrevious();
-    });
-#endif
-
     auto *go = menuBar()->addMenu("Go");
     back_ = go->addAction("Back");
-    back_->setShortcut(QKeySequence("Ctrl+Alt+Left"));
+    application_.bindAction(back_, "go.back");
     connect(back_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab()) tab->back();
     });
 
     forward_ = go->addAction("Forward");
-    forward_->setShortcut(QKeySequence("Ctrl+Alt+Right"));
+    application_.bindAction(forward_, "go.forward");
     connect(forward_, &QAction::triggered, this, [this] {
         if (auto *tab = activeTab()) tab->forward();
     });
@@ -391,9 +384,11 @@ MainWindow::MainWindow(ApplicationController &application)
     toolbar->insertAction(previous_, forward_);
     go->addAction(previous_);
     go->addAction(next_);
+    application_.bindAction(previous_, "go.previousPage");
+    application_.bindAction(next_, "go.nextPage");
 
     goToPage_ = go->addAction("Go to Page…");
-    goToPage_->setShortcut(QKeySequence("Ctrl+L"));
+    application_.bindAction(goToPage_, "go.goToPage");
     connect(goToPage_, &QAction::triggered, this, [this] {
         page_->setFocus();
         page_->selectAll();
@@ -401,18 +396,11 @@ MainWindow::MainWindow(ApplicationController &application)
 
     windowMenu_ = menuBar()->addMenu("Window");
     nextTab_ = new QAction("Select Next Tab", this);
-#ifdef Q_OS_MACOS
-    const QString tabModifier = "Meta";
-#else
-    const QString tabModifier = "Ctrl";
-#endif
-    nextTab_->setShortcuts(
-        {QKeySequence("Ctrl+Shift+]"), QKeySequence(tabModifier + "+Tab")});
+    application_.bindAction(nextTab_, "window.nextTab");
     connect(nextTab_, &QAction::triggered, this, [this] { cycleTab(1); });
 
     previousTab_ = new QAction("Select Previous Tab", this);
-    previousTab_->setShortcuts({QKeySequence("Ctrl+Shift+["),
-                                QKeySequence(tabModifier + "+Shift+Tab")});
+    application_.bindAction(previousTab_, "window.previousTab");
     connect(previousTab_, &QAction::triggered, this, [this] { cycleTab(-1); });
 
     // Persistent actions keep shortcuts working even before the menu is opened.
@@ -420,7 +408,8 @@ MainWindow::MainWindow(ApplicationController &application)
     addAction(previousTab_);
     for (int i = 0; i < 9; ++i) {
         auto *select = new QAction(QString("Select Tab %1").arg(i + 1), this);
-        select->setShortcut(QKeySequence(QString("Ctrl+%1").arg(i + 1)));
+        application_.bindAction(select,
+                                QString("window.selectTab%1").arg(i + 1));
         addAction(select);
         tabSelection_.append(select);
         connect(select, &QAction::triggered, this, [this, i] {
@@ -582,9 +571,10 @@ void MainWindow::refreshControls() {
 
     previous_->setEnabled(current > 1);
     next_->setEnabled(loaded && current < count);
-    for (auto *action : {fitWidth_, fitPage_, actualSize_, invert_, copy_,
-                         zoomIn_, zoomOut_, duplicate_, sidebar_,
-                         followReading_, goToPage_, browse_, selectText_})
+    for (auto *action :
+         {fitWidth_, fitPage_, actualSize_, invert_, copy_, zoomIn_, zoomOut_,
+          duplicate_, sidebar_, followReading_, goToPage_, browse_, selectText_,
+          filterContents_})
         action->setEnabled(loaded);
     if (find_) find_->setEnabled(loaded && tab && tab->supportsTextSearch());
     if (findNext_) findNext_->setEnabled(tab && tab->canFindNext());

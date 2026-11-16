@@ -49,6 +49,8 @@ class MacPdfView final : public PdfView {
     void setAppearanceMode(AppearanceMode mode) override;
     void setInverted(bool inverted) override;
     void setPointerTool(PointerTool tool) override;
+    void
+    setDocumentKeyBindings(const QVector<DocumentKeyBinding> &keys) override;
     void setPaneResizeActive(bool active) override;
 
     void copySelection() override;
@@ -201,6 +203,7 @@ class MacPdfView final : public PdfView {
     std::optional<Anchor> appliedAnchor_;
     Anchor requestedAnchor_;
     ZoomState zoom_;
+    QVector<DocumentKeyBinding> documentKeys_ = defaultDocumentBindings();
     AppearanceMode appearance_ = AppearanceMode::FollowSystem;
     bool ready_ = false, scheduled_ = false, geometryDirty_ = false,
          applying_ = false;
