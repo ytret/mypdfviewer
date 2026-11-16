@@ -390,6 +390,7 @@ void MacPdfView::installNativeView() {
     // surface and can move it after a caller has positioned the clip.
     view_.nativeSettled = ^BOOL {
       return !pending_ && !handoffPending_ && !syncTimer_.isActive() &&
+             !previewZoomPending_ &&
              session_.state() == preview::State::Settled;
     };
     // The cursor hit test needs to know where the frozen native viewport
@@ -573,6 +574,10 @@ ViewState MacPdfView::captureState() const {
     ViewState result;
     result.zoom = zoom_;
     result.zoom.factor = view_.scaleFactor;
+    // A composed jump is already on screen. Report its scale so repeated
+    // zoom commands build on it instead of the scale PDFKit still holds.
+    if (previewZoomPending_ && gestureZoom_)
+        result.zoom = {ZoomMode::Manual, gestureZoom_->target};
     result.appearance = appearance_;
     NSClipView *clip = clipView(view_);
 
@@ -622,6 +627,9 @@ bool MacPdfView::navigate(const Destination &destination) {
 }
 
 void MacPdfView::setZoom(ZoomState zoom) {
+    // A manual jump shows its result before PDFKit lays the document out for
+    // the new scale. See previewZoom().
+    if (previewZoom(zoom)) return;
     finishGestureZoom();
     ViewState state = pending_.value_or(captureState());
     state.zoom = zoom;

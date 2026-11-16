@@ -1,6 +1,7 @@
 #include "adapter_fixture.h"
 #include "adapter_test.h"
 #include "platform/macos/rendering/page_raster.h"
+#include "platform/macos/rendering/resize_preview.h"
 #include "platform/macos/view/pdf_support.h"
 #include "platform/macos/view/read_only_pdf_view.h"
 
@@ -84,6 +85,14 @@ void sendPinch(PDFView *pdf, NSPoint windowPoint, double magnification,
 
 double hostSeconds() {
     return CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
+}
+
+ResizePreview *composedZoomCover(PDFView *pdf) {
+    for (NSView *view in pdf.superview.subviews)
+        if ([view isKindOfClass:ResizePreview.class])
+            return (ResizePreview *)view;
+
+    return nil;
 }
 
 double percentile(const std::vector<double> &sorted, double fraction) {
@@ -1073,6 +1082,82 @@ void AdapterTest::interactiveZoomReusesRasterWork() {
     [preview zoomTo:2.018 around:point];
     [preview finishInteractiveZoom];
     QTRY_VERIFY(exact(2.018));
+}
+
+// A zoom command from the toolbar, View menu, or a shortcut must show its
+// result before PDFKit lays the document out: that work blocks the main thread
+// for hundreds of milliseconds on a document with many annotations.
+void AdapterTest::toolbarZoomComposesBeforeLayout() {
+    QTemporaryDir temp;
+    QFile file(temp.filePath("toolbar-zoom.pdf"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QByteArray text;
+    for (int y = 40; y < 780; y += 40)
+        text += "BT /F1 16 Tf 50 " + QByteArray::number(y) +
+                " Td (Toolbar zoom starts at once) Tj ET\n";
+    file.write(fixture(false, 40, text, "Helvetica", {}, QSizeF(595.28, 792)));
+    file.close();
+
+    auto *tab = application_->openFile(file.fileName());
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 950, 850);
+    activateNativeWindow(window);
+    PDFView *pdf = native(tab->view());
+    const int anchorPage = 12;
+    QVERIFY(tab->navigate(
+        {{anchorPage, {0, .3}}, ZoomState{ZoomMode::Manual, .4}}));
+    QVERIFY(waitForNativeSettled(pdf));
+    const double pageWidth = [[pdf.document pageAtIndex:anchorPage]
+                                 boundsForBox:kPDFDisplayBoxCropBox]
+                                 .size.width;
+
+    // A jump is composed over the frozen view before PDFKit lays the document
+    // out for the new scale: its scale change rescans annotations on every
+    // created page view and blocks the main thread, so applying it first
+    // leaves the old scale on screen until the whole document is laid out.
+    tab->view()->setScaleFactor(.8);
+    QVERIFY2(std::abs(pdf.scaleFactor - .4) < .00001,
+             "PDFKit laid the document out before the new scale was shown");
+    ResizePreview *cover = composedZoomCover(pdf);
+    QVERIFY2(cover, "The jump has no composed preview to show");
+    // The composed scale is the reader's scale, so a second zoom command
+    // builds on it while PDFKit still holds the old one.
+    QVERIFY(std::abs(tab->view()->scaleFactor() - .8) < .00001);
+    const double coveredWidth =
+        [cover frameForPageAtIndex:anchorPage].size.width;
+    QVERIFY2(std::abs(coveredWidth - pageWidth * .8) < .5,
+             "The composed preview does not show the new scale");
+
+    // The composed frame is committed on the next display refresh, behind the
+    // cover, so PDFKit's layout is never visible as a stall on the old scale.
+    QVERIFY(waitForNativeSettled(pdf));
+    QVERIFY(std::abs(pdf.scaleFactor - .8) < .0001);
+    QVERIFY(!composedZoomCover(pdf));
+    // Two zoom commands inside one display interval both count, as repeated
+    // Zoom In presses must.
+    const double base = tab->view()->scaleFactor();
+    for (int press = 0; press < 2; ++press)
+        tab->view()->setScaleFactor(tab->view()->scaleFactor() * 1.2);
+    QVERIFY(std::abs(tab->view()->scaleFactor() - base * 1.44) < .0001);
+    QVERIFY(waitForNativeSettled(pdf));
+    QVERIFY(std::abs(pdf.scaleFactor - base * 1.44) < .0001);
+    QVERIFY(!composedZoomCover(pdf));
+    for (double zoom : {.8, .15, .8, .4}) {
+        tab->view()->setScaleFactor(zoom);
+        QVERIFY(waitForNativeSettled(pdf));
+        QVERIFY(std::abs(pdf.scaleFactor - zoom) < .0001);
+        QVERIFY(!composedZoomCover(pdf));
+        const auto anchor = tab->view()->captureState().anchor;
+        QCOMPARE(int(anchor.page), anchorPage);
+        // The reading position holds: the jump keeps the anchor point that a
+        // restore leaves at the viewport's top-left.
+        QVERIFY2(std::abs(anchor.position.y() - .3) < .02,
+                 qPrintable(QString("anchor y %1 at zoom %2")
+                                .arg(anchor.position.y())
+                                .arg(zoom)));
+    }
 }
 
 // Trackpad pinch on a large manual: input handling, presented frame cadence,

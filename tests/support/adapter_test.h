@@ -21,6 +21,7 @@ class AdapterTest : public QObject {
     void interactiveZoomKeepsCompletedDetail();
     void interactiveZoomReusesRasterWork();
     void pinchZoomPerformance();
+    void toolbarZoomComposesBeforeLayout();
     void interactiveZoomStaysSharp();
     void interactiveZoomAnchorAndEdges();
     void commandWheelZoom_data();

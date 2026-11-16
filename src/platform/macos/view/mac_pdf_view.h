@@ -97,6 +97,15 @@ class MacPdfView final : public PdfView {
 
     void finishGestureZoom();
 
+    void ensureZoomFrameClock();
+
+    // Composes a zoom jump as an interactive preview before PDFKit lays out.
+    // Returns false when the request has to go through a full restore.
+    bool previewZoom(ZoomState zoom);
+
+    // Applies a composed jump once its frame is on screen.
+    void commitPreviewZoom();
+
     bool cursorOverPdf(NSPoint point) const;
 
     bool handlePinch(NSEvent *event);
@@ -160,6 +169,8 @@ class MacPdfView final : public PdfView {
     std::optional<double> middleDragY_;
     NSPoint middleDragStart_ = NSZeroPoint;
     std::optional<GestureZoom> gestureZoom_;
+    // Set while a jump's composed frame waits for the display.
+    bool previewZoomPending_ = false;
     ResizePreview *__strong zoomPreview_;
     ZoomFrameClock *__strong zoomFrame_;
     QTimer zoomIdle_;

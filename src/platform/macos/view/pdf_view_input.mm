@@ -73,18 +73,21 @@ void MacPdfView::queueGestureZoom(double multiplier, NSPoint windowPoint,
 
     if (input == ZoomInput::Wheel) zoomIdle_.start();
     if (target != gestureZoom_->displayed) {
-        if (!zoomFrame_) {
-            zoomFrame_ = [ZoomFrameClock new];
-            zoomFrame_.frame = ^{ drawZoomFrame(); };
-            zoomFrame_.link = [view_ displayLinkWithTarget:zoomFrame_
-                                                  selector:@selector(tick:)];
-            zoomFrame_.link.preferredFrameRateRange =
-                CAFrameRateRangeMake(60, 120, 120);
-            [zoomFrame_.link addToRunLoop:NSRunLoop.mainRunLoop
-                                  forMode:NSRunLoopCommonModes];
-        }
+        ensureZoomFrameClock();
+        zoomFrame_.frame = ^{ drawZoomFrame(); };
         zoomFrame_.link.paused = NO;
     }
+}
+
+void MacPdfView::ensureZoomFrameClock() {
+    if (zoomFrame_) return;
+    zoomFrame_ = [ZoomFrameClock new];
+    zoomFrame_.link = [view_ displayLinkWithTarget:zoomFrame_
+                                          selector:@selector(tick:)];
+    zoomFrame_.link.preferredFrameRateRange =
+        CAFrameRateRangeMake(60, 120, 120);
+    [zoomFrame_.link addToRunLoop:NSRunLoop.mainRunLoop
+                          forMode:NSRunLoopCommonModes];
 }
 
 void MacPdfView::drawZoomFrame() {
@@ -126,6 +129,7 @@ void MacPdfView::drawZoomFrame() {
 }
 
 void MacPdfView::clearGestureZoom() {
+    previewZoomPending_ = false;
     [zoomFrame_.link invalidate];
     zoomFrame_.frame = nil;
     zoomFrame_ = nil;
@@ -136,6 +140,7 @@ void MacPdfView::clearGestureZoom() {
 }
 
 void MacPdfView::finishGestureZoom() {
+    previewZoomPending_ = false;
     if (!gestureZoom_) return;
     const auto zoom = *gestureZoom_;
 
@@ -195,6 +200,7 @@ void MacPdfView::finishGestureZoom() {
     setLogicalOffset(offset);
     [preview_ setPageLayouts:std::move(layouts)];
     [preview_ updateSelectionFromView:view_];
+    syncSearchHighlights();
     updateNativeAppearance();
     refreshPreview();
     sync_->demand(now());
@@ -212,6 +218,96 @@ void MacPdfView::finishGestureZoom() {
     clearGestureZoom();
     [CATransaction commit];
     scheduleUpdate(false);
+}
+
+// A zoom jump from the toolbar, a menu command, or a shortcut is not a
+// gesture, but it shares the gesture's problem: PDFKit lays out the whole
+// document for the new scale, and its scale-change notification walks the
+// annotations of every created page view. On a large manual that rescan costs
+// hundreds of milliseconds of main-thread time, so applying the scale before
+// the new picture exists leaves the reader looking at the old scale while the
+// window freezes. Compose the target frame from the prepared page images
+// first, publish it, and let PDFKit change its own layout behind that cover;
+// finishGestureZoom() then commits the jump exactly like a released pinch.
+bool MacPdfView::previewZoom(ZoomState zoom) {
+    if (zoom.mode != ZoomMode::Manual || pending_ || applying_ ||
+        resizeState_ || !ready_ || !geometry_ || !revision_ || !isVisible() ||
+        !view_.window || !view_.document)
+        return false;
+    // A real gesture owns the surface until it is released.
+    if (gestureZoom_ && !previewZoomPending_) return false;
+    const double target =
+        std::clamp(zoom.factor, view_.minScaleFactor, view_.maxScaleFactor);
+    if (!std::isfinite(target) ||
+        std::abs(target - view_.scaleFactor) < 0.00001)
+        return false;
+    NSClipView *clip = clipView(view_);
+    const ViewState state = captureState();
+    PDFPage *page = [view_.document pageAtIndex:state.anchor.page];
+    if (!clip || !page) return false;
+    // Every restore leaves the reading anchor at the viewport's top-left, so
+    // the jump holds that point and settles on the same reading position.
+    const NSRect visible = [view_ convertRect:clip.bounds fromView:clip];
+    const NSPoint topLeft = NSMakePoint(
+        NSMinX(visible), view_.isFlipped ? NSMinY(visible) : NSMaxY(visible));
+    if (previewZoomPending_ && gestureZoom_) {
+        // Another jump arrived before this frame was on screen; retarget the
+        // composed cover instead of committing the first one.
+        gestureZoom_->target = target;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [zoomPreview_ zoomTo:target around:topLeft];
+        [CATransaction commit];
+
+        return true;
+    }
+    [view_ finishResizePreview];
+    // A handoff still waiting to uncover the native view would do it after
+    // this cover was published. Finish it first: both changes reach the
+    // display in the same turn, so the cover hides the whole transition.
+    if (handoffPending_) finishNativeHandoff();
+    ViewState composed = state;
+    composed.zoom.mode = ZoomMode::Manual;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    zoomPreview_ = [[ResizePreview alloc] initWithPDFView:view_ state:composed];
+    if (!zoomPreview_) {
+        [CATransaction commit];
+
+        return false;
+    }
+    gestureZoom_ = GestureZoom{page,
+                               [view_ convertPoint:topLeft toPage:page],
+                               [view_ convertPoint:topLeft toView:nil],
+                               target,
+                               view_.scaleFactor,
+                               ZoomInput::Pinch};
+    [zoomPreview_ prepareInteractiveZoom:revision_];
+    [host_ addSubview:zoomPreview_ positioned:NSWindowAbove relativeTo:nil];
+    preview_.hidden = YES;
+    [zoomPreview_ zoomTo:target around:topLeft];
+    [CATransaction commit];
+    // The composed frame has to be on screen before PDFKit lays the document
+    // out: that work blocks the main thread for hundreds of milliseconds on a
+    // large manual, and a transaction published in this turn cannot reach the
+    // display until the thread runs again. Commit on the next frame of the
+    // display link, with a timer for a window whose display never ticks.
+    previewZoomPending_ = true;
+    ensureZoomFrameClock();
+    zoomFrame_.frame = ^{ commitPreviewZoom(); };
+    zoomFrame_.link.paused = NO;
+    QTimer::singleShot(100, this, [this] { commitPreviewZoom(); });
+
+    return true;
+}
+
+void MacPdfView::commitPreviewZoom() {
+    if (!std::exchange(previewZoomPending_, false)) return;
+    // This runs from the display link. Keep its clock alive while the commit
+    // invalidates the link and ends the gesture.
+    ZoomFrameClock *clock = zoomFrame_;
+    finishGestureZoom();
+    (void)clock;
 }
 
 bool MacPdfView::cursorOverPdf(NSPoint point) const {

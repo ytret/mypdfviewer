@@ -85,6 +85,10 @@ separate setters so Follow System can be derived by the shared shell. System
 appearance observation updates existing views and applies the right state when a
 view is created or restored.
 
+`setZoom` composes a Manual jump as a zoom preview and commits it on the next
+display frame, so the new scale appears before PDFKit lays the document out (see
+[rendering](rendering.md)); every other zoom request goes through `restoreState`.
+
 `restoreState` keeps the latest requested state until the view is visible and has
 native geometry, then emits `readyForRestore`. Native page, scale, and clip
 notifications produce coalesced `stateChanged` events through context-bound

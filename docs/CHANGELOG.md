@@ -35,6 +35,12 @@ plans, specifications, and acceptance records are preserved in git history.
 
 ### Fixed
 
+- Zoom commands from the toolbar, View menu, and shortcuts show their result at
+  once instead of after PDFKit lays the document out. On a large manual that
+  layout spends 250-450 ms walking annotations at 10-20 %, so the window used to
+  stay at the old scale while it froze; the new scale is now on screen within one
+  display frame and PDFKit catches up behind the preview. See
+  [macOS rendering](architecture/macos/rendering.md).
 - Page colors on wide-gamut displays: PDFKit draws a device-RGB image without
   color matching when it needs no upscaling, so preview rasters and native tiles
   showed different colors for the same figure. Image color spaces are now

@@ -83,6 +83,15 @@ it like the rasters already do. The measurements and that rewrite are in
 - Interactive zoom (pinch, middle drag, Cmd+wheel) holds one preview that
   recomputes page frames for the current scale and commits on release. Zoom tiles
   are rendered at display orientation so text stays sharp during the gesture.
+- Toolbar, menu, and shortcut zoom jumps compose the same preview for the target
+  scale and commit it on the next display-link frame. PDFKit's own scale change
+  has to happen before the jump can be final, and its scale-change notification
+  walks the annotations of every created page view: 250-450 ms of main-thread
+  time at 10-20 % on the ARM manual. Composing the target frame first means the
+  jump is on screen 17-35 ms after the command instead of 300-460 ms, and the
+  document lays out behind the cover. `captureState` reports the composed scale
+  while the jump waits for the display, so repeated Zoom In/Out commands build
+  on each other and a checkpoint stores what the reader sees.
 - The whole-page fallback that covers a page until its sharp tiles publish is
   drawn at no more than the display's own density, into a shared surface. The
   live zoom density would cost a display interval to draw on the main thread,
@@ -133,9 +142,9 @@ just filter counts:
   qualifying white bands and no degraded fresh-page frame.
 - `zoom`, `resizePixelHandoff`, `liveResize*`, `zoomedCropsStaySharp`,
   `interactiveZoomStaysSharp`, `interactiveZoomAnchorAndEdges`,
-  `interactiveZoomKeepsCompletedDetail`, `pinchZoomPerformance`,
-  `selectionHighlight*`, and `darkPageEdges` cover zoom, edge, and highlight
-  regressions.
+  `interactiveZoomKeepsCompletedDetail`, `toolbarZoomComposesBeforeLayout`,
+  `pinchZoomPerformance`, `selectionHighlight*`, and `darkPageEdges` cover zoom,
+  edge, and highlight regressions.
 
 Captures use only the test process's own windows. Comparisons allow at most one
 integer pixel of registration per axis and never resample text. Earlier
