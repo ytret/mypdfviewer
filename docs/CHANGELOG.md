@@ -6,16 +6,6 @@ plans, specifications, and acceptance records are preserved in git history.
 
 ## Unreleased version
 
-### Fixed
-
-- Page colors on wide-gamut displays: PDFKit draws a device-RGB image without
-  color matching when it needs no upscaling, so preview rasters and native tiles
-  showed different colors for the same figure. Image color spaces are now
-  declared in memory when a revision is prepared; the file on disk is untouched
-  and unparsable or encrypted documents are left alone. Costs 90 ms on a 155 MB
-  manual and is invisible on ordinary documents. See
-  [color-management](architecture/macos/color-management.md).
-
 ### Added
 
 - Full-text search on Linux and macOS: Ctrl+F/Cmd+F, match case, highlighted
@@ -45,6 +35,13 @@ plans, specifications, and acceptance records are preserved in git history.
 
 ### Fixed
 
+- Page colors on wide-gamut displays: PDFKit draws a device-RGB image without
+  color matching when it needs no upscaling, so preview rasters and native tiles
+  showed different colors for the same figure. Image color spaces are now
+  declared in memory when a revision is prepared; the file on disk is untouched
+  and unparsable or encrypted documents are left alone. Costs 90 ms on a 155 MB
+  manual and is invisible on ordinary documents. See
+  [color-management](architecture/macos/color-management.md).
 - In system dark appearance, preview selection highlights used the dark UI
   color while PDFKit kept the light selection color on normal paper; both
   surfaces now match.
