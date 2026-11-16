@@ -313,6 +313,12 @@ void ApplicationController::openDialog() {
 bool ApplicationController::eventFilter(QObject *watched, QEvent *event) {
     if (watched == qApp && event->type() == QEvent::Quit) prepareQuit();
 
+    // Hand the keyboard back after the panel hides, once the platform's own
+    // window ordering has settled.
+    if (settingsWindow_.get() == watched && event->type() == QEvent::Hide)
+        QTimer::singleShot(0, this,
+                           &ApplicationController::returnFocusFromSettings);
+
     if (watched == qApp && event->type() == QEvent::FileOpen) {
         const auto path = static_cast<QFileOpenEvent *>(event)->file();
         // A launch from Finder or Open With can deliver the file before the
@@ -609,6 +615,7 @@ BindingValidation ApplicationController::keyBindingValidation(
 void ApplicationController::showSettings() {
     if (!settingsWindow_) {
         settingsWindow_ = std::make_unique<SettingsWindow>(*this);
+        settingsWindow_->installEventFilter(this);
         window_preparation::prepare(settingsWindow_.get());
     }
     if (settingsWindow_->isMinimized()) settingsWindow_->showNormal();
@@ -618,9 +625,24 @@ void ApplicationController::showSettings() {
 }
 
 bool ApplicationController::closeSettingsIfActive() {
-    if (!settingsWindow_ || !settingsWindow_->isActiveWindow()) return false;
+    // A hidden window keeps its platform active flag, so check visibility
+    // first: a closed panel must not swallow the reader's close shortcut.
+    if (!settingsWindow_ || !settingsWindow_->isVisible() ||
+        !settingsWindow_->isActiveWindow())
+        return false;
 
     return settingsWindow_->close();
+}
+
+void ApplicationController::returnFocusFromSettings() {
+    if (shuttingDown_ || QApplication::activeWindow()) return;
+
+    // macOS orders the panel's key window out without promoting the reader, so
+    // every shortcut would be dropped until the reader is clicked. A minimized
+    // reader stays minimized; the user has to restore it deliberately.
+    if (auto *window = preferredWindow();
+        window && window->isVisible() && !window->isMinimized())
+        window->activateWindow();
 }
 
 bool ApplicationController::canSaveSettings() const {

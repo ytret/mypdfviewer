@@ -75,6 +75,12 @@ plans, specifications, and acceptance records are preserved in git history.
 - In system dark appearance, preview selection highlights used the dark UI
   color while PDFKit kept the light selection color on normal paper; both
   surfaces now match.
+- Closing the Settings window no longer disables the reader's shortcuts.
+  Closing the focused panel leaves macOS with no key window, so Cmd-W vanished
+  until the reader was clicked; the controller now hands the keyboard back
+  after the panel hides. A hidden panel also kept its Qt active flag, which made
+  the reader's Close Tab action swallow Cmd-W as if Settings were still front.
+  See [shell](architecture/shell.md).
 
 ## v3
 

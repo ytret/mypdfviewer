@@ -75,6 +75,7 @@ class ApplicationController final : public QObject {
   private:
     TabController *createTab(DocumentHandle document, const QUuid &id = {});
     MainWindow *preferredWindow() const;
+    void returnFocusFromSettings();
     SessionState snapshot();
     std::unique_ptr<StateStore> store_;
     std::unique_ptr<SettingsStore> settingsStore_;

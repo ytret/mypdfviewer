@@ -395,6 +395,12 @@ class SettingsTest : public QObject {
         QVERIFY(documentWindow->isVisible());
         QCOMPARE(app.windows().size(), 1);
 
+        // The reader takes the keyboard back, so the same shortcut now closes
+        // the document instead of being swallowed by the hidden panel.
+        QTRY_VERIFY(documentWindow->isActiveWindow());
+        QTest::keySequence(documentWindow, QKeySequence(QKeySequence::Close));
+        QTRY_VERIFY(app.windows().isEmpty());
+
         app.showSettings();
         QCOMPARE(settingsWindow(), window);
         QVERIFY(window->isVisible());

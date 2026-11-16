@@ -135,14 +135,19 @@ Close Tab and Close Window lose both their menu items and their shortcuts. See
 ## Settings
 
 **Settings…** opens a single auxiliary window (a tool window on macOS so it does
-not replace the reader's menu bar). The General page edits startup restoration,
-defaults for new documents, and the global current-section highlight. The
-Shortcuts page groups every configurable command by category, filters by title
-or key, and provides Clear, Reset, and Reset All. Edits validate before they are
-applied and show the conflicting or reserved key inline; valid edits apply to
-every open window and menu immediately and save automatically. Write failures
-are shown in the window with Retry. Preference semantics are in
-[persistence](persistence.md).
+not replace the reader's menu bar). Cmd-W closes the panel while it holds the
+keyboard and closes the document otherwise: a hidden panel is not active, even
+though Qt keeps its platform active flag. Closing the panel hands keyboard
+focus back to the most recently used reader, because macOS orders the panel's
+key window out without promoting another window, and every shortcut would be
+dropped until the reader was clicked. The General page edits startup
+restoration, defaults for new documents, and the global current-section
+highlight. The Shortcuts page groups every configurable command by category,
+filters by title or key, and provides Clear, Reset, and Reset All. Edits
+validate before they are applied and show the conflicting or reserved key
+inline; valid edits apply to every open window and menu immediately and save
+automatically. Write failures are shown in the window with Retry. Preference
+semantics are in [persistence](persistence.md).
 
 ## Failed and missing documents
 
@@ -163,10 +168,13 @@ The shared shell is covered by:
 - `nativeMenuActivation` and `nativeMenuFollowsDocumentFocus` (interactive):
   focused-window menu installation, Close Tab/Close Window items, Cmd+W
   routing, and the page-focus-to-window-key ordering.
-- `settingsMenu`, `fileDropOverPdfPane`, and `aboutDialog` (interactive).
+- `settingsMenu` (interactive): native application menu preservation while the
+  panel is active, and Cmd-W routing — panel first, then the document it
+  uncovered — with focus returning to the reader. Also `fileDropOverPdfPane`
+  and `aboutDialog` (interactive).
 - `settings` (offscreen): preference storage, startup policy, control binding,
-  key-binding persistence and normalization, conflict/reset behavior, and the
-  Shortcuts page.
+  key-binding persistence and normalization, conflict/reset behavior, the
+  Shortcuts page, and reader focus after the close shortcut closes the panel.
 - `key_bindings` (offscreen): catalog defaults, swap-aware conflict resolution,
   validation rules, unknown/fixed IDs, document whitelists, and sequence
   ownership.

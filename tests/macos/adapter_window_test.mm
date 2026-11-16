@@ -879,7 +879,21 @@ void AdapterTest::settingsMenu() {
     QVERIFY(window->isVisible());
     QCOMPARE(window->tabs().size(), 1);
     QCOMPARE(window->activeTab(), tab);
-    window->close();
+    // The panel must hand the keyboard back, so the same key closes the
+    // document now that the panel is hidden.
+    QTRY_VERIFY(window->isActiveWindow());
+    auto *documentCloseKey =
+        [NSEvent keyEventWithType:NSEventTypeKeyDown
+                               location:NSZeroPoint
+                          modifierFlags:NSEventModifierFlagCommand
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:NSApp.keyWindow.windowNumber
+                                context:nil
+                             characters:@"w"
+            charactersIgnoringModifiers:@"w"
+                              isARepeat:NO
+                                keyCode:13];
+    [NSApp sendEvent:documentCloseKey];
     QTRY_VERIFY(window.isNull());
     QCoreApplication::processEvents();
     verifyMenu();
