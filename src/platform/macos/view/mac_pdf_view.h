@@ -103,9 +103,6 @@ class MacPdfView final : public PdfView {
     // Returns false when the request has to go through a full restore.
     bool previewZoom(ZoomState zoom);
 
-    // Applies a composed jump once its frame is on screen.
-    void commitPreviewZoom();
-
     bool cursorOverPdf(NSPoint point) const;
 
     bool handlePinch(NSEvent *event);

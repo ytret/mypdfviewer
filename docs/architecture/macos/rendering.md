@@ -84,14 +84,20 @@ it like the rasters already do. The measurements and that rewrite are in
   recomputes page frames for the current scale and commits on release. Zoom tiles
   are rendered at display orientation so text stays sharp during the gesture.
 - Toolbar, menu, and shortcut zoom jumps compose the same preview for the target
-  scale and commit it on the next display-link frame. PDFKit's own scale change
-  has to happen before the jump can be final, and its scale-change notification
+  scale and hold it until the commands stop: one command per 140 ms deadline
+  retargets the composed frame instead of committing. PDFKit's own scale change
+  has to happen before a jump can be final, and its scale-change notification
   walks the annotations of every created page view: 250-450 ms of main-thread
-  time at 10-20 % on the ARM manual. Composing the target frame first means the
-  jump is on screen 17-35 ms after the command instead of 300-460 ms, and the
-  document lays out behind the cover. `captureState` reports the composed scale
-  while the jump waits for the display, so repeated Zoom In/Out commands build
-  on each other and a checkpoint stores what the reader sees.
+  time at 10-20 % on the ARM manual. So a layout per command would freeze the
+  window through a whole burst, and a layout before the new picture existed used
+  to leave the old scale on screen. A single command is now visible 26 ms after
+  the press (was 300-460 ms) and one layout runs behind the cover when the burst
+  ends. `captureState` reports the composed scale while a jump waits, so
+  repeated Zoom In/Out commands build on each other and a checkpoint stores what
+  the reader sees. Anything that has to interpret or move the native surface
+  applies a composed jump first: presses, releases, and keys in `routeInput`, a
+  scroll in `beginInput`, and every `finishGestureZoom` caller, because PDFKit
+  still hit-tests its own layout.
 - The whole-page fallback that covers a page until its sharp tiles publish is
   drawn at no more than the display's own density, into a shared surface. The
   live zoom density would cost a display interval to draw on the main thread,
@@ -107,6 +113,15 @@ it like the rasters already do. The measurements and that rewrite are in
   by a device-resolution crop layer (see [scrolling.md](scrolling.md)). At
   extreme zoom, the page outside that crop can remain softer until native tiles
   arrive; this is a bounded, deliberate trade-off.
+
+Burst measurements (ad hoc on the same display and manual) issue zoom commands
+100 ms apart, as a stepper click or key repeat does, and 30 ms apart for a held
+Zoom In. Every command after the first returns in 0-1 ms, each step is one
+presented frame (gap p50 17.7-18.7 ms), and PDFKit lays out once at the end of the
+burst. Before the deadline existed the same burst blocked in PDFKit per step:
+commands arrived 190-554 ms late and presented gaps were 83.8 ms p50 and 283-601
+ms p95. The single layout at the burst end still blocks for 240-490 ms at 10-20 %
+on this manual, behind the composed cover.
 
 Pinch measurements (`pinch_zoom_metrics`, built-in 60 Hz display at 2x backing,
 macOS 15.7.9/arm64, the 16,825-page ARM manual in a 1280 x 820 window) drive

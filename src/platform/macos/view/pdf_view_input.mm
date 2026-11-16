@@ -251,13 +251,16 @@ bool MacPdfView::previewZoom(ZoomState zoom) {
     const NSPoint topLeft = NSMakePoint(
         NSMinX(visible), view_.isFlipped ? NSMinY(visible) : NSMaxY(visible));
     if (previewZoomPending_ && gestureZoom_) {
-        // Another jump arrived before this frame was on screen; retarget the
-        // composed cover instead of committing the first one.
+        // Another jump arrived before the burst settled; retarget the composed
+        // cover. Every command stays a composed frame and PDFKit lays out once
+        // when the commands stop: a layout per step would block the main
+        // thread for the whole burst and stutter.
         gestureZoom_->target = target;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [zoomPreview_ zoomTo:target around:topLeft];
         [CATransaction commit];
+        zoomIdle_.start();
 
         return true;
     }
@@ -287,27 +290,15 @@ bool MacPdfView::previewZoom(ZoomState zoom) {
     preview_.hidden = YES;
     [zoomPreview_ zoomTo:target around:topLeft];
     [CATransaction commit];
-    // The composed frame has to be on screen before PDFKit lays the document
-    // out: that work blocks the main thread for hundreds of milliseconds on a
-    // large manual, and a transaction published in this turn cannot reach the
-    // display until the thread runs again. Commit on the next frame of the
-    // display link, with a timer for a window whose display never ticks.
+    // Hold the composed cover until the commands stop. PDFKit's layout blocks
+    // the main thread for hundreds of milliseconds on a large manual, so one
+    // layout per step would freeze the window across a burst of Zoom In/Out
+    // presses. The deadline is the wheel gesture's, and a command inside it
+    // retargets the composed frame instead of committing.
     previewZoomPending_ = true;
-    ensureZoomFrameClock();
-    zoomFrame_.frame = ^{ commitPreviewZoom(); };
-    zoomFrame_.link.paused = NO;
-    QTimer::singleShot(100, this, [this] { commitPreviewZoom(); });
+    zoomIdle_.start();
 
     return true;
-}
-
-void MacPdfView::commitPreviewZoom() {
-    if (!std::exchange(previewZoomPending_, false)) return;
-    // This runs from the display link. Keep its clock alive while the commit
-    // invalidates the link and ends the gesture.
-    ZoomFrameClock *clock = zoomFrame_;
-    finishGestureZoom();
-    (void)clock;
 }
 
 bool MacPdfView::cursorOverPdf(NSPoint point) const {
@@ -480,6 +471,16 @@ bool MacPdfView::routeInput(NSEvent *event) {
         event.window != view_.window)
         return false;
     const auto type = event.type;
+    // A composed jump is what the reader sees, but PDFKit still holds the old
+    // scale, so a press, release, or key it has to interpret would resolve
+    // against the wrong layout. Apply the jump first; the preview branches
+    // below then defer the click until the handoff, as they do after a scroll.
+    if (previewZoomPending_ &&
+        (type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp ||
+         type == NSEventTypeRightMouseDown || type == NSEventTypeRightMouseUp ||
+         type == NSEventTypeOtherMouseDown || type == NSEventTypeOtherMouseUp ||
+         type == NSEventTypeKeyDown))
+        finishGestureZoom();
 
     if (type == NSEventTypeKeyDown) {
         NSResponder *responder = view_.window.firstResponder;

@@ -115,6 +115,9 @@ void MacPdfView::refreshPreview() {
 
 void MacPdfView::beginInput() {
     if (!geometry_ || applying_ || !ready_) return;
+    // A composed jump owns the scale PDFKit has not laid out yet; scrolling
+    // continues from that layout, so apply it before the session moves.
+    if (previewZoomPending_) finishGestureZoom();
 
     // The press turned into a pan or a scroll; the gesture owns the handoff.
     clickWatch_.stop();

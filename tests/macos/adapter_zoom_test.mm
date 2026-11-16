@@ -1135,14 +1135,22 @@ void AdapterTest::toolbarZoomComposesBeforeLayout() {
     QVERIFY(waitForNativeSettled(pdf));
     QVERIFY(std::abs(pdf.scaleFactor - .8) < .0001);
     QVERIFY(!composedZoomCover(pdf));
-    // Two zoom commands inside one display interval both count, as repeated
-    // Zoom In presses must.
+    // A burst of commands composes every step and lays the document out once
+    // when the commands stop. Zoom In auto-repeats while held, and a layout
+    // per step would block the main thread through the whole burst.
     const double base = tab->view()->scaleFactor();
-    for (int press = 0; press < 2; ++press)
-        tab->view()->setScaleFactor(tab->view()->scaleFactor() * 1.2);
-    QVERIFY(std::abs(tab->view()->scaleFactor() - base * 1.44) < .0001);
+    double burstTarget = base;
+    for (int press = 0; press < 3; ++press) {
+        burstTarget *= 1.2;
+        tab->view()->setScaleFactor(burstTarget);
+        QTest::qWait(40);
+    }
+    QVERIFY(std::abs(tab->view()->scaleFactor() - burstTarget) < .0001);
+    QVERIFY2(std::abs(pdf.scaleFactor - base) < .00001,
+             "A step of the burst laid the document out on its own");
+    QVERIFY(composedZoomCover(pdf));
     QVERIFY(waitForNativeSettled(pdf));
-    QVERIFY(std::abs(pdf.scaleFactor - base * 1.44) < .0001);
+    QVERIFY(std::abs(pdf.scaleFactor - burstTarget) < .0001);
     QVERIFY(!composedZoomCover(pdf));
     for (double zoom : {.8, .15, .8, .4}) {
         tab->view()->setScaleFactor(zoom);

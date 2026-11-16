@@ -626,7 +626,10 @@ void sendKey(PDFView *view, NSString *characters, NSString *unmodified,
 
 void clickLink(PDFView *view, NSEventModifierFlags modifiers,
                NSPoint pagePoint) {
-    QTRY_VERIFY_WITH_TIMEOUT(previewSurface(view).hidden, 1500);
+    // The press is hit-tested against PDFKit's own layout, so wait until that
+    // layout is the visible one: a composed zoom jump publishes its frame
+    // before PDFKit has laid the document out at the new scale.
+    QTRY_VERIFY_WITH_TIMEOUT(nativeSettled(view), 1500);
 
     PDFPage *page = [view.document pageAtIndex:0];
     NSPoint point = [view convertPoint:pagePoint fromPage:page];
