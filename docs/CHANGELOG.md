@@ -41,7 +41,12 @@ plans, specifications, and acceptance records are preserved in git history.
   that layout spends 250-450 ms walking annotations at 10-20 %, so the window
   used to stay at the old scale while it froze; the new scale is now on screen
   within one display frame and PDFKit lays out once, behind the preview, when the
-  commands stop. See [macOS rendering](architecture/macos/rendering.md).
+  commands stop. The final layout no longer scans the whole document once per
+  annotation: the visible-page answer is cached for the current layout, cutting
+  the final setter from 245-263 ms to 42-52 ms on the ARM manual at 10-21 % and
+  leaving only PDFKit's 19-52 ms continuous layout behind the cover. See
+  [macOS rendering](architecture/macos/rendering.md) and
+  [zoom layout](architecture/macos/zoom-layout.md).
 - Page colors on wide-gamut displays: PDFKit draws a device-RGB image without
   color matching when it needs no upscaling, so preview rasters and native tiles
   showed different colors for the same figure. Image color spaces are now

@@ -2,7 +2,8 @@
 
 Layer: platform (macOS/PDFKit). Covers page inversion, paper color, selection
 highlight, zoom previews, and pixel verification. Scroll mechanics and handoffs
-are in [scrolling.md](scrolling.md).
+are in [scrolling.md](scrolling.md); the scale-change annotation scan is in
+[zoom-layout.md](zoom-layout.md).
 
 ## Native rendering stays authoritative
 
@@ -87,17 +88,21 @@ it like the rasters already do. The measurements and that rewrite are in
   scale and hold it until the commands stop: one command per 140 ms deadline
   retargets the composed frame instead of committing. PDFKit's own scale change
   has to happen before a jump can be final, and its scale-change notification
-  walks the annotations of every created page view: 250-450 ms of main-thread
-  time at 10-20 % on the ARM manual. So a layout per command would freeze the
+  walks the annotations of every created page view, asking `visiblePages` once
+  per annotation. That getter is O(page count), so the pass used to cost
+  250-450 ms at 10-20 % on the ARM manual. `ReadOnlyPDFView` now caches the
+  geometric answer for the current layout; one scan serves the setter and
+  PDFKit's delayed page-index pass. A layout per command would still freeze the
   window through a whole burst, and a layout before the new picture existed used
   to leave the old scale on screen. A single command is now visible 26 ms after
-  the press (was 300-460 ms) and one layout runs behind the cover when the burst
-  ends. `captureState` reports the composed scale while a jump waits, so
+  the press (was 300-460 ms), and one layout runs behind the cover when the
+  burst ends. `captureState` reports the composed scale while a jump waits, so
   repeated Zoom In/Out commands build on each other and a checkpoint stores what
   the reader sees. Anything that has to interpret or move the native surface
   applies a composed jump first: presses, releases, and keys in `routeInput`, a
   scroll in `beginInput`, and every `finishGestureZoom` caller, because PDFKit
-  still hit-tests its own layout.
+  still hit-tests its own layout. Measurements and rejected alternatives are in
+  [zoom-layout.md](zoom-layout.md).
 - The whole-page fallback that covers a page until its sharp tiles publish is
   drawn at no more than the display's own density, into a shared surface. The
   live zoom density would cost a display interval to draw on the main thread,
@@ -120,8 +125,11 @@ Zoom In. Every command after the first returns in 0-1 ms, each step is one
 presented frame (gap p50 17.7-18.7 ms), and PDFKit lays out once at the end of the
 burst. Before the deadline existed the same burst blocked in PDFKit per step:
 commands arrived 190-554 ms late and presented gaps were 83.8 ms p50 and 283-601
-ms p95. The single layout at the burst end still blocks for 240-490 ms at 10-20 %
-on this manual, behind the composed cover.
+ms p95. After the visible-page cache, an eight-command burst at 10-21 % returns
+in 0.5-0.6 ms p50 and 0.72-0.74 ms p95, with one 23 ms outlier; the final
+setter is 42-52 ms and scans visible pages once. The pre-cache setter at the same
+page was 245-263 ms; the earlier 240-490 ms layout included the per-annotation
+scan. See [zoom-layout.md](zoom-layout.md).
 
 Pinch measurements (`pinch_zoom_metrics`, built-in 60 Hz display at 2x backing,
 macOS 15.7.9/arm64, the 16,825-page ARM manual in a 1280 x 820 window) drive
@@ -158,8 +166,8 @@ just filter counts:
 - `zoom`, `resizePixelHandoff`, `liveResize*`, `zoomedCropsStaySharp`,
   `interactiveZoomStaysSharp`, `interactiveZoomAnchorAndEdges`,
   `interactiveZoomKeepsCompletedDetail`, `toolbarZoomComposesBeforeLayout`,
-  `pinchZoomPerformance`, `selectionHighlight*`, and `darkPageEdges` cover zoom,
-  edge, and highlight regressions.
+  `zoomScaleReusesVisiblePages`, `pinchZoomPerformance`, `selectionHighlight*`,
+  and `darkPageEdges` cover zoom, edge, and highlight regressions.
 
 Captures use only the test process's own windows. Comparisons allow at most one
 integer pixel of registration per axis and never resample text. Earlier
@@ -170,6 +178,12 @@ Preview comparison.
 
 ## Known limits
 
+- PDFKit still runs one continuous-document layout when a zoom burst ends:
+  19-52 ms on the ARM manual at 10-21 %, behind the cover. The annotation scan
+  is cached; the layout itself is not asynchronous. Removing it would require
+  the native view to stop owning the continuous layout, which changes settled
+  hit testing, links, selection, copy, and accessibility. See
+  [zoom-layout.md](zoom-layout.md).
 - On a wide-gamut display the tiles and the previews disagree on one class of
   image content: a `DeviceRGB` image drawn with at least one image pixel per
   device pixel is blitted without color matching, while the raster converts it.

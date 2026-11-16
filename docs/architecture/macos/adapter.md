@@ -38,7 +38,7 @@ turns pages into pixels, and `view/` is the `PdfView` implementation.
 | `pdf_view_preview.mm` | Preview/sync pipeline, overlay input routing, resize and zoom handoff. |
 | `pdf_view_search.mm` | `PdfView` search contract, result storage, reveal, and highlight synchronization. |
 | `pdf_search.{h,mm}` | Incremental PDFKit page-string search driver with stable IDs, context, and exact cap handling. |
-| `read_only_pdf_view.{h,mm}` | `PDFView` subclass: draw hook, inversion, selection highlight, pan/select tools, accessibility gating. |
+| `read_only_pdf_view.{h,mm}` | `PDFView` subclass: draw hook, inversion, selection highlight, pan/select tools, accessibility gating, visible-page cache for scale changes. |
 | `pdf_pane_host.{h,mm}` | Overlay scroll surface, input router, file-drop container. |
 | `scroll_session.{h,cpp}` | Platform-independent scroll state machine, geometry, anchors, sync controller. |
 | `pdf_readiness.{h,mm}` | Handoff readiness probes. |

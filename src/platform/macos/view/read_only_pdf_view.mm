@@ -24,6 +24,25 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
 
 @implementation ReadOnlyPDFView {
     ResizePreview *_resizePreview;
+    // PDFKit's scale-change notification rescans the annotations of every
+    // created page view and asks visiblePages for each one. The getter walks
+    // the document layout, so a 16,825-page manual spends hundreds of
+    // milliseconds answering the same geometric question. A delayed pass
+    // (_syncPageIndexToScrollView) repeats it after the setter returns. Keep
+    // the answer for the current layout instead of the current stack: clip,
+    // scale, document, and display settings identify it exactly.
+    NSArray<PDFPage *> *_cachedVisiblePages;
+    PDFDocument *__weak _cachedVisibleDocument;
+    NSRect _cachedVisibleClipBounds;
+    NSSize _cachedVisibleDocumentSize;
+    double _cachedVisibleScale;
+    PDFDisplayMode _cachedVisibleMode;
+    PDFDisplayBox _cachedVisibleBox;
+    PDFDisplayDirection _cachedVisibleDirection;
+    BOOL _haveCachedVisiblePages;
+    BOOL _countingScaleScans;
+    NSUInteger _lastScaleVisiblePagesScans;
+    double _lastScaleFactorSeconds;
     NSView *_resizeHandoffPreview;
     BOOL _liveResize;
     BOOL _paneResize;
@@ -51,6 +70,63 @@ CGImageRef drawPageImage(ReadOnlyPDFView *view, PDFPage *page, NSSize size,
     NSView *__weak _searchDocumentView;
     NSAppearance *_searchAppearance;
     BOOL _searchInverted;
+}
+- (void)invalidateVisiblePagesCache {
+    _haveCachedVisiblePages = NO;
+    _cachedVisiblePages = nil;
+    _cachedVisibleDocument = nil;
+}
+- (void)setDocument:(PDFDocument *)document {
+    [self invalidateVisiblePagesCache];
+    [super setDocument:document];
+}
+- (NSArray<PDFPage *> *)visiblePages {
+    PDFDocument *document = self.document;
+    NSView *documentView = self.documentView;
+    NSClipView *clip = documentView.enclosingScrollView.contentView;
+
+    if (!document || !documentView || !clip) return [super visiblePages];
+    const NSRect clipBounds = clip.bounds;
+    const NSSize documentSize = documentView.bounds.size;
+    const double scale = self.scaleFactor;
+    const PDFDisplayMode mode = self.displayMode;
+    const PDFDisplayBox box = self.displayBox;
+    const PDFDisplayDirection direction = self.displayDirection;
+
+    if (_haveCachedVisiblePages && _cachedVisibleDocument == document &&
+        _cachedVisibleScale == scale && _cachedVisibleMode == mode &&
+        _cachedVisibleBox == box && _cachedVisibleDirection == direction &&
+        NSEqualRects(_cachedVisibleClipBounds, clipBounds) &&
+        NSEqualSizes(_cachedVisibleDocumentSize, documentSize))
+        return _cachedVisiblePages;
+    if (_countingScaleScans) _lastScaleVisiblePagesScans += 1;
+    NSArray<PDFPage *> *pages = [super visiblePages];
+
+    _cachedVisiblePages = pages;
+    _cachedVisibleDocument = document;
+    _cachedVisibleClipBounds = clipBounds;
+    _cachedVisibleDocumentSize = documentSize;
+    _cachedVisibleScale = scale;
+    _cachedVisibleMode = mode;
+    _cachedVisibleBox = box;
+    _cachedVisibleDirection = direction;
+    _haveCachedVisiblePages = YES;
+
+    return pages;
+}
+- (NSUInteger)lastScaleVisiblePagesScans {
+    return _lastScaleVisiblePagesScans;
+}
+- (double)lastScaleFactorSeconds {
+    return _lastScaleFactorSeconds;
+}
+- (void)setScaleFactor:(CGFloat)scaleFactor {
+    const double start = NSProcessInfo.processInfo.systemUptime;
+    _countingScaleScans = YES;
+    _lastScaleVisiblePagesScans = 0;
+    [super setScaleFactor:scaleFactor];
+    _countingScaleScans = NO;
+    _lastScaleFactorSeconds = NSProcessInfo.processInfo.systemUptime - start;
 }
 - (void)drawPage:(PDFPage *)page toContext:(CGContextRef)context {
     CGContextSaveGState(context);

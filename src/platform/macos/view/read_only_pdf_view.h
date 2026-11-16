@@ -42,6 +42,13 @@
 // Main-thread duration of one composed interactive zoom frame. A pinch must
 // stay inside a display interval; tests measure the 120 Hz budget through it.
 @property(nonatomic, copy) void (^zoomFrameComposed)(double seconds);
+// PDFKit layout scans performed by the last scale set. A scale change that
+// rescans annotations reads the cached visible pages once, not once per
+// annotation; tests assert this directly instead of timing the layout.
+@property(nonatomic, readonly) NSUInteger lastScaleVisiblePagesScans;
+// Main-thread time spent in the last scale set, including PDFKit's scroll
+// layout and the annotation pass. Diagnostic only.
+@property(nonatomic, readonly) double lastScaleFactorSeconds;
 // A Select Text press has finished: PDFKit's tracking loop has consumed the
 // release, or the view dispatched a release that never started one.
 @property(nonatomic, copy) void (^selectionEnded)(void);

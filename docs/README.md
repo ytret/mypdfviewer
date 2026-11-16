@@ -26,6 +26,7 @@ notes, and the guides use all of them.
 | [architecture/macos/adapter.md](architecture/macos/adapter.md) | PDFKit document/view split, revisions, native state capture, focus, and transfer. |
 | [architecture/macos/scrolling.md](architecture/macos/scrolling.md) | Overlay scroll surface, preview layer, synchronization, readiness, rasters, and budgets. |
 | [architecture/macos/rendering.md](architecture/macos/rendering.md) | Inversion, paper color, selection highlight, zoom previews, and pixel verification. |
+| [architecture/macos/zoom-layout.md](architecture/macos/zoom-layout.md) | PDFKit scale-change annotation scans, the visible-page cache, measurements, and the decision behind the remaining layout floor. |
 | [architecture/macos/color-management.md](architecture/macos/color-management.md) | How PDFKit's tiles and the preview rasters resolve page colors, which image content disagrees on wide-gamut displays, and the in-memory rewrite that aligns them. |
 | [architecture/macos/opening.md](architecture/macos/opening.md) | Large-document metadata extraction and opening performance. |
 | [architecture/linux/adapter.md](architecture/linux/adapter.md) | Qt PDF adapter, Linux rendering, limits, and the large-document opening and resize benchmarks. |

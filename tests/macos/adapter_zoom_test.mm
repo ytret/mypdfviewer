@@ -101,6 +101,81 @@ double percentile(const std::vector<double> &sorted, double fraction) {
     return sorted[std::min(sorted.size() - 1,
                            size_t(fraction * (sorted.size() - 1)))];
 }
+
+// A document whose pages carry enough annotations to make PDFKit's scale-change
+// annotation pass visible. The page count stays small so the fixture parses
+// quickly; the regression is the per-annotation visiblePages scan, not timing.
+QByteArray annotationFixture(int pages, int annotationsPerPage) {
+    const int firstPage = 3;
+    const int contentsId = firstPage + pages;
+    const int firstAnnotation = contentsId + 1;
+    QList<QByteArray> objects;
+    QByteArray kids;
+
+    for (int i = 0; i < pages; ++i) {
+        if (i) kids += ' ';
+        kids += QByteArray::number(firstPage + i) + " 0 R";
+    }
+    objects.append("<< /Type /Catalog /Pages 2 0 R >>");
+    objects.append("<< /Type /Pages /Count " + QByteArray::number(pages) +
+                   " /Kids [" + kids + "] >>");
+
+    for (int i = 0; i < pages; ++i) {
+        QByteArray annots;
+
+        for (int j = 0; j < annotationsPerPage; ++j) {
+            if (j) annots += ' ';
+            annots += QByteArray::number(firstAnnotation +
+                                         i * annotationsPerPage + j) +
+                      " 0 R";
+        }
+        QByteArray page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 "
+                          "800] /Contents " +
+                          QByteArray::number(contentsId) + " 0 R";
+
+        if (annotationsPerPage) page += " /Annots [" + annots + "]";
+        page += " >>";
+        objects.append(page);
+    }
+    objects.append("<< /Length 0 >>\nstream\nendstream");
+
+    for (int i = 0; i < pages; ++i) {
+        const int destination = firstPage + (i + 1) % pages;
+
+        for (int j = 0; j < annotationsPerPage; ++j) {
+            const int x = 20 + (j % 18) * 30;
+            const int y = 40 + ((j / 18) % 24) * 28;
+            objects.append("<< /Type /Annot /Subtype /Link /Rect [" +
+                           QByteArray::number(x) + ' ' + QByteArray::number(y) +
+                           ' ' + QByteArray::number(x + 24) + ' ' +
+                           QByteArray::number(y + 12) +
+                           "] /Border [0 0 0] /Dest [" +
+                           QByteArray::number(destination) + " 0 R /Fit] >>");
+        }
+    }
+
+    QByteArray pdf = "%PDF-1.7\n";
+    QList<int> offsets{0};
+
+    for (int i = 0; i < objects.size(); ++i) {
+        offsets.append(pdf.size());
+        pdf +=
+            QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const int xref = pdf.size();
+
+    pdf += "xref\n0 " + QByteArray::number(objects.size() + 1) +
+           "\n0000000000 65535 f \n";
+
+    for (int i = 1; i < offsets.size(); ++i)
+        pdf += QByteArray::number(offsets[i]).rightJustified(10, '0') +
+               " 00000 n \n";
+    pdf += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) +
+           " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) +
+           "\n%%EOF\n";
+
+    return pdf;
+}
 } // namespace
 
 void AdapterTest::commandWheelZoom_data() {
@@ -1166,6 +1241,75 @@ void AdapterTest::toolbarZoomComposesBeforeLayout() {
                                 .arg(anchor.position.y())
                                 .arg(zoom)));
     }
+}
+
+// PDFKit's scale-change notification asks visiblePages once per annotation on
+// every visible page. The getter walks the document layout, so a large manual
+// paid annotations x pages there. The view must answer that synchronous pass
+// from one cached scan; otherwise the jump's final layout returns to a
+// hundreds-of-milliseconds stall at low zoom.
+void AdapterTest::zoomScaleReusesVisiblePages() {
+    QTemporaryDir temp;
+    QString path = qEnvironmentVariable("MYPDFVIEWER_TEST_PDF");
+
+    if (path.isEmpty()) {
+        QFile file(temp.filePath("scale-annotations.pdf"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(annotationFixture(100, 100)) > 0);
+        file.close();
+        path = file.fileName();
+    }
+    auto *tab = application_->openFile(path);
+    QVERIFY(tab);
+    QTRY_VERIFY(tab->view()->isReady());
+    auto *window = application_->windowFor(tab);
+    resizeTestWindow(window, 950, 850);
+    activateNativeWindow(window);
+    PDFView *pdf = native(tab->view());
+    QVERIFY(tab->navigate({{0, {0, .3}}, ZoomState{ZoomMode::Manual, .1}}));
+    QVERIFY(waitForNativeSettled(pdf));
+
+    ReadOnlyPDFView *view = (ReadOnlyPDFView *)pdf;
+    const double commandStart = hostSeconds();
+    tab->view()->setScaleFactor(.2);
+    const double commandMs = (hostSeconds() - commandStart) * 1000;
+
+    // The composed jump is on screen; PDFKit still holds the old layout.
+    QVERIFY(std::abs(pdf.scaleFactor - .1) < .00001);
+    QVERIFY(waitForNativeSettled(pdf));
+    const double settleMs = (hostSeconds() - commandStart) * 1000;
+
+    qInfo() << "ZOOM SCALE command/settle ms, setter ms, scans" << commandMs
+            << settleMs << view.lastScaleFactorSeconds * 1000
+            << view.lastScaleVisiblePagesScans;
+    QVERIFY2(view.lastScaleVisiblePagesScans <= 1,
+             "The annotation pass rescanned visible pages per annotation");
+    QVERIFY(std::abs(pdf.scaleFactor - .2) < .0001);
+
+    QVERIFY(tab->navigate({{0, {0, .3}}, ZoomState{ZoomMode::Manual, .1}}));
+    QVERIFY(waitForNativeSettled(pdf));
+    std::vector<double> burstCommandMs;
+    double lastCommand = hostSeconds();
+
+    for (int step = 1; step <= 8; ++step) {
+        const double start = hostSeconds();
+
+        tab->view()->setScaleFactor(.1 * std::pow(1.1, step));
+        burstCommandMs.push_back((hostSeconds() - start) * 1000);
+        lastCommand = hostSeconds();
+        QTest::qWait(100);
+    }
+    QVERIFY(waitForNativeSettled(pdf));
+    const double burstSettleMs = (hostSeconds() - lastCommand) * 1000;
+
+    std::sort(burstCommandMs.begin(), burstCommandMs.end());
+    qInfo() << "ZOOM BURST command p50/p95/max ms, settle ms, setter ms, scans"
+            << percentile(burstCommandMs, .5) << percentile(burstCommandMs, .95)
+            << percentile(burstCommandMs, 1) << burstSettleMs
+            << view.lastScaleFactorSeconds * 1000
+            << view.lastScaleVisiblePagesScans;
+    QVERIFY2(view.lastScaleVisiblePagesScans <= 1,
+             "The burst's final annotation pass rescanned visible pages");
 }
 
 // Trackpad pinch on a large manual: input handling, presented frame cadence,
