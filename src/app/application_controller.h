@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QKeySequence>
 #include <QObject>
+#include <QStringList>
 #include <QTimer>
 #include <memory>
 
@@ -76,6 +77,9 @@ class ApplicationController final : public QObject {
     void openDialog();
     DocumentRegistry registry_;
     QList<MainWindow *> windows_;
+    // Files delivered before startup has read the session; opened afterwards.
+    QStringList pendingFiles_;
+    bool startupComplete_ = false;
     quint64 activity_ = 0;
     bool shuttingDown_ = false;
     QMenuBar *defaultMenu_;

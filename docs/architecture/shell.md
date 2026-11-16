@@ -32,6 +32,13 @@ dialog (multiple selection), dropped files, and session restoration — call
 4. Keep failures visible as error tabs with Retry and Close; leave other tabs
    untouched.
 
+Startup work runs from the first event-loop turn rather than in `main()`. Qt
+asks AppKit to activate the application while launching; ordering the first
+window front before that completes can leave the app frontmost without a key
+window when the pointer moves during restoration. Launching first and showing
+the window afterwards keeps the reader window key, so its menu bar and active
+appearance are correct.
+
 The registry merges canonical paths (including symlink aliases) and remembers
 device/inode identity so an open document is recognized after a rename.
 Replacement at the same path keeps the document ID. Opening an already open

@@ -35,6 +35,11 @@ plans, specifications, and acceptance records are preserved in git history.
 
 ### Fixed
 
+- Command-line startup now focuses the restored document window even if the
+  pointer moves while the session loads. Startup work runs after Qt finishes
+  launching, so AppKit activates the application before the first window is
+  ordered front; previously the window could be frontmost without becoming key,
+  leaving the fallback menu bar and an inactive-looking reader until a click.
 - Zoom commands from the toolbar, View menu, and shortcuts show their result at
   once instead of after PDFKit lays the document out, and consecutive commands
   (stepper clicks, Zoom In held down) no longer stall per step. On a large manual

@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileOpenEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -258,6 +259,26 @@ class SettingsTest : public QObject {
         // history.
         QCOMPARE(state.read(error).documents.size(), 2);
         QCOMPARE(state.read(error).documents[0].resume.view.anchor.page, 7);
+    }
+
+    void fileOpenBeforeStartup() {
+        QTemporaryDir temp;
+        ApplicationController app;
+        const auto path = temp.filePath("opened-early.pdf");
+        QFileOpenEvent event(path);
+        QCoreApplication::sendEvent(qApp, &event);
+        // Launch services can deliver the document before the deferred
+        // startup has read the session. It must wait rather than create a
+        // window against defaults that are not loaded yet.
+        QVERIFY(app.windows().isEmpty());
+
+        app.startPersistence(temp.filePath("state"));
+        QCOMPARE(app.windows().size(), 1);
+        auto *tab = app.windows().first()->activeTab();
+        QVERIFY(tab);
+        QCOMPARE(QFileInfo(tab->document()->path).fileName(),
+                 QString("opened-early.pdf"));
+        QVERIFY(!tab->isLoaded());
     }
 
     void controlsAndSingleton() {

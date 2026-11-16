@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTimer>
+#include <utility>
 
 ApplicationController::ApplicationController(QObject *parent)
     : QObject(parent), defaultMenu_(new QMenuBar) {
@@ -307,7 +308,14 @@ bool ApplicationController::eventFilter(QObject *watched, QEvent *event) {
     if (watched == qApp && event->type() == QEvent::Quit) prepareQuit();
 
     if (watched == qApp && event->type() == QEvent::FileOpen) {
-        openFile(static_cast<QFileOpenEvent *>(event)->file());
+        const auto path = static_cast<QFileOpenEvent *>(event)->file();
+        // A launch from Finder or Open With can deliver the file before the
+        // deferred startup has read the session. Queue it rather than create a
+        // window against unloaded defaults.
+        if (!startupComplete_)
+            pendingFiles_.append(path);
+        else
+            openFile(path);
         return true;
     }
 
@@ -477,6 +485,13 @@ void ApplicationController::startPersistence(const QString &directory) {
         if (!persistenceWarning_.isEmpty())
             window->showPersistenceWarning(persistenceWarning_);
     }
+
+    // Open files that arrived before the session was read, now that defaults
+    // and restored windows exist.
+    startupComplete_ = true;
+    const auto pending = std::exchange(pendingFiles_, {});
+    for (const auto &path : pending)
+        openFile(path);
 
     stateChanged();
 }
