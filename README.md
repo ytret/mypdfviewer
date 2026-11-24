@@ -1,6 +1,6 @@
 # My PDF Viewer
 
-A read-only PDF viewer for macOS 15+ and Arch Linux, under development.
+A read-only PDF viewer for macOS 15+, Ubuntu 24.04, and Arch Linux, under development.
 The shared shell is C++20 / Qt 6 Widgets. The macOS adapter embeds Apple's
 PDFKit `PDFView` behind a dedicated scroll surface and preview layer; the Linux
 adapter renders with Qt PDF (PDFium).
@@ -39,6 +39,22 @@ includes untracked sources. Do not mix Homebrew and Nix dependencies in one buil
 directory. For developer-specific tools, copy `flake.local.example.nix` to
 `flake.local.nix` (untracked); use `path:.` when using that untracked override.
 
+## Ubuntu 24.04
+
+Build with the distribution's Qt 6.4.2 packages, outside the Nix shell:
+
+```sh
+sudo apt install build-essential cmake ninja-build qt6-base-dev qt6-pdf-dev pkg-config libpoppler-qt6-dev
+cmake -S . -B build-ubuntu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-ubuntu
+ctest --test-dir build-ubuntu --output-on-failure
+./build-ubuntu/mypdfviewer /path/to/document.pdf
+```
+
+Linux builds with Qt older than 6.6 additionally use Poppler Qt 6 for internal
+links; rendering and text selection use Qt PDF. On Qt 6.4, Follow System uses
+the application palette to detect dark mode and follows palette changes.
+
 ## Arch Linux
 
 Install the build tools and Qt dependencies. Arch ships Qt PDF in
@@ -61,12 +77,12 @@ sudo cmake --install build-arch
 
 For a user-local installation, configure with `-DCMAKE_INSTALL_PREFIX="$HOME/.local"`
 and install without sudo. Ensure that `$HOME/.local/bin` is in `PATH`.
-Qt 6.8 or newer, including its PDF module, is required.
+Qt 6.4.2 or newer, including its PDF module, is required.
 
 ## Build on macOS without Nix
 
 Full Xcode is not required. Apple's Command Line Tools include the SDK and clang
-needed to link the system PDFKit framework. With Qt 6.8+ and CMake installed:
+needed to link the system PDFKit framework. With Qt 6.4.2+ and CMake installed:
 
 ```sh
 cmake -S . -B build-native -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -165,6 +181,14 @@ Verified on Apple Silicon, macOS 15.7.9:
 - Launched the Nix-built app outside the shell and opened the supplied 447-page
   ARM manual. Checked page entry, navigation, scrolling, 100% / fit-width zoom,
   inversion, and restoration of normal colors in the live UI.
+
+Verified on x86_64 Ubuntu 24.04 with GCC 13.3 and system Qt 6.4.2:
+
+- CMake/Ninja application and test builds; all nine CTest suites pass.
+- Qt 6.4 compatibility checks include internal-link destination coordinates,
+  shortcut recording, and missing-file Contents restoration.
+- Optional large-document benchmarks were skipped; desktop interaction and
+  macOS compatibility were not manually revalidated for these changes.
 
 Verified on x86_64 Arch Linux with GCC 16.2.1 and Qt 6.12.0:
 

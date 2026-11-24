@@ -23,7 +23,7 @@ history is in `docs/CHANGELOG.md`), and release utilities in `scripts/`.
 
 ## Build, Test, and Development Commands
 
-Use Qt 6.8+; macOS requires version 15+, and Linux requires Qt PDF.
+Use Qt 6.4.2+; macOS requires version 15+, and Linux requires Qt PDF.
 Enter `nix develop`, then run:
 
 ```sh

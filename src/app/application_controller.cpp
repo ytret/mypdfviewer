@@ -158,7 +158,9 @@ void ApplicationController::addAboutAction(QMenuBar *menuBar) {
         if (gitWorktreeDirty) text += "\nDirty worktree";
 
         auto *dialog = new QMessageBox(preferredWindow());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
         dialog->setOption(QMessageBox::Option::DontUseNativeDialog);
+#endif
         dialog->setWindowTitle("About My PDF Viewer");
         dialog->setWindowModality(Qt::ApplicationModal);
         dialog->setTextFormat(Qt::PlainText);

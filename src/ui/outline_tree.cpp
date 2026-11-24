@@ -171,6 +171,9 @@ void OutlineTree::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 void OutlineTree::restoreExpansion(QModelIndexList indexes) {
+    // Missing-file tabs can have no columns; Qt 6.4 requires a valid section.
+    if (header()->count() == 0) return;
+
     // Each expansion updates scrollbars, which asks a ResizeToContents header
     // to measure the visible titles again. Even hidden descendants can trigger
     // that scan. Keep the current width throughout the batch and measure the

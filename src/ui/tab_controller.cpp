@@ -219,8 +219,12 @@ TabController::TabController(DocumentHandle document,
             restoreReading(reading);
         });
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
             [this] { applyAppearance(); });
+#else
+    qApp->installEventFilter(this);
+#endif
 
     connect(splitter_, &QSplitter::splitterMoved, this, [this] {
         if (splitter_->sizes().value(0) > 0)
@@ -395,6 +399,10 @@ void TabController::forward() {
 }
 
 bool TabController::eventFilter(QObject *watched, QEvent *event) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
+    if (watched == qApp && event->type() == QEvent::ApplicationPaletteChange)
+        applyAppearance();
+#endif
     if (watched == tree_->viewport() &&
         (event->type() == QEvent::MouseButtonPress ||
          event->type() == QEvent::MouseButtonRelease ||
@@ -499,10 +507,16 @@ void TabController::applyAppearance() {
     if (!isLoaded()) return;
 
     const auto mode = captureState().appearance;
-    view_->setInverted(
-        mode == AppearanceMode::Inverted ||
-        (mode == AppearanceMode::FollowSystem &&
-         qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    const bool dark =
+        qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#else
+    const auto palette = qApp->palette();
+    const bool dark = palette.color(QPalette::Window).lightness() <
+                      palette.color(QPalette::WindowText).lightness();
+#endif
+    view_->setInverted(mode == AppearanceMode::Inverted ||
+                       (mode == AppearanceMode::FollowSystem && dark));
 }
 void TabController::locate() {
     const auto path =

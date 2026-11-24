@@ -17,9 +17,10 @@ installer are deferred until they are wanted.
 
 - **macOS 15 or later**: the reference platform. Rendering uses Apple's PDFKit
   through an Objective-C++ adapter.
-- **Arch Linux**: Qt PDF (PDFium) through a Qt adapter, sharing the shell, tabs,
-  reading state, navigation, and reload behavior. The first Linux validation
-  happened on Arch; Ubuntu 24.04 has not been validated, so it is not claimed.
+- **Ubuntu 24.04 and Arch Linux**: Qt PDF (PDFium) through a Qt adapter,
+  sharing the shell, tabs, reading state, navigation, and reload behavior.
+  Ubuntu uses its system Qt 6.4.2; Qt versions before 6.6 use Poppler Qt 6
+  for internal links.
 
 Both builds share the same C++20 / Qt 6 Widgets shell and state format. Platform
 differences are confined to the adapter and to packaging.

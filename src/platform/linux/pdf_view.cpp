@@ -12,7 +12,12 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPdfDocument>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
 #include <QPdfLinkModel>
+#else
+#include <poppler-link.h>
+#include <poppler-qt6.h>
+#endif
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QThread>
@@ -580,6 +585,7 @@ class LinuxPdfView final : public PdfView {
     }
 
     void followLink(int page, QPointF point, Qt::KeyboardModifiers modifiers) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
         QPdfLinkModel links;
         links.setDocument(&pdf_->document);
         links.setPage(page);
@@ -589,13 +595,48 @@ class LinuxPdfView final : public PdfView {
 
         const auto size = pageSizes_[link.page()];
         Destination destination{{link.page(),
-                                 {link.location().x() / size.width(),
-                                  link.location().y() / size.height()}},
+                                 { link.location().x() / size.width(),
+                                   link.location().y() / size.height() }},
                                 {}};
         if (link.zoom() > 0)
             destination.zoom = ZoomState{ZoomMode::Manual, link.zoom()};
 
         emit navigationRequested(destination, modifiers);
+#else
+        // Qt 6.4 has no public link model. Parse the same immutable revision
+        // lazily with Poppler, leaving rendering and text selection in Qt PDF.
+        if (!pdf_->linksDocument)
+            pdf_->linksDocument =
+                Poppler::Document::loadFromData(pdf_->buffer.data());
+        if (!pdf_->linksDocument) return;
+        auto source = pdf_->linksDocument->page(page);
+        if (!source) return;
+        const auto size = pageSizes_[page];
+        const QPointF normalized(point.x() / size.width(),
+                                 point.y() / size.height());
+        for (const auto &link : source->links()) {
+            if (link->linkType() != Poppler::Link::Goto ||
+                !link->linkArea().contains(normalized))
+                continue;
+            const auto *go = static_cast<const Poppler::LinkGoto *>(link.get());
+            if (go->isExternal()) return;
+            auto target = go->destination();
+            if (!target.destinationName().isEmpty()) {
+                auto named = pdf_->linksDocument->linkDestination(
+                    target.destinationName());
+                if (!named) return;
+                target = *named;
+            }
+            const int targetPage = target.pageNumber() - 1;
+            if (targetPage < 0 || targetPage >= pageCount()) return;
+            Destination destination{{targetPage, {target.left(), target.top()}},
+                                    {}};
+            if (target.isChangeZoom() && target.zoom() > 0)
+                destination.zoom = ZoomState{ZoomMode::Manual, target.zoom()};
+            emit navigationRequested(destination, modifiers);
+            return;
+        }
+#endif
     }
 
     void clearSearchState() {

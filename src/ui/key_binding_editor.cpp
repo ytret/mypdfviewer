@@ -37,7 +37,18 @@ class ShortcutEdit final : public QKeySequenceEdit {
             if (clearRequested) clearRequested();
             return;
         }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         QKeySequenceEdit::keyPressEvent(event);
+#else
+        if (event->key() == Qt::Key_Control || event->key() == Qt::Key_Shift ||
+            event->key() == Qt::Key_Alt || event->key() == Qt::Key_Meta) {
+            event->accept();
+            return;
+        }
+        setKeySequence(QKeySequence(event->keyCombination()));
+        event->accept();
+        emit editingFinished();
+#endif
     }
 
     void contextMenuEvent(QContextMenuEvent *event) override {
@@ -117,7 +128,9 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent) : QWidget(parent) {
 
         auto *edit = new ShortcutEdit(row.container);
         edit->setObjectName(editorObjectName(spec.id));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         edit->setMaximumSequenceLength(1);
+#endif
         edit->setClearButtonEnabled(true);
         edit->setAccessibleName(spec.title + " shortcut");
         edit->setAccessibleDescription(
@@ -232,8 +245,8 @@ void KeyBindingEditor::setStatus(const QString &text) {
     status_->setVisible(!text.isEmpty());
 }
 
-void KeyBindingEditor::showValidation(
-    const QString &commandId, const BindingValidation &validation) {
+void KeyBindingEditor::showValidation(const QString &commandId,
+                                      const BindingValidation &validation) {
     if (validation.check == BindingCheck::Accepted) {
         setStatus(validation.status);
         return;
@@ -270,20 +283,17 @@ void KeyBindingEditor::filterRows(const QString &text) {
     QSet<QString> visibleCategories;
 
     for (auto &row : rows_) {
-        const bool visible = needle.isEmpty() ||
-                             row.spec->title.contains(needle,
-                                                      Qt::CaseInsensitive) ||
-                             row.spec->category.contains(
-                                 needle, Qt::CaseInsensitive);
+        const bool visible =
+            needle.isEmpty() ||
+            row.spec->title.contains(needle, Qt::CaseInsensitive) ||
+            row.spec->category.contains(needle, Qt::CaseInsensitive);
         row.container->setVisible(visible);
         if (visible) visibleCategories.insert(row.spec->category);
     }
 
-    for (auto it = groupHeadings_.cbegin(); it != groupHeadings_.cend();
-         ++it)
+    for (auto it = groupHeadings_.cbegin(); it != groupHeadings_.cend(); ++it)
         it.value()->setVisible(visibleCategories.contains(it.key()));
 
     if (documentNote_)
-        documentNote_->setVisible(
-            visibleCategories.contains("Page Scrolling"));
+        documentNote_->setVisible(visibleCategories.contains("Page Scrolling"));
 }

@@ -6,6 +6,9 @@
 #include <QSizeF>
 #include <QString>
 #include <QVector>
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+#include <poppler-qt6.h>
+#endif
 
 // Loading and preparation of a page revision from the bytes already held in
 // memory. Private to the Linux adapter; the shared interface is pdf_view.h.
@@ -14,6 +17,9 @@
 struct LoadedPdf {
     QBuffer buffer;
     QPdfDocument document;
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+    std::unique_ptr<Poppler::Document> linksDocument;
+#endif
     explicit LoadedPdf(const QByteArray &bytes) {
         buffer.setData(bytes);
         buffer.open(QIODevice::ReadOnly);

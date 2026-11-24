@@ -45,7 +45,7 @@ not perform release signing or notarization.
 
 ## Toolchain
 
-Use Apple's Command Line Tools, CMake, Python 3, and one Qt 6.8+ installation.
+Use Apple's Command Line Tools, CMake, Python 3, and one Qt 6.4.2+ installation.
 The Nix development shell remains available; never mix Qt installations in a
 build directory. The verified candidate used Homebrew Qt 6.12 on Apple Silicon,
 macOS 15.7.9. Use a separate build directory per Qt installation.

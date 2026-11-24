@@ -459,7 +459,9 @@ class LinuxAdapterTest : public QObject {
         QTest::mouseClick(area->viewport(), Qt::LeftButton, Qt::ControlModifier,
                           QPoint(left + 80, 300));
         QCOMPARE(links.size(), 1);
-        QCOMPARE(qvariant_cast<Destination>(links[0][0]).anchor.page, 2);
+        const auto destination = qvariant_cast<Destination>(links[0][0]);
+        QCOMPARE(destination.anchor.page, 2);
+        QVERIFY(qAbs(destination.anchor.position.y() - 0.25) < 0.001);
         QCOMPARE(qvariant_cast<Qt::KeyboardModifiers>(links[0][1]),
                  Qt::ControlModifier);
         QCOMPARE(area->viewport()->cursor().shape(), Qt::ClosedHandCursor);
@@ -587,12 +589,13 @@ class LinuxAdapterTest : public QObject {
             preparePdfDocumentBytes(fixture(), 1, error), error));
         view->show();
         view->restoreState(
-            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+            {{0, {}}, {ZoomMode::Manual, 2}, AppearanceMode::Normal});
         auto *area = view->findChild<QAbstractScrollArea *>();
         QVERIFY(area);
         auto *vertical = area->verticalScrollBar();
         auto *horizontal = area->horizontalScrollBar();
         QTRY_VERIFY(vertical->maximum() > 1000);
+        QTRY_VERIFY(horizontal->maximum() >= 140);
         QCOMPARE(vertical->singleStep(), 40);
         QCOMPARE(horizontal->singleStep(), 40);
 
@@ -635,12 +638,13 @@ class LinuxAdapterTest : public QObject {
             preparePdfDocumentBytes(fixture(), 1, error), error));
         view->show();
         view->restoreState(
-            {{0, {}}, {ZoomMode::Manual, 1}, AppearanceMode::Normal});
+            {{0, {}}, {ZoomMode::Manual, 2}, AppearanceMode::Normal});
         auto *area = view->findChild<QAbstractScrollArea *>();
         QVERIFY(area);
         auto *vertical = area->verticalScrollBar();
         auto *horizontal = area->horizontalScrollBar();
         QTRY_VERIFY(vertical->maximum() > 1000);
+        QTRY_VERIFY(horizontal->maximum() >= 140);
 
         view->setDocumentKeyBindings({{Qt::Key_F5, Qt::KeyboardModifiers{},
                                        DocumentCommand::ScrollDown}});

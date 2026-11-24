@@ -664,10 +664,10 @@ class SettingsTest : public QObject {
         QCOMPARE(defaults.size(), 2);
         QVERIFY(action);
 
-        edit->setKeySequence(QKeySequence("Ctrl+Alt+Z"));
-        QMetaObject::invokeMethod(edit, "editingFinished");
-        QCOMPARE(app.keyBindings().sequences("view.zoomIn"),
-                 QList<QKeySequence>{QKeySequence("Ctrl+Alt+Z")});
+        edit->setFocus();
+        QTest::keyClick(edit, Qt::Key_Z, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_COMPARE(app.keyBindings().sequences("view.zoomIn"),
+                     QList<QKeySequence>{QKeySequence("Ctrl+Alt+Z")});
         QVERIFY(!app.keyBindings()
                      .sequences("view.zoomIn")
                      .contains(QKeySequence("Ctrl+=")));

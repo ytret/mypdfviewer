@@ -151,6 +151,7 @@ class SearchShellTest : public QObject {
         QVERIFY(filter->hasFocus());
         QVERIFY(filter->selectedText().isEmpty());
 
+        const int unfilteredRows = tree->model()->rowCount();
         QTest::keyClicks(filter, "zzz");
         QTRY_COMPARE(tree->model()->rowCount(), 0);
         // Reinvoking the command reveals the sidebar and selects the existing
@@ -161,7 +162,7 @@ class SearchShellTest : public QObject {
         QCOMPARE(filter->selectedText(), QString("zzz"));
         QTest::keyClick(filter, Qt::Key_Escape);
         QCOMPARE(filter->text(), QString());
-        QCOMPARE(tree->model()->rowCount(), 1);
+        QCOMPARE(tree->model()->rowCount(), unfilteredRows);
     }
 
     void reboundFindShortcut() {

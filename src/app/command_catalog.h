@@ -17,8 +17,8 @@ struct CommandSpec {
     QString category;
     CommandScope scope = CommandScope::Window;
     QKeySequence defaultPrimary;
-    QList<QKeySequence> aliases;
-    std::optional<DocumentCommand> documentCommand;
+    QList<QKeySequence> aliases = {};
+    std::optional<DocumentCommand> documentCommand = std::nullopt;
     bool configurable = true;
 };
 

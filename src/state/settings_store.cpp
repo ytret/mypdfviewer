@@ -17,7 +17,7 @@ QString SettingsStore::path() const {
 namespace {
 QJsonObject bindingsJson(const QMap<QString, QKeySequence> &bindings) {
     QJsonObject object;
-    for (auto it = bindings.cbegin(); it != bindings.cend(); ++it)
+    for (auto it = bindings.constBegin(); it != bindings.constEnd(); ++it)
         object.insert(it.key(),
                       it.value().toString(QKeySequence::PortableText));
     return object;
@@ -78,7 +78,7 @@ std::optional<AppSettings> SettingsStore::decode(const QByteArray &bytes,
         const auto value = o["keyBindings"];
         if (!value.isObject()) return {};
         const auto bindings = value.toObject();
-        for (auto it = bindings.cbegin(); it != bindings.cend(); ++it) {
+        for (auto it = bindings.constBegin(); it != bindings.constEnd(); ++it) {
             if (!it.value().isString()) return {};
             const auto sequence = QKeySequence::fromString(
                 it.value().toString(), QKeySequence::PortableText);

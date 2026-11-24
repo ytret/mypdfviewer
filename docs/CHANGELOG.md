@@ -29,6 +29,9 @@ plans, specifications, and acceptance records are preserved in git history.
 
 ### Changed
 
+- Lower the minimum Qt version to 6.4.2 for Ubuntu 24.04. Older Qt builds
+  use palette-based system appearance and Poppler Qt 6 for internal PDF links.
+
 - Linux opens large PDFs about four times faster: page sizes measured during
   metadata preparation are reused by the view, and the outline no longer
   re-walks the page tree for every entry. See
